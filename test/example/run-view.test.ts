@@ -29,23 +29,21 @@ function traceOf(...items: (Step | string)[]): Trace {
 	return trace;
 }
 
-test("draft lines: one line per call with its icon and result, at most six, older calls counted", () => {
+test("draft lines: reads in a row are one line; other calls and errors their own; the agent's texts in between", () => {
 	const steps = Array.from({ length: 8 }, (_, i) => step(`c${i}`, "read", { path: `f${i}.ts` }, "ok", `line ${i}\nmore`));
 	steps[7] = step("c7", "edit", { path: "f7.ts" }, "running");
 	steps[6] = step("c6", "write", { path: "f6.ts" }, "error", "EACCES: permission denied");
 	const lines = draftStatus(traceOf(...steps), "Now the tests.", "on").split("\n");
 	assert.deepEqual(lines, [
-		"+2 earlier",
-		"✅ `read: f2.ts` · line 2",
-		"✅ `read: f3.ts` · line 3",
-		"✅ `read: f4.ts` · line 4",
-		"✅ `read: f5.ts` · line 5",
+		"✅ Read 6 files: `f0.ts`, `f1.ts`, `f2.ts` +3",
 		"❌ `write: f6.ts` · EACCES: permission denied",
 		"⚙ `edit: f7.ts`",
-		"_Now the tests._",
+		"💬 _Now the tests._",
 	]);
+	const many = Array.from({ length: 10 }, (_, i) => step(`w${i}`, "write", { path: `w${i}.ts` }, "ok"));
+	assert.equal(draftStatus(traceOf(...many), undefined, "on").split("\n")[0], "+2 earlier", "at most eight lines");
 	assert.equal(draftStatus(traceOf(...steps), "note", "off"), "", "verbose off shows no lines");
-	assert.equal(draftStatus(traceOf(step("a", "read", { path: "x" }, "ok"), "Reading next."), undefined, "on").split("\n")[1], "_Reading next._", "the newest text between calls");
+	assert.equal(draftStatus(traceOf(step("a", "read", { path: "x" }, "ok"), "Reading next."), undefined, "on").split("\n")[1], "💬 _Reading next._", "the agent's text between calls");
 });
 
 test("draft lines: full shows arguments and the longer result; markup in results cannot break the line", () => {
@@ -91,7 +89,7 @@ test("steps fold: summary with count and names; calls in a row are one list, tex
 	);
 	assert.equal(
 		stepsFold(trace, "on"),
-		"<details><summary>3 steps · read, write</summary>\n\nI look first.\n\n- ✅ `read: a.ts` · 1 line\n- ✅ `read: b.ts` · 2 lines\n\nNow I change it.\n\n- ✅ `write: a.ts` · Wrote `a.ts`\n\n</details>",
+		"<details><summary>3 steps · read, write</summary>\n\nI look first.\n\n- ✅ Read 2 files: `a.ts`, `b.ts`\n\nNow I change it.\n\n- ✅ `write: a.ts` · Wrote `a.ts`\n\n</details>",
 	);
 	assert.equal(stepsFold(trace, "off"), undefined);
 	assert.equal(stepsFold(traceOf("only text"), "on"), undefined, "no fold without calls");
@@ -295,4 +293,15 @@ test("an MCP result shows the server's text, not the wrapper the model reads", (
 	const s = step("m", "mcp__web__web_search", { query: "k65" }, "ok", wrapped);
 	assert.match(stepLine(s, "on", false), /· Keychron K6 Pro at/);
 	assert.doesNotMatch(stepLine(s, "full", false), /mcp_result/);
+});
+
+test("on: MCP names and long paths are short; a JSON list is a count, other JSON is left out", () => {
+	const path = "/data/data/com.termux/files/home/projekter/orkestrator/src/channel/tap.ts";
+	assert.equal(stepLine(step("a", "mcp__agent8t__read_project_file", { path }, "ok", "x"), "on"), "✅ `read_project_file: …/src/channel/tap.ts` · x");
+	const list = step("b", "mcp__agent8t__search_project_files", { path, pattern: "remind" }, "ok", '[{"path":"/a"},{"path":"/b"}]');
+	assert.equal(stepLine(list, "on"), "✅ `search_project_files: remind in …/src/channel/tap.ts` · 2 results");
+	assert.equal(stepLine(step("c", "mcp__agent8t__git_status", { repo: path }, "ok", '{"branch":"mvp"}'), "on"), "✅ `git_status`");
+	const searches = traceOf(list, step("d", "grep", { pattern: "harness" }, "ok", "x"));
+	assert.equal(draftStatus(searches, undefined, "on"), "✅ Searched 2 times: `remind`, `harness`");
+	assert.match(stepLine(list, "full"), /^✅ `mcp__agent8t__search_project_files \{/, "full keeps the real name and arguments");
 });

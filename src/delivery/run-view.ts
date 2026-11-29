@@ -6,11 +6,12 @@ import { closesFence, type FenceOpener, parseFenceOpener } from "../format/fence
 import { stripButtons } from "../format/rich.ts";
 import { formatDuration } from "../status/format-status.ts";
 import { SEND_FILE_TOOL } from "../telegram/send-file.ts";
+import { type CompactLine, compactLines, groupOf, shortName, shortPaths } from "./compact.ts";
 import { toolHint } from "./hints.ts";
 import { type Step, stepsOf, type Trace } from "./trace.ts";
 
-/** Call lines a draft shows; older calls are counted in one "+N earlier" line. */
-export const DRAFT_LINES = 6;
+/** Lines a draft shows (calls and the agent's texts between them); older ones are counted in one "+N earlier" line. */
+export const DRAFT_LINES = 8;
 /** An answer longer than this goes out as answer.md, after its start in the message. */
 export const LONG_ANSWER_CHARS = 4000;
 const START_MAX = 1500;
@@ -33,23 +34,80 @@ export type OutDocument = { readonly name: string; readonly text: string };
 export type Composed = { readonly markdown: string; readonly documents: OutDocument[]; readonly diffs: DiffFile[] };
 
 /**
- * The status block above the streamed text of a draft: the last call lines and the newest text between calls. `rich`
- * escapes Markdown for a rich draft; without it markup characters are dropped (the HTML preview has no escapes).
+ * The status block above the streamed text of a draft: the run so far in order, the agent's texts between calls as 💬
+ * lines, then `note` (the text of a message that is calling a tool now). `on` joins reads or searches in a row into one
+ * line; `full` shows every call with its arguments. `rich` escapes Markdown for a rich draft; without it markup
+ * characters are dropped (the HTML preview has no escapes).
  */
 export function draftStatus(trace: Trace, note: string | undefined, verbose: Verbose, rich = true): string {
 	if (verbose === "off") return "";
-	const steps = stepsOf(trace);
-	const shown = steps.slice(-DRAFT_LINES).map((step) => stepLine(step, verbose, rich));
-	const earlier = steps.length - shown.length;
-	const lines = earlier > 0 ? [`+${earlier} earlier`, ...shown] : shown;
-	const text = note ?? lastText(trace);
-	if (text !== undefined && text.trim() !== "") lines.push(`_${plain(text, 120, rich)}_`);
-	return lines.join("\n");
+	const all =
+		verbose === "full"
+			? trace.items.map((item) => (item.kind === "text" ? textLine(item.text, rich) : stepLine(item.step, "full", rich)))
+			: compactLines(trace.items).map((line) => compactLine(line, rich));
+	const lines = all.filter((line) => line !== "");
+	if (note !== undefined && note.trim() !== "") lines.push(textLine(note, rich));
+	const shown = lines.slice(-DRAFT_LINES);
+	const earlier = lines.length - shown.length;
+	return (earlier > 0 ? [`+${earlier} earlier`, ...shown] : shown).join("\n");
 }
 
-function lastText(trace: Trace): string | undefined {
-	const item = trace.items.findLast((each) => each.kind === "text");
-	return item?.kind === "text" ? item.text : undefined;
+/** A text the agent wrote between calls, as one line. */
+function textLine(text: string, rich: boolean): string {
+	return text.trim() === "" ? "" : `💬 _${plain(text, 160, rich)}_`;
+}
+
+/** One line of the `on` view: a text, a call, or reads or searches in a row with their files or words. */
+function compactLine(line: CompactLine, rich: boolean): string {
+	if (line.kind === "text") return textLine(line.text, rich);
+	const [first] = line.steps;
+	if (first === undefined) return "";
+	if (line.steps.length === 1) return stepLine(first, "on", rich);
+	const n = line.steps.length;
+	const targets = [...new Set(line.steps.map((step) => targetOf(step)).filter((each) => each !== ""))];
+	// The same file or words each time: the last call's own line, with how many times.
+	if (targets.length <= 1) return `${stepLine(line.steps.at(-1) ?? first, "on", rich)} (${n}×)`;
+	const names = targets.slice(0, 3).map((each) => codeSpan(each));
+	const more = targets.length > 3 ? ` +${targets.length - 3}` : "";
+	const what = groupOf(first) === "read" ? `Read ${n} files` : `Searched ${n} times`;
+	return `${groupIcon(line.steps)} ${what}${names.length === 0 ? "" : `: ${names.join(", ")}${more}`}`;
+}
+
+/** `name: hint`; a search with a path says what it looked for first: `grep: remind in src/`. */
+function onLabel(step: Step): string {
+	const args = step.args as Record<string, unknown> | undefined;
+	const words = args?.pattern ?? args?.query;
+	const path = args?.path;
+	if (typeof words === "string" && typeof path === "string" && words.trim() !== "")
+		return truncate(`${shortName(step.name)}: ${words.split("\n")[0]} in ${shortPaths(path)}`, 80);
+	return toolHint(shortName(step.name), shortArgs(step.args));
+}
+
+/** The arguments with their absolute paths cut short, before the hint cuts the line. */
+function shortArgs(args: JsonValue | undefined): JsonValue | undefined {
+	if (args === null || typeof args !== "object" || Array.isArray(args)) return args;
+	return Object.fromEntries(
+		Object.entries(args).map(([key, value]) => [key, typeof value === "string" ? shortPaths(value) : value]),
+	) as JsonValue;
+}
+
+/** What a grouped call was about: the file name of a read, else the pattern, query or path. */
+function targetOf(step: Step): string {
+	const args = step.args as Record<string, unknown> | undefined;
+	if (groupOf(step) === "read") {
+		const path = pathOf(step);
+		if (path !== undefined) return basename(path);
+	}
+	for (const key of ["pattern", "query", "text", "path"]) {
+		const value = args?.[key];
+		if (typeof value === "string" && value.trim() !== "") return truncate(shortPaths(value.split("\n")[0] ?? ""), 40);
+	}
+	return "";
+}
+
+function groupIcon(steps: readonly Step[]): string {
+	if (steps.some((step) => step.status === "pending")) return "⚙";
+	return steps.some((step) => step.status === "error") ? "❌" : "✅";
 }
 
 /**
@@ -60,8 +118,8 @@ function lastText(trace: Trace): string | undefined {
 export function stepLine(step: Step, verbose: Verbose, rich = true): string {
 	if (isSentFile(step)) return `📎 ${codeSpan(basename(pathOf(step) ?? "file"))} · sent`;
 	const full = verbose === "full";
-	const label = full ? `${step.name} ${argsText(step.args, 200)}` : toolHint(step.name, step.args);
-	const raw = step.result === undefined || step.status === "pending" ? "" : resultLine(step.result, full, rich);
+	const label = full ? `${step.name} ${argsText(step.args, 200)}` : onLabel(step);
+	const raw = step.result === undefined || step.status === "pending" ? "" : resultLine(step, full, rich);
 	const result = briefResult(step) ?? raw;
 	return `${icon(step)} ${codeSpan(label)}${result === "" ? "" : ` · ${result}`}`;
 }
@@ -97,10 +155,22 @@ function icon(step: Step): string {
 	return step.status === "error" ? "❌" : "⚙";
 }
 
-function resultLine(result: string, full: boolean, rich: boolean): string {
-	const text = unwrapMcp(result);
+/** The tool's own result: in `on` a count for a JSON list, nothing for other JSON, else the first line, short. */
+function resultLine(step: Step, full: boolean, rich: boolean): string {
+	const text = unwrapMcp(step.result ?? "");
 	if (full) return toolText(text, 200, rich);
-	return toolText(text.split("\n").find((line) => line.trim() !== "") ?? "", 50, rich);
+	if (step.status === "ok" && /^\s*[[{]/.test(text)) return jsonCount(text);
+	return toolText(shortPaths(text.split("\n").find((line) => line.trim() !== "") ?? ""), 60, rich);
+}
+
+/** `4 results` for a JSON list; nothing for an object or JSON cut short. */
+function jsonCount(text: string): string {
+	try {
+		const value: unknown = JSON.parse(text);
+		return Array.isArray(value) ? counted(value.length, "result") : "";
+	} catch {
+		return "";
+	}
 }
 
 /** The server's own text of an MCP result: the `<mcp_result server="…">` wrapper (see plugins/mcp.ts) is for the model. */
@@ -164,8 +234,9 @@ export function reasoningFold(trace: Trace): string | undefined {
 export function stepsFold(trace: Trace, verbose: Verbose): string | undefined {
 	const steps = stepsOf(trace);
 	if (verbose === "off" || steps.length === 0) return undefined;
-	const names = [...new Set(steps.map((step) => step.name))];
+	const names = [...new Set(steps.map((step) => shortName(step.name)))];
 	const summary = `${steps.length} ${steps.length === 1 ? "step" : "steps"} · ${plain(names.join(", "), 80)}`;
+	if (verbose === "on") return fold(summary, compactBody(trace, steps.length));
 	let body = "";
 	let previous: "text" | "call" | undefined;
 	let shown = 0;
@@ -181,6 +252,24 @@ export function stepsFold(trace: Trace, verbose: Verbose): string | undefined {
 	}
 	if (shown < steps.length) body += `\n\n+${steps.length - shown} more`;
 	return fold(summary, body);
+}
+
+/** The `on` steps fold: the agent's texts as paragraphs, calls as list items, reads or searches in a row as one. */
+function compactBody(trace: Trace, total: number): string {
+	let body = "";
+	let previous: CompactLine["kind"] | undefined;
+	let shown = 0;
+	for (const line of compactLines(trace.items)) {
+		const block =
+			line.kind === "text" ? closeOpenFence(cutText(foldSafe(line.text), 2000)) : `- ${compactLine(line, true)}`;
+		if (block === "" || block === "- ") continue;
+		if (body.length + block.length > STEPS_MAX) break;
+		body += previous === undefined ? block : `${previous === "calls" && line.kind === "calls" ? "\n" : "\n\n"}${block}`;
+		previous = line.kind;
+		if (line.kind === "calls") shown += line.steps.length;
+	}
+	if (shown < total) body += `\n\n+${total - shown} more`;
+	return body;
 }
 
 /** A call in the steps fold; in full mode with its arguments, and the tool's text below unless the bot has its own. */

@@ -104,7 +104,7 @@ test("T-verbose: /verbose off drops call lines and folds and is kept across a re
 	assert.match((await waitFor(() => replyTo(port, 6))).text, /^Unknown level "loud"\. Use \/verbose off\|on\|full\./);
 });
 
-test("T-file-steps: read, write and edit show the bot's short result; an error keeps the tool's text", async () => {
+test("T-file-steps: read, write and edit show the bot's short result; reads of one file are one line; an error keeps its own line", async () => {
 	const faux = newFaux();
 	const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
 		fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
@@ -123,13 +123,12 @@ test("T-file-steps: read, write and edit show the bot's short result; an error k
 	const answer = await waitFor(() => replyTo(port, 1), { what: "answer" });
 	const steps = answer.text.split("\n").filter((line) => line.startsWith("- "));
 	// The file's line count is the read tool's own: it counts the empty text after the last newline as a line.
-	assert.deepEqual(steps.slice(0, 4), [
+	assert.deepEqual(steps.slice(0, 3), [
 		"- ✅ `read: guide.md` · 3 lines",
 		"- ✅ `edit: guide.md` · +2 −1",
-		"- ✅ `read: big.txt` · lines 41-80 of 2101",
-		"- ✅ `read: big.txt` · lines 1-2000 of 2101",
+		"- ✅ `read: big.txt` · lines 1-2000 of 2101 (2×)",
 	]);
-	assert.match(steps[4] ?? "", /^- ❌ `read: gone\.md` · ENOENT: no such file/, "the error's text, not its harness tag");
+	assert.match(steps[3] ?? "", /^- ❌ `read: gone\.md` · ENOENT: no such file/, "the error's text, not its harness tag");
 });
 
 test("T-reasoning: hidden by default; /reasoning show puts a fold above the answer", async () => {
