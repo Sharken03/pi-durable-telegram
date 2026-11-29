@@ -412,3 +412,24 @@ test("T-worker-progress-verbose: /verbose off shows no progress message, full as
 	await waitFor(() => fake.calls.some((call) => call.name === "worker_progress"), { what: "a progress read" });
 	assert.equal(fake.calls.find((call) => call.name === "worker_progress")?.args.lines, 25, "full asks for 25 lines");
 });
+
+test("T-worker-turn-over: status running with turn_active false ends the watch as done, without waiting for idle", async () => {
+	let polls = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			agent_status: (args) =>
+				args.worker_id === undefined
+					? { running: 0, max: 2, workers: [] }
+					: live("running", ++polls > 2 ? { turn_active: false, delivery: "next_turn" } : {}),
+			worker_progress: () => ({ ...live("running"), progress: ["bash: sleep 8"] }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port, seen } = await setup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "start a worker in hub"));
+	await waitFor(() => port.textsIn(CHAT).includes("Got it."), { what: "the worker's result" });
+	const message = port.created(CHAT).find((created) => created.text.includes("w1 ·"));
+	assert.match(message?.text ?? "", /^<b>✅ w1 · claude\/sonnet · hub · done · 1 turn · 0:12<\/b>$/);
+	assert.match(seen.find((text) => text.startsWith("[worker")) ?? "", /^\[worker w1 done, 12s/);
+	assert.equal(polls, 4, "the turn ended on poll 3; poll 4 is the end read for the result");
+});

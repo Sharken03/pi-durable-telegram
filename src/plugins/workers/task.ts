@@ -6,7 +6,7 @@ import { DELIVER_TASK, type DeliverTask } from "../../delivery/task.ts";
 import type { Logger } from "../../runtime/log.ts";
 import { classifyTelegramError, telegramErrorSummary } from "../../telegram/errors.ts";
 import type { TelegramPort } from "../../telegram/port.ts";
-import { formatProgress, PROGRESS_LINES, type WorkerView } from "./progress.ts";
+import { formatProgress, PROGRESS_LINES, turnActive, type WorkerView } from "./progress.ts";
 import type { WorkerClient } from "./rpc.ts";
 
 /** A worker the bot started and is waiting for: what `worker_status` lists and the wake removes. */
@@ -78,7 +78,7 @@ async function statusOf(worker: string): Promise<WorkerView> {
 
 /** A turn runs: the phone says running (print path) or reports an active turn (live process). */
 function isActive(view: WorkerView | undefined): boolean {
-	return view?.status === "running" || view?.status === "starting" || view?.turn_active === true;
+	return turnActive(view);
 }
 
 /**
@@ -93,8 +93,8 @@ async function finish(tx: Tx, runtime: Runtime, worker: string): Promise<void> {
 	const log = client === undefined ? "" : await client.call("agent_result", { worker_id: worker, lines: 40 }).catch(
 		(error: unknown) => `(the log could not be read: ${error instanceof Error ? error.message : String(error)})`,
 	);
-	// A live worker whose turn ended is idle on the phone; for the model its turn is done.
-	const state = status?.status === "idle" ? "done" : (status?.status ?? "unknown");
+	// A live worker whose turn ended is idle on the phone, or still running until its next sweep; for the model it is done.
+	const state = status?.status === "idle" || status?.status === "running" ? "done" : (status?.status ?? "unknown");
 	const seconds = status?.seconds === undefined ? "" : `, ${Math.round(status.seconds)}s`;
 	const head = entry === undefined ? `[worker ${worker} ${state}${seconds}]` : `[worker ${worker} ${state}${seconds}, ${entry.cwd}]`;
 	const { chatId, threadId } = await tx.doc(ChatInfo, runtime.conversationId);

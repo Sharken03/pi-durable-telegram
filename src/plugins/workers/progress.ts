@@ -19,7 +19,7 @@ export const PROGRESS_MAX_CHARS = 3500;
 /** Progress lines asked from the phone and shown, per /verbose level; `off` shows no progress message. */
 export const PROGRESS_LINES = { on: 8, full: 25 } as const;
 
-const ICON: Record<string, string> = { done: "✅", idle: "✅", stopped: "⏹", failed: "❌", stalled: "⚠️" };
+const ICON: Record<string, string> = { done: "✅", idle: "✅", running: "✅", stopped: "⏹", failed: "❌", stalled: "⚠️" };
 
 /** `4:12` for 252 seconds. */
 function clock(seconds: number): string {
@@ -33,16 +33,25 @@ function place(cwd: string | undefined): string | undefined {
 	return name === undefined || name === "" ? undefined : name;
 }
 
+/**
+ * Whether a turn runs now. The phone's `turn_active` decides when it is there: just after a turn the status stays
+ * `running` until the phone's next sweep (up to 15 s) sets `idle`. An older phone without the field gives the status only.
+ */
+export function turnActive(view: WorkerView | undefined): boolean {
+	if (typeof view?.turn_active === "boolean") return view.turn_active;
+	return view?.status === "running" || view?.status === "starting";
+}
+
 /** The head line: id, model, state, turns, time and context use, with what is known. */
 function head(worker: string, view: WorkerView): string {
 	const status = view.status ?? "unknown";
-	const active = view.turn_active === true || status === "running" || status === "starting";
+	const active = turnActive(view);
 	const parts = [
 		`${active ? "⏳" : (ICON[status] ?? "•")} ${worker}`,
 		view.model,
 		place(view.cwd),
 		// A live worker that finished its turn is idle on the phone; for the reader its turn is done.
-		active ? "working" : status === "idle" ? "done" : status,
+		active ? "working" : status === "idle" || status === "running" ? "done" : status,
 		view.turns === undefined ? undefined : `${view.turns} ${view.turns === 1 ? "turn" : "turns"}`,
 		view.seconds === undefined ? undefined : clock(view.seconds),
 		view.usage?.used === undefined ? undefined : `${Math.round(view.usage.used / 1000)}k context`,
