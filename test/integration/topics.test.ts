@@ -391,3 +391,27 @@ test("search_chats: a new topic finds what was said in the chat before topics an
 	assert.doesNotMatch(found, /det produkt der virkede bedst/, "the current topic is not searched");
 	assert.doesNotMatch(found, /noted in B/, "messages without the words are left out");
 });
+
+test("search_chats finds what /new took out of this topic's context, and not what is still in it", async () => {
+	const faux = newFaux();
+	let found = "";
+	faux.setResponses([
+		fauxAssistantMessage("Logitech G915 er den bedste til prisen."),
+		fauxAssistantMessage("ny start med g915 i tankerne"),
+		toolCall("search_chats", { query: "g915" }),
+		observe((messages) => {
+			found = textOf(messages.findLast((m) => m.role === "toolResult") as never);
+		}, fauxAssistantMessage("found it")),
+	]);
+	const { t, port } = await setup(faux);
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 1, "hvilket tastatur?"), A));
+	await waitFor(() => textsIn(port, A).some((text) => text.startsWith("Logitech")), { what: "the first answer" });
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 2, "/new"), A));
+	await sleep(200);
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 3, "hej igen"), A));
+	await waitFor(() => textsIn(port, A).some((text) => text.startsWith("ny start")), { what: "the answer after /new" });
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 4, "hvad var det bedste tastatur"), A));
+	await waitFor(() => textsIn(port, A).some((text) => text.startsWith("found it")), { what: "the search answer" });
+	assert.match(found, /\[this topic, earlier · .* · you\] Logitech G915 er den bedste/);
+	assert.doesNotMatch(found, /ny start/, "what is still in context is not returned");
+});

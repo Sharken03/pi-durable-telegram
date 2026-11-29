@@ -35,7 +35,8 @@ export function createSearchChatsTool(deps: { harness: () => Harness }): ToolReg
 	return defineTool({
 		name: "search_chats",
 		description:
-			"Search the user's earlier messages and your answers in this chat's other topics and in the chat from before topics. " +
+			"Search the user's earlier messages and your answers in this chat's other topics, in the chat from before topics, " +
+			"and in the part of this topic that a compaction or /new took out of your context. " +
 			"Use it when the user refers to something that is not in this conversation, for example 'the product that worked best'.",
 		parameters,
 		replay: "safe",
@@ -50,6 +51,9 @@ async function searchChats(args: Args, api: ToolExecutionApi, context: Context, 
 	const places = await otherConversations(api, context, harness);
 	const hits: Hit[] = [];
 	for (const [id, place] of places) hits.push(...(await searchOne(harness, id, place, terms, context)));
+	const older = await beforeActiveContext(harness, api.conversationId, context);
+	if (older !== undefined)
+		hits.push(...(await searchOne(harness, api.conversationId, "this topic, earlier", terms, context, older)));
 	// Every word first; when no message has all of them, the messages with the most words.
 	const best = Math.max(0, ...hits.map((hit) => hit.score));
 	const shown = hits
@@ -83,12 +87,25 @@ async function otherConversations(
 	return found;
 }
 
+/**
+ * The newest entry of this conversation that the model no longer sees: a compaction or `/new` left it behind, but it
+ * stays in the durable history. Undefined when the whole history is still in context.
+ */
+async function beforeActiveContext(harness: Harness, id: ConversationId, context: Context): Promise<number | undefined> {
+	const conversation = await harness.conversation(id, context);
+	const active = (await conversation?.context(context))?.entries ?? [];
+	if (active.length === 0) return undefined;
+	const first = Math.min(...active.map((entry) => Number(entry.id)));
+	return first > 1 ? first - 1 : undefined;
+}
+
 async function searchOne(
 	harness: Harness,
 	id: ConversationId,
 	place: string,
 	terms: readonly string[],
 	context: Context,
+	maxEntryId?: number,
 ): Promise<Hit[]> {
 	const conversation = await harness.conversation(id, context);
 	if (conversation === undefined) return [];
@@ -96,7 +113,8 @@ async function searchOne(
 	let cursor: Parameters<typeof conversation.entries>[2];
 	let read = 0;
 	do {
-		const page = await conversation.entries({ order: "descending" }, 200, cursor, context);
+		const query = maxEntryId === undefined ? {} : { maxEntryId: maxEntryId as never };
+		const page = await conversation.entries({ order: "descending", ...query }, 200, cursor, context);
 		for (const entry of page.items) {
 			for (const message of entry.model ?? []) {
 				const hit = match(message, terms);
