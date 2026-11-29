@@ -22,6 +22,10 @@ a few searches.
 - **Source rule** (live 29/11 in the `web` instructions, `SOURCE_RULE` in `ops/model-bench.ts`): links for every
   fact, "not found" instead of a guess, a search for facts about today, Danish queries. Bench: 28/28 checks.
 
+- **Browser fetch on the phone** (live 29/11): home-agent `fetch_rendered_page` (b39654f) runs `ops/cf-fetch`; the
+  `web` instructions tell the model to use `mcp__agent8t__fetch_rendered_page` after a 403, bot check, cookie wall
+  or empty page. Proshop 4-5 s, Pricerunner 8 s, Power 10 s.
+
 ## Options for later
 1. **Research in a helper** (tested 29/11, not used). A rule sent large research to `helper`. Flash `low` did the
    compare case in one search and never used the helper; it used it once for a plain lookup (21 s instead of 7 s).
