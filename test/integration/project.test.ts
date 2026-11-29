@@ -9,6 +9,7 @@ import { projectSection } from "../../src/channel/extension.ts";
 import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir, testConfig } from "../helpers/agent.ts";
 import { waitFor } from "../helpers/env.ts";
 import { FakeTelegram } from "../helpers/fake-telegram.ts";
+import { lastToolResult, observe, textOf, toolCall } from "../helpers/faux-steps.ts";
 import { textUpdate } from "../helpers/updates.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -168,4 +169,36 @@ test("the section names the phone directory, and the root while the chat has no 
 	assert.match(withProject ?? "", /edit_project_file/);
 	const without = await section.render({ ...read(), conversationId: "c1" } as never, BG as never);
 	assert.match(without ?? "", new RegExp(`directory ${PHONE} on the phone`));
+	assert.match(without ?? "", /call set_project/, "a chat without a project is told how to get one");
+	assert.doesNotMatch(withProject ?? "", /set_project/, "a chat with a project is not asked to set one");
+});
+
+/** The agent sets the project with `set_project`; returns the tool's answer and whether it was an error. */
+async function agentSets(path: string) {
+	const faux = newFaux();
+	let result: { text: string; isError: boolean } | undefined;
+	faux.setResponses([
+		toolCall("set_project", { path }),
+		observe((messages) => {
+			const last = lastToolResult(messages);
+			result = { text: textOf(last), isError: last?.isError === true };
+		}, fauxAssistantMessage("set")),
+	]);
+	const { t, port } = await setup({}, faux);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "Strandvænget: vinduer"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("set")), { what: "the answer after set_project" });
+	return { t, result };
+}
+
+test("set_project: the agent picks the project from plain words, as /project does", async () => {
+	const { t, result } = await agentSets("chats/strandvaenget39/vinduer");
+	assert.deepEqual(result, { text: `Project: ${PHONE}/chats/strandvaenget39/vinduer`, isError: false });
+	assert.equal((await stateOf(t)).project, `${PHONE}/chats/strandvaenget39/vinduer`);
+});
+
+test("set_project refuses a path outside the phone's projects root and keeps the chat as it was", async () => {
+	const { t, result } = await agentSets("../../etc");
+	assert.equal(result?.isError, true);
+	assert.match(result?.text ?? "", /Only directories inside/);
+	assert.equal((await stateOf(t)).project, undefined);
 });

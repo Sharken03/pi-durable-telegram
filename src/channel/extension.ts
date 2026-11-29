@@ -8,6 +8,7 @@ import type { TelegramPort } from "../telegram/port.ts";
 import { createRenameTopicTool } from "../telegram/rename-topic.ts";
 import { createSendFileTool } from "../telegram/send-file.ts";
 import { ChatSettings } from "./docs.ts";
+import { createSetProjectTool } from "./set-project.ts";
 import { createTopicNameSection, type TopicNamesMode } from "./topic-names.ts";
 
 /**
@@ -43,7 +44,7 @@ export function createTelegramExtension(options: {
 			createReminderTask(options.allowed),
 			createWorkerTask({ port: options.port, log: options.log }),
 		],
-		tools: [sendFile, renameTopic],
+		tools: [sendFile, renameTopic, createSetProjectTool({ phoneProjects: options.phoneProjects })],
 		sections: [createTopicNameSection(topicNames), projectSection(options.phoneProjects)],
 	});
 }
@@ -62,6 +63,9 @@ export function projectSection(phoneProjects: string) {
 			"read_project_file, read_project_lines, search_project_files, edit_project_file and make_project_dir,",
 			"with full paths inside that directory. The local read, write and edit tools work in the bot's own",
 			"directory, not in the project. An agent started with start_worker in that directory does the heavier work there.",
+			...(project === undefined
+				? ["This chat has no project of its own yet. When the user names one, call set_project before other work."]
+				: []),
 		].join("\n");
 	});
 }

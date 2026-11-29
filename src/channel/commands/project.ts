@@ -27,22 +27,29 @@ export async function runProject(scope: MessageScope, args: string): Promise<voi
 		await reply(scope, `Project: ${root} (the default)`);
 		return;
 	}
-	if (wanted.length > 200) {
-		await reply(scope, "That path is too long.");
+	const target = resolveProject(root, wanted);
+	if (target.problem !== undefined) {
+		await reply(scope, target.problem);
 		return;
 	}
-	const target = isAbsolute(wanted) ? resolve(wanted) : resolve(root, wanted);
-	if (!inside(root, target)) {
-		await reply(scope, `Only directories inside ${root} on the phone can be a project.`);
-		return;
-	}
-	const problem = await makeOnPhone(target);
+	const problem = await makeOnPhone(target.path);
 	if (problem !== undefined) {
 		await reply(scope, problem);
 		return;
 	}
-	await store(scope, target);
-	await reply(scope, `Project: ${target}`);
+	await store(scope, target.path);
+	await reply(scope, `Project: ${target.path}`);
+}
+
+/**
+ * The absolute project directory for `wanted`: a name relative to the phone's projects `root`, or an absolute path
+ * inside it. Anything that leaves the root, or a path longer than 200 characters, gives a problem to show instead.
+ */
+export function resolveProject(root: string, wanted: string): { path: string; problem?: undefined } | { problem: string } {
+	if (wanted.length > 200) return { problem: "That path is too long." };
+	const path = isAbsolute(wanted) ? resolve(wanted) : resolve(root, wanted);
+	if (!inside(root, path)) return { problem: `Only directories inside ${root} on the phone can be a project.` };
+	return { path };
 }
 
 /** The chat's project, or undefined while it uses the root. */
@@ -69,7 +76,7 @@ function inside(root: string, path: string): boolean {
  * The project must exist on the phone before a chat works there, so it is made when it is not there yet. Without the
  * worker plugin the phone cannot be reached: the path is kept, and the first tool call says what is missing.
  */
-async function makeOnPhone(path: string): Promise<string | undefined> {
+export async function makeOnPhone(path: string): Promise<string | undefined> {
 	const client = phoneClient();
 	if (client === undefined) return undefined;
 	try {
