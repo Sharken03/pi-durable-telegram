@@ -10,6 +10,7 @@ export type WorkerView = {
 	seconds?: number;
 	exit?: number;
 	transport?: string;
+	effort?: string | null;
 	turn_active?: boolean;
 	usage?: { used?: number; size?: number | null } | null;
 };
@@ -49,6 +50,7 @@ function head(worker: string, view: WorkerView): string {
 	const parts = [
 		`${active ? "⏳" : (ICON[status] ?? "•")} ${worker}`,
 		view.model,
+		view.effort ?? undefined,
 		place(view.cwd),
 		// A live worker that finished its turn is idle on the phone; for the reader its turn is done.
 		active ? "working" : status === "idle" || status === "running" ? "done" : status,

@@ -101,7 +101,7 @@ afterEach(async () => {
 
 async function setup(
 	fake: Fake,
-	options: { threadId?: number } = {},
+	options: { threadId?: number; start?: (user: string) => Record<string, unknown> } = {},
 ): Promise<{ t: TestAgent; port: FakeTelegram; seen: string[]; toolResults: string[] }> {
 	const { dir, cleanup } = await tempDir();
 	const port = new FakeTelegram();
@@ -121,7 +121,8 @@ async function setup(
 			toolResults.push(typeof content === "string" ? content : JSON.stringify(content ?? ""));
 			return fauxAssistantMessage("Started w1.");
 		}
-		return fauxAssistantMessage([fauxToolCall("start_worker", { task: "read README", cwd: "/work/hub" }, { id: "c1" })], {
+		const args = options.start?.(user) ?? { task: "read README", cwd: "/work/hub" };
+		return fauxAssistantMessage([fauxToolCall("start_worker", args, { id: "c1" })], {
 			stopReason: "toolUse",
 		});
 	};
@@ -432,4 +433,30 @@ test("T-worker-turn-over: status running with turn_active false ends the watch a
 	assert.match(message?.text ?? "", /^<b>✅ w1 · claude\/sonnet · hub · done · 1 turn · 0:12<\/b>$/);
 	assert.match(seen.find((text) => text.startsWith("[worker")) ?? "", /^\[worker w1 done, 12s/);
 	assert.equal(polls, 4, "the turn ended on poll 3; poll 4 is the end read for the result");
+});
+
+test("T-worker-effort: effort goes to the phone only when set, and the head line shows it", async () => {
+	let polls = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			start_agent: (args) => ({ id: "w1", cwd: "/work/hub", model: "claude/opus", status: "running", effort: args.effort ?? null }),
+			agent_status: (args) =>
+				args.worker_id === undefined
+					? { running: 0, max: 2, workers: [] }
+					: live(++polls > 2 ? "idle" : "running", { model: "claude/opus", effort: "high" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await setup(fake, {
+		start: (user) => (user.includes("fix") ? { task: "fix the bug", cwd: "/work/hub", effort: "high" } : { task: "list", cwd: "/work/hub" }),
+	});
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "fix the bug"));
+	await waitFor(() => fake.calls.filter((call) => call.name === "start_agent").length === 1, { what: "first start" });
+	assert.equal(fake.calls.find((call) => call.name === "start_agent")?.args.effort, "high");
+	await waitFor(() => port.created(CHAT).some((message) => /✅ w1 · claude\/opus · high · hub · done/.test(message.text)), {
+		what: "the head line with effort",
+	});
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "list files"));
+	await waitFor(() => fake.calls.filter((call) => call.name === "start_agent").length === 2, { what: "second start" });
+	assert.equal(Object.hasOwn(fake.calls.filter((call) => call.name === "start_agent")[1]?.args ?? {}, "effort"), false);
 });

@@ -1,6 +1,6 @@
 import type { Context } from "@earendil-works/chord";
 import { defineExtension, defineTool, type Extension, section, type ToolExecutionApi } from "@earendil-works/pi-durable";
-import { num, obj, opt, str } from "@earendil-works/pi-schema";
+import { num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import type { PluginContext } from "../load.ts";
 import { createWorkerClient, type WorkerClient } from "./rpc.ts";
 import type { WorkerView } from "./progress.ts";
@@ -14,6 +14,7 @@ type Started = {
 	cwd: string;
 	model: string;
 	status: string;
+	effort?: string | null;
 	/** Set when the phone chose the model itself: the ones it passed over, with the reason. */
 	skipped?: readonly string[];
 };
@@ -109,21 +110,30 @@ export default function workersPlugin(ctx: PluginContext): Extension {
 								"claude2/opus for the second subscription",
 						}),
 					),
+					effort: opt(
+						oneOf(["low", "high"], {
+							description:
+								"Optional: low for routine work (small edits, running a known command, reading), high for hard " +
+								"work (debugging, a design, changes across many files). Leave out for the phone's default.",
+						}),
+					),
 				},
 				{ open: true },
 			),
 			replay: "unsafe",
-			execute: async ({ task: text, cwd, model }, api, context) => {
+			execute: async ({ task: text, cwd, model, effort }, api, context) => {
 				const started = await client.json<Started>("start_agent", {
 					task: text,
 					...(cwd === undefined || cwd.trim() === "" ? {} : { cwd: cwd.trim() }),
 					...(model === undefined || model.trim() === "" ? {} : { model: model.trim() }),
+					// Sent only when set, so a phone without the field still starts the worker.
+					...(effort === undefined ? {} : { effort }),
 				});
 				await watch(api, context, { worker: started.id, task: text, cwd: started.cwd, model: started.model });
 				const skipped = started.skipped ?? [];
 				const why = skipped.length === 0 ? "" : `\nPast over: ${skipped.join("; ")}.`;
 				return answer(
-					`Started ${started.id} in ${started.cwd} (${started.model}). A progress message for it shows in this chat, ` +
+					`Started ${started.id} in ${started.cwd} (${started.model}${started.effort ? `, effort ${started.effort}` : ""}). A progress message for it shows in this chat, ` +
 						`and its result arrives here when it is done.${why}`,
 				);
 			},
@@ -237,6 +247,7 @@ export default function workersPlugin(ctx: PluginContext): Extension {
 					"(second), an OpenRouter free model, agy/… on its weekly quota, then deepseek/… and openrouter/… by balance;",
 					"the start answer names what it passed over and why. Name a model only when the task needs that one:",
 					"claude and claude2 are Claude Code on the monthly subscriptions, agy is the Antigravity CLI.",
+					"Set effort low for routine work and high for hard work; leave it out when unsure.",
 					"While it works, the bot keeps one progress message for it up to date by itself; do not repeat it.",
 					"worker_send works also while it runs (the user can correct its course); worker_interrupt stops the turn",
 					"and keeps the session; worker_stop ends the worker. worker_status and worker_result follow up.",
