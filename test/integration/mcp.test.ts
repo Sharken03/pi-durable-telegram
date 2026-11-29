@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
@@ -129,6 +131,84 @@ test("T-mcp-config: a missing config fails the plugin; tool names are namespaced
 			await t.close();
 		}
 	} finally {
+		await cleanup();
+	}
+});
+
+test("T-mcp-session-expired: after the HTTP server restarts, the next call reconnects and runs once", async () => {
+	const { dir, cleanup } = await tempDir();
+	let session = "s1";
+	let initialized = 0;
+	const echoes: string[] = [];
+	const server = createServer((request, response) => {
+		let body = "";
+		request.on("data", (chunk) => {
+			body += String(chunk);
+		});
+		request.on("end", () => {
+			if (request.method !== "POST") {
+				response.writeHead(405);
+				response.end();
+				return;
+			}
+			const message = JSON.parse(body) as { id?: number; method?: string; params?: { arguments?: { text?: string } } };
+			const send = (payload: unknown) => {
+				response.writeHead(200, { "content-type": "application/json", "mcp-session-id": session });
+				response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, ...payload as object }));
+			};
+			if (message.method === "initialize") {
+				initialized++;
+				send({ result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "http", version: "1" } } });
+				return;
+			}
+			// A restarted server knows no old session: 404 before it runs anything.
+			if (request.headers["mcp-session-id"] !== session) {
+				response.writeHead(404, { "content-type": "application/json" });
+				response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id ?? null, error: { code: -32001, message: "Session not found" } }));
+				return;
+			}
+			if (message.id === undefined) {
+				response.writeHead(202);
+				response.end();
+			} else if (message.method === "tools/list") {
+				send({ result: { tools: [{ name: "echo", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] } });
+			} else {
+				echoes.push(message.params?.arguments?.text ?? "");
+				send({ result: { content: [{ type: "text", text: `echo: ${message.params?.arguments?.text}` }] } });
+			}
+		});
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const { port: serverPort } = server.address() as AddressInfo;
+	try {
+		const work = join(dir, "work");
+		await mkdir(work, { recursive: true });
+		await writeFile(join(work, ".mcp.json"), JSON.stringify({ mcpServers: { phone: { url: `http://127.0.0.1:${serverPort}/mcp` } } }));
+		const port = new FakeTelegram();
+		const faux = newFaux();
+		const results: string[] = [];
+		const record = (messages: readonly Message[]) => results.push(textOf(lastToolResult(messages)));
+		faux.setResponses([
+			toolCall("mcp__phone__echo", { text: "before" }),
+			observe((messages) => {
+				record(messages);
+				session = "s2"; // the server restarts between two calls
+			}, toolCall("mcp__phone__echo", { text: "after" })),
+			observe(record, fauxAssistantMessage("done")),
+		]);
+		const env = { PATH: process.env.PATH, HOME: dir, TELEGRAM_BOT_TOKEN: "123:abc" };
+		const t = await startTestAgent({ dir, faux, port, config: { PI_PLUGINS: "mcp" }, deps: { pluginEnv: env } });
+		try {
+			await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "use mcp"));
+			await waitFor(() => port.textsIn(CHAT).includes("done"));
+			assert.deepEqual(results, ["echo: before", "echo: after"]);
+			assert.deepEqual(echoes, ["before", "after"], "each call ran once");
+			assert.equal(initialized, 2, "one new session");
+		} finally {
+			await t.close();
+		}
+	} finally {
+		server.close();
 		await cleanup();
 	}
 });

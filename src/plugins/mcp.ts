@@ -3,6 +3,7 @@ import { defineExtension, type Extension, type PromptSection, section, type Tool
 import {
 	McpAuthRequiredError,
 	McpClient,
+	McpSessionExpiredError,
 	type McpTransport,
 	StdioTransport,
 	StreamableHttpTransport,
@@ -87,8 +88,15 @@ export function mcpSectionKey(server: string): string {
 	return `mcp_${server.replace(/[^A-Za-z0-9_]/g, "_")}`;
 }
 
-/** Never rerun after a restart: the call may have had side effects, whatever the server's hints say. */
-function toTool(server: string, client: McpClient, tool: Tool, output: Output): ToolRegistration {
+/** The live client of one server; `renew` replaces it when the server forgot the session. */
+type Link = { client: McpClient; renew: (stale: McpClient) => Promise<McpClient> };
+
+/**
+ * Never rerun after a restart: the call may have had side effects, whatever the server's hints say. One exception: an
+ * HTTP server that restarted answers 404 to the old session before it runs anything, so the call is safe to send once
+ * more on a new session.
+ */
+function toTool(server: string, link: Link, tool: Tool, output: Output): ToolRegistration {
 	const { $schema: _, ...schema } = tool.inputSchema;
 	return {
 		name: mcpToolName(server, tool.name),
@@ -97,9 +105,16 @@ function toTool(server: string, client: McpClient, tool: Tool, output: Output): 
 		replay: "unsafe",
 		execute: async (args, _api, context) => {
 			const options = { timeoutMs: 300_000, ...(context.abortSignal ? { signal: context.abortSignal } : {}) };
-			const result = await client.callTool(tool.name, args as Record<string, unknown>, options).catch((error) => {
-				throw new Error(`MCP server ${server}: ${errorSummary(error)} (a service restart reconnects it)`);
-			});
+			const call = (client: McpClient) => client.callTool(tool.name, args as Record<string, unknown>, options);
+			const used = link.client;
+			const result = await call(used)
+				.catch(async (error) => {
+					if (!(error instanceof McpSessionExpiredError)) throw error;
+					return call(await link.renew(used));
+				})
+				.catch((error) => {
+					throw new Error(`MCP server ${server}: ${errorSummary(error)} (a service restart reconnects it)`);
+				});
 			return { output: shapeOutput(server, toLlmContent(result), output), isError: result.isError === true };
 		},
 	};
@@ -151,10 +166,48 @@ function instructionsFor(server: Server, client: McpClient): string | undefined 
 	return text?.trim() ? text.trim() : undefined;
 }
 
-async function connect(name: string, server: unknown, ctx: PluginContext, clients: McpClient[]) {
-	if (!isRecord(server)) throw new Error("not an object");
+/**
+ * A new session on a server whose old one expired (the server restarted). Calls that fail at the same time share one
+ * reconnect; a call that still holds the old client gets the new one.
+ */
+function linkFor(name: string, server: Server, ctx: PluginContext, clients: Set<McpClient>, first: McpClient): Link {
+	let pending: Promise<McpClient> | undefined;
+	const link: Link = {
+		client: first,
+		renew: (stale) => {
+			if (link.client !== stale) return Promise.resolve(link.client);
+			pending ??= (async () => {
+				const client = newClient(clients);
+				try {
+					await withTimeout(client.connect(transportFor(server, ctx)), 30_000, "did not answer in 30 s");
+				} catch (error) {
+					clients.delete(client);
+					await client.close().catch(() => undefined);
+					throw error;
+				}
+				clients.delete(stale);
+				await stale.close().catch(() => undefined);
+				link.client = client;
+				ctx.log.info("mcp_server_reconnected", { server: name });
+				return client;
+			})().finally(() => {
+				pending = undefined;
+			});
+			return pending;
+		},
+	};
+	return link;
+}
+
+function newClient(clients: Set<McpClient>): McpClient {
 	const client = new McpClient({ name: "pi-durable-telegram", version: packageVersion(), requestTimeoutMs: 30_000 });
-	clients.push(client);
+	clients.add(client);
+	return client;
+}
+
+async function connect(name: string, server: unknown, ctx: PluginContext, clients: Set<McpClient>) {
+	if (!isRecord(server)) throw new Error("not an object");
+	const client = newClient(clients);
 	const transport = transportFor(server, ctx);
 	// Each server has its own deadline, under the loader's 60 s, so one hung server does not drop the others.
 	const seconds = Number(ctx.env.PI_MCP_TIMEOUT) > 0 ? Number(ctx.env.PI_MCP_TIMEOUT) : 30;
@@ -163,8 +216,9 @@ async function connect(name: string, server: unknown, ctx: PluginContext, client
 		const tools = await withTimeout(ready, seconds * 1000, `did not answer in ${seconds} s`);
 		ctx.log.info("mcp_server_ready", { server: name, tools: tools.length });
 		const output = outputFor(server, ctx);
+		const link = linkFor(name, server, ctx, clients, client);
 		return {
-			tools: tools.map((tool) => toTool(name, client, tool, output)),
+			tools: tools.map((tool) => toTool(name, link, tool, output)),
 			instructions: instructionsFor(server, client),
 			keepTurns: keepTurnsFor(server, ctx),
 		};
@@ -194,8 +248,8 @@ async function readServers(path: string): Promise<Record<string, unknown>> {
 /** Tools of every server in `PI_MCP_CONFIG` (default `<workdir>/.mcp.json`); a server that fails is reported. */
 export default async function mcpPlugin(ctx: PluginContext): Promise<Extension> {
 	const servers = await readServers(expandPath(ctx.env.PI_MCP_CONFIG?.trim() || ".mcp.json", ctx));
-	const clients: McpClient[] = [];
-	ctx.onClose(() => Promise.allSettled(clients.map((client) => client.close())));
+	const clients = new Set<McpClient>();
+	ctx.onClose(() => Promise.allSettled([...clients].map((client) => client.close())));
 	const connected = await Promise.all(
 		Object.entries(servers).map(async ([name, server]) => {
 			try {
