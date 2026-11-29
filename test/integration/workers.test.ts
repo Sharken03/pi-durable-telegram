@@ -473,3 +473,14 @@ test("T-worker-effort: effort goes to the phone only when set, and the head line
 	await waitFor(() => fake.calls.filter((call) => call.name === "start_agent").length === 2, { what: "second start" });
 	assert.equal(Object.hasOwn(fake.calls.filter((call) => call.name === "start_agent")[1]?.args ?? {}, "effort"), false);
 });
+
+test("T-worker-wake-again: a worker watched a second time wakes the chat a second time", async () => {
+	const fake = await fakeHomeAgent();
+	cleanups.push(() => fake.close());
+	const { t, port, seen } = await setup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "start a worker in hub"));
+	await waitFor(() => port.textsIn(CHAT).filter((text) => text === "Got it.").length === 1, { what: "the first wake" });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "and once more"));
+	await waitFor(() => port.textsIn(CHAT).filter((text) => text === "Got it.").length === 2, { what: "the second wake" });
+	assert.equal(seen.filter((user) => user.startsWith("[worker w1")).length, 2, "each watch of w1 is its own wake");
+});

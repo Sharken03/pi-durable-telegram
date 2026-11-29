@@ -102,7 +102,9 @@ async function finish(tx: Tx, runtime: Runtime, worker: string): Promise<void> {
 	await admitIn(tx, runtime.conversationId, deliver, {
 		chatId,
 		...(threadId === undefined ? {} : { threadId }),
-		requestId: `worker:${worker}`,
+		// One wake per watcher: a worker that is sent a new message gets a new watcher, and its wake must not be taken
+		// for a duplicate of the first one.
+		requestId: `worker:${worker}:${runtime.taskId}`,
 		content: `${head}\n${state === "stalled" ? `${STALLED_HINT}\n` : ""}${log}`,
 	});
 	delete doc.items[worker];
