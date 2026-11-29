@@ -99,14 +99,14 @@ export function rememberButtons(
 
 /** What a `/files` or `/git` message shows: the root it stays in, the directory, its entries, an open file, a repo. */
 export type FileView = {
-	readonly root: string;
-	readonly dir: string;
-	readonly page: number;
+	root: string;
+	dir: string;
+	page: number;
 	/** Name and whether it is a directory; a button's data holds the index. */
-	readonly entries: readonly { readonly n: string; readonly d: boolean }[];
-	readonly file?: string;
-	readonly git?: boolean;
-	readonly repo?: string;
+	entries: { n: string; d: boolean }[];
+	file?: string;
+	git?: boolean;
+	repo?: string;
 };
 
 /** The views of recent `/files` and `/git` messages by message id, so a tap after a restart still works. */
