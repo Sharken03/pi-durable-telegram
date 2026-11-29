@@ -1,5 +1,14 @@
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
-import { ChatSettings, type StoredSettings, VERBOSE_LEVELS, type Verbose, viewOf } from "../docs.ts";
+import {
+	ChatSettings,
+	DEFAULT_VOICE,
+	type StoredSettings,
+	VERBOSE_LEVELS,
+	VOICE_LANGUAGES,
+	type Verbose,
+	type VoiceLanguage,
+	viewOf,
+} from "../docs.ts";
 import { recordKey } from "../intake.ts";
 import { type MessageScope, reply } from "../scope.ts";
 
@@ -43,6 +52,27 @@ export async function runReasoning(scope: MessageScope, args: string): Promise<v
 		doc.reasoning = wanted === "show";
 	});
 	await reply(scope, `Reasoning: ${wanted}.`);
+}
+
+const VOICE_HELP = "da: Danish; da-en: Danish or English, detected per message; en: English";
+
+/** /voice [da|da-en|en]: set the language of this chat's voice messages, or show it. */
+export async function runVoice(scope: MessageScope, args: string): Promise<void> {
+	if (!(await recordKey(scope.conversation, scope.key, BG, scope.updateId))) return;
+	const wanted = args.trim().toLowerCase();
+	if (wanted === "") {
+		const current = (await stored(scope))?.voice ?? DEFAULT_VOICE;
+		await reply(scope, `Voice: ${current}. Use /voice da|da-en|en (${VOICE_HELP}).`);
+		return;
+	}
+	if (!VOICE_LANGUAGES.includes(wanted as VoiceLanguage)) {
+		await reply(scope, `Unknown language "${wanted.slice(0, 20)}". Use /voice da|da-en|en.`);
+		return;
+	}
+	await save(scope, (doc) => {
+		doc.voice = wanted as VoiceLanguage;
+	});
+	await reply(scope, `Voice: ${wanted}.`);
 }
 
 function stored(scope: MessageScope) {

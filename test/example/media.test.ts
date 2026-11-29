@@ -10,7 +10,7 @@ import {
 	missingAttachmentNote,
 	otherNote,
 } from "../../src/media/attachments.ts";
-import { createDeepgramStt, kindForStatus, parseTranscript } from "../../src/media/deepgram.ts";
+import { createDeepgramStt, kindForStatus, languageQuery, parseTranscript } from "../../src/media/deepgram.ts";
 import { SttError } from "../../src/media/stt.ts";
 import { DownloadError, downloadToFile } from "../../src/telegram/download.ts";
 import { tempDir } from "../helpers/agent.ts";
@@ -27,7 +27,7 @@ test("deepgram: request shape and transcript", async () => {
 	const stt = createDeepgramStt("dg-key", fetchImpl);
 	const result = await stt.transcribe(new Uint8Array([1, 2]), "audio/ogg", new AbortController().signal);
 	assert.deepEqual(result, { text: "привет мир", language: "ru" });
-	assert.match(seen?.url ?? "", /model=nova-3&detect_language=true&smart_format=true/);
+	assert.match(seen?.url ?? "", /model=nova-3&smart_format=true&detect_language=true$/, "no language: any is detected");
 	assert.deepEqual(seen?.init.headers, { Authorization: "Token dg-key", "Content-Type": "audio/ogg" });
 });
 
@@ -138,4 +138,19 @@ test("attachments: a file that was not fetched and a message without a file are 
 		/^\[telegram poll\] .*\nCaption: c$/,
 	);
 	assert.equal(otherNote(base as never), "[telegram empty message] {}");
+});
+
+test("deepgram: the language query, and a fixed language comes back as the transcript's language", async () => {
+	assert.equal(languageQuery(undefined), "&detect_language=true");
+	assert.equal(languageQuery({ fixed: "da" }), "&language=da");
+	assert.equal(languageQuery({ detect: ["da", "en"] }), "&detect_language=da&detect_language=en");
+	let url = "";
+	const fetchImpl = (async (seen: string) => {
+		url = seen;
+		return Response.json({ results: { channels: [{ alternatives: [{ transcript: "hej med dig" }] }] } });
+	}) as typeof fetch;
+	const stt = createDeepgramStt("k", fetchImpl);
+	const result = await stt.transcribe(new Uint8Array([1]), "audio/ogg", new AbortController().signal, { fixed: "da" });
+	assert.deepEqual(result, { text: "hej med dig", language: "da" });
+	assert.match(url, /model=nova-3&smart_format=true&language=da$/);
 });

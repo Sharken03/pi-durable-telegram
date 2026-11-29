@@ -359,3 +359,30 @@ test("time stamp: a message and a tap reach the model with the local time first"
 	assert.ok([timeStamp(new Date(before)), timeStamp(new Date())].includes(head ?? ""), seen[1]);
 	assert.equal(rest, "Yes");
 });
+
+test("/voice: Danish by default, then the chosen language is what the speech service is asked for", async () => {
+	const faux = newFaux();
+	faux.setResponses([fauxAssistantMessage("one"), fauxAssistantMessage("two"), fauxAssistantMessage("three")]);
+	const asked: unknown[] = [];
+	const stt: Stt = {
+		transcribe: async (_bytes, _mime, _signal, language) => {
+			asked.push(language);
+			return { text: "hej" };
+		},
+	};
+	const { t, port } = await setup(faux, stt);
+	port.files.set("v1", new Uint8Array([1, 2, 3]));
+	await t.agent.channel.handleUpdate(voiceUpdate(CHAT, 10, "v1", 3));
+	await waitFor(() => port.textsIn(CHAT).includes("one"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 11, "/voice da-en"));
+	await waitFor(() => port.textsIn(CHAT).includes("Voice: da-en."));
+	await t.agent.channel.handleUpdate(voiceUpdate(CHAT, 12, "v1", 3));
+	await waitFor(() => port.textsIn(CHAT).includes("two"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 13, "/voice en"));
+	await waitFor(() => port.textsIn(CHAT).includes("Voice: en."));
+	await t.agent.channel.handleUpdate(voiceUpdate(CHAT, 14, "v1", 3));
+	await waitFor(() => port.textsIn(CHAT).includes("three"));
+	assert.deepEqual(asked, [{ fixed: "da" }, { detect: ["da", "en"] }, { fixed: "en" }]);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 15, "/voice sv"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Unknown language")));
+});

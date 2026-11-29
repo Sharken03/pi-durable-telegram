@@ -122,6 +122,10 @@ export function pushRing(keys: string[], key: string, size: number): boolean {
 /** How much of a run the chat shows: `off` only text, `on` call lines and a steps fold, `full` also arguments. */
 export type Verbose = "off" | "on" | "full";
 export const VERBOSE_LEVELS: readonly Verbose[] = ["off", "on", "full"];
+/** The language of voice messages (`/voice`): Danish, Danish or English (detected), or English. */
+export type VoiceLanguage = "da" | "da-en" | "en";
+export const VOICE_LANGUAGES: readonly VoiceLanguage[] = ["da", "da-en", "en"];
+export const DEFAULT_VOICE: VoiceLanguage = "da";
 export type ChatView = { verbose: Verbose; reasoning: boolean };
 export const DEFAULT_VIEW: ChatView = { verbose: "on", reasoning: false };
 
@@ -136,6 +140,8 @@ export type StoredSettings = {
 	effort?: ModelThinkingLevel;
 	/** The directory this chat works in on the phone (`/project`): a path inside the phone's projects root. */
 	project?: string;
+	/** The language of voice messages (`/voice`); absent: DEFAULT_VOICE. */
+	voice?: VoiceLanguage;
 };
 
 export const ChatSettings = defineDoc<StoredSettings>({

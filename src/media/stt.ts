@@ -11,9 +11,12 @@ export class SttError extends Error {
 
 export type Transcript = { readonly text: string; readonly language?: string };
 
+/** The language to transcribe: one fixed language, or a short list to detect from. Absent: any language is detected. */
+export type SttLanguage = { readonly fixed: string } | { readonly detect: readonly string[] };
+
 /** Speech to text; pluggable so another service can replace Deepgram. */
 export interface Stt {
-	transcribe(bytes: Uint8Array, mime: string, signal: AbortSignal): Promise<Transcript>;
+	transcribe(bytes: Uint8Array, mime: string, signal: AbortSignal, language?: SttLanguage): Promise<Transcript>;
 }
 
 /** One line per failure kind, told to the model next to the saved audio file. */

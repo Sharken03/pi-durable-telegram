@@ -14,7 +14,7 @@ import {
 	otherNote,
 } from "../media/attachments.ts";
 import { heifBrand, isPdf, isZip } from "../media/sniff.ts";
-import { type Stt, SttError, sttFailureText } from "../media/stt.ts";
+import { type Stt, SttError, type SttLanguage, sttFailureText } from "../media/stt.ts";
 import { openZip } from "../media/zip.ts";
 import { isFatalHarnessError } from "../runtime/fatal.ts";
 import { errorSummary } from "../runtime/log.ts";
@@ -27,11 +27,11 @@ import { choiceNote, runModel, runPreset, runThink } from "./commands/model.ts";
 import { runNew } from "./commands/new.ts";
 import { runCost } from "./commands/cost.ts";
 import { runProject } from "./commands/project.ts";
-import { runReasoning, runVerbose } from "./commands/settings.ts";
+import { runReasoning, runVerbose, runVoice } from "./commands/settings.ts";
 import { runHelp } from "./commands/start-help.ts";
 import { runStatus } from "./commands/status.ts";
 import { runStop } from "./commands/stop.ts";
-import { Buttons, messageKey } from "./docs.ts";
+import { Buttons, ChatSettings, DEFAULT_VOICE, messageKey, type VoiceLanguage } from "./docs.ts";
 import { draftScope } from "./draft-stop.ts";
 import { admit, type DuplicateReason, knownAs } from "./intake.ts";
 import { forwardMarker } from "./provenance.ts";
@@ -140,6 +140,8 @@ async function runCommand(scope: MessageScope, typed: string, args: string): Pro
 			return detach(scope, "compact", () => runCompact(scope, args));
 		case "verbose":
 			return runVerbose(scope, args);
+		case "voice":
+			return runVoice(scope, args);
 		case "reasoning":
 			return runReasoning(scope, args);
 		case "model":
@@ -308,11 +310,18 @@ async function handleVoice(scope: MessageScope): Promise<void> {
 		await reply(scope, `🎙 ${truncate(result.text, 4000)}`);
 }
 
+/** What Deepgram is asked for, per `/voice`: Danish (the default), Danish or English, or English. */
+export function sttLanguage(voice: VoiceLanguage | undefined): SttLanguage {
+	const wanted = voice ?? DEFAULT_VOICE;
+	return wanted === "da-en" ? { detect: ["da", "en"] } : { fixed: wanted };
+}
+
 /** The transcript, or the reason there is none. */
 async function transcribe(scope: MessageScope, stt: Stt, fileId: string, mime: string) {
 	try {
 		const bytes = await downloadToMemory({ port: scope.rt.port, fileId, limit: scope.rt.downloadLimit });
-		const transcript = await stt.transcribe(bytes, mime, AbortSignal.timeout(90_000));
+		const settings = await scope.rt.harness.snapshot(ChatSettings, scope.conversation.id, BG);
+		const transcript = await stt.transcribe(bytes, mime, AbortSignal.timeout(90_000), sttLanguage(settings?.voice));
 		return transcript.text === "" ? "no speech was recognized." : transcript;
 	} catch (error) {
 		scope.rt.log.warn("voice_failed", { chat: scope.chatId, error: errorSummary(error) });

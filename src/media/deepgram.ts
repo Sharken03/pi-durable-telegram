@@ -1,20 +1,20 @@
-import { type Stt, SttError, type SttErrorKind, type Transcript } from "./stt.ts";
+import { type Stt, SttError, type SttErrorKind, type SttLanguage, type Transcript } from "./stt.ts";
 
-const ENDPOINT = "https://api.deepgram.com/v1/listen?model=nova-3&detect_language=true&smart_format=true";
+const ENDPOINT = "https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true";
 const TIMEOUT_MS = 60_000;
 
 type DeepgramResponse = {
 	results?: { channels?: { detected_language?: string; alternatives?: { transcript?: string }[] }[] };
 };
 
-/** Deepgram prerecorded transcription (nova-3, language detection, smart formatting). */
+/** Deepgram prerecorded transcription (nova-3, smart formatting): a fixed language, or detection from a list or from all. */
 export function createDeepgramStt(apiKey: string, fetchImpl: typeof fetch = fetch, endpoint = ENDPOINT): Stt {
 	return {
-		async transcribe(bytes, mime, signal): Promise<Transcript> {
+		async transcribe(bytes, mime, signal, language): Promise<Transcript> {
 			const combined = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]);
 			let response: Response;
 			try {
-				response = await fetchImpl(endpoint, {
+				response = await fetchImpl(`${endpoint}${languageQuery(language)}`, {
 					method: "POST",
 					headers: { Authorization: `Token ${apiKey}`, "Content-Type": mime },
 					body: bytes,
@@ -24,9 +24,20 @@ export function createDeepgramStt(apiKey: string, fetchImpl: typeof fetch = fetc
 				throw new SttError("unavailable", "speech service unreachable");
 			}
 			if (!response.ok) throw new SttError(kindForStatus(response.status), `speech service HTTP ${response.status}`);
-			return parseTranscript(await response.json().catch(() => undefined));
+			const transcript = parseTranscript(await response.json().catch(() => undefined));
+			// A fixed language comes back without detected_language; the caller still learns which language it was.
+			if (language !== undefined && "fixed" in language && transcript.language === undefined)
+				return { ...transcript, language: language.fixed };
+			return transcript;
 		},
 	};
+}
+
+/** Deepgram's query for the language: `language=da`, or `detect_language=da&detect_language=en`, or plain detection. */
+export function languageQuery(language: SttLanguage | undefined): string {
+	if (language === undefined) return "&detect_language=true";
+	if ("fixed" in language) return `&language=${encodeURIComponent(language.fixed)}`;
+	return language.detect.map((code) => `&detect_language=${encodeURIComponent(code)}`).join("");
 }
 
 export function kindForStatus(status: number): SttErrorKind {
