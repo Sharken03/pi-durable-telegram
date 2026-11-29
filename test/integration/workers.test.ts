@@ -101,7 +101,7 @@ afterEach(async () => {
 
 async function setup(
 	fake: Fake,
-	options: { threadId?: number; start?: (user: string) => Record<string, unknown> } = {},
+	options: { threadId?: number; start?: (user: string) => Parameters<typeof fauxToolCall>[1] } = {},
 ): Promise<{ t: TestAgent; port: FakeTelegram; seen: string[]; toolResults: string[] }> {
 	const { dir, cleanup } = await tempDir();
 	const port = new FakeTelegram();
