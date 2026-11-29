@@ -17,6 +17,11 @@ a few searches.
 - **Model:** DeepSeek Flash, effort `low` (bench 29/11, `ops/model-bench.ts`). Spare: Claude Haiku 5.5 `medium`
   over OpenRouter (8/8 cases), but over 100k context its price is 5 times higher.
 
+- **Fallback search providers** (live 29/11, `~/.pi/agent/web-search.json`): `searchRouting` exa, parallel-mcp,
+  keenable, duckduckgo; fetch through http, jina, parallel-mcp. Exa's free MCP limit gave 429 in the live chat.
+- **Source rule** (live 29/11 in the `web` instructions, `SOURCE_RULE` in `ops/model-bench.ts`): links for every
+  fact, "not found" instead of a guess, a search for facts about today, Danish queries. Bench: 28/28 checks.
+
 ## Options for later
 1. **Research in a helper** (tested 29/11, not used). A rule sent large research to `helper`. Flash `low` did the
    compare case in one search and never used the helper; it used it once for a plain lookup (21 s instead of 7 s).
