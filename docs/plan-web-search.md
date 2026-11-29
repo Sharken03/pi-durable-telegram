@@ -18,17 +18,16 @@ a few searches.
   over OpenRouter (8/8 cases), but over 100k context its price is 5 times higher.
 
 ## Options for later
-1. **Research in a helper.** The `helper` tool runs a child agent with the same tools and returns only its final
-   answer. A rule can send large research (several search rounds, compare, find shops) to a helper, and keep
-   short searches and follow-up questions in the main chat. Cost: 2 to 4 s more per research task; a follow-up
-   question about a page needs a new search, because the main chat has only the summary.
+1. **Research in a helper** (tested 29/11, not used). A rule sent large research to `helper`. Flash `low` did the
+   compare case in one search and never used the helper; it used it once for a plain lookup (21 s instead of 7 s).
+   See docs/model-bench.md. Try it again only if a model does long research in many rounds.
 2. **Snippets first.** `includeContent: false`, then `get_search_content` with `findText` for the best 1 to 2 pages.
    Fewer tokens, more rounds. The rule now asks for `includeContent: true` to save rounds.
-3. **One round for several pages.** `fetch_content` with several URLs returns only a list; the model then calls
-   `get_search_content`, and on 29/11 it split those calls over 2 to 3 rounds. One more line in the `web`
-   instructions can ask for all of them in one round.
+3. **One round for several pages** (live 29/11 in the `web` instructions): after `fetch_content` with several
+   URLs, call `get_search_content` for all pages in one turn.
 4. **Filter before the model** (Anthropic web search with dynamic filtering). Needs the Claude API; not for
    DeepSeek.
 
 ## Rejected
 - Cap of 20000 characters: loses whole queries and the `responseId`.
+- Helper rule for research: not used by Flash `low`, and slower when it was.

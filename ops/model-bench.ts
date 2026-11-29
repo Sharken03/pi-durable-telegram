@@ -2,7 +2,11 @@
  * Model bench: runs typical chat messages through the real agent (prompt, plugins, tools) with a fake Telegram, for
  * several model and effort variants, and prints time, tokens, cost, tool calls and the answer for each.
  *
- *   node ops/model-bench.ts --env-file <env file> [--variants deepseek/deepseek-flash:low,...] [--cases C1,C3]
+ *   node ops/model-bench.ts --env-file <env file> [--variants deepseek/deepseek-flash:low+helper,...] [--cases C1,C3]
+ *
+ * A variant is `provider/model:effort`, with `+helper` for the web rule that sends research to a helper. A case is
+ * one message, or several in one chat (a follow-up question). How to run it and the results so far:
+ * docs/model-bench.md.
  *
  * Web search is real. Workers go to a fake home-agent on 127.0.0.1, so no agent starts on the phone. The live chat
  * data and work directory are not touched: each run has its own temporary directory.
@@ -19,7 +23,7 @@ import { createLogger } from "../src/runtime/log.ts";
 import { FakeTelegram } from "../test/helpers/fake-telegram.ts";
 import { textUpdate } from "../test/helpers/updates.ts";
 
-const CASES: Record<string, string> = {
+const CASES: Record<string, string | string[]> = {
 	C1: "hej",
 	C2: "Hvad er 17 % af 2.340 kr.?",
 	C3: "Hvad koster en Raspberry Pi 5 med 16 GB i Danmark lige nu, og hvad er elprisen i DK2 i dag? Giv kilder.",
@@ -28,6 +32,8 @@ const CASES: Record<string, string> = {
 	C6: "Hvilke agenter kører lige nu?",
 	C7: "Jeg vil have varmehubben til at sende en Telegram-besked, når en radiator har stået åben i over 2 timer. Lav en kort plan: én eller flere agenter, og hvilke modeller?",
 	C8: "Skriv en huskeliste i filen indkob.md med mælk, æg og rugbrød.",
+	C9: "Find 3 danske webshops, der sælger sokker med egern-motiv. Sammenlign pris og størrelser, og giv links.",
+	C10: ["Find Antipast-strømper med motivet Autumn Park i en dansk webshop.", "Hvilke størrelser og farver findes de i?"],
 };
 /** DeepSeek has no medium: flash takes off, low, high and max; v4-pro takes off, high and max. */
 const VARIANTS = [
@@ -47,13 +53,23 @@ const WEB_RULE = [
 	"A new search and a fetch of known URLs do not depend on each other: send them together.",
 	"Stop when the sources answer the question. Say what is not found instead of searching on.",
 ].join(" ");
-function webConfig(home: string) {
+/** Fix for extra rounds: fetch_content with several URLs returns a list, and the pages come in one more turn. */
+const FETCH_RULE =
+	"mcp__web__fetch_content with several URLs returns only a list and a responseId: in the next turn call get_search_content for every page you need at once (one call per urlIndex, with findText), not one page per turn.";
+/** Research in a helper: its pages stay in the helper's own context, and only its answer comes back. */
+const HELPER_RULE =
+	"Large research (more than one search round: find shops, compare products or prices, collect facts from many sources) goes to helper: give it the whole question and ask for a short answer under 250 words with the key facts and links. Do a single search, one known page and follow-up questions about pages already in this chat yourself.";
+const RULES: Record<string, string> = {
+	base: `${WEB_RULE} ${FETCH_RULE}`,
+	helper: `${WEB_RULE} ${FETCH_RULE} ${HELPER_RULE}`,
+};
+function webConfig(home: string, rule: string) {
 	const web = {
 		command: join(home, "node/bin/node"),
 		args: [join(home, "mcp/web/node_modules/pi-web-access/dist/mcp-cli.js")],
 		cwd: "/tmp",
 		untrusted: true,
-		instructions: WEB_RULE,
+		instructions: rule,
 	};
 	return JSON.stringify({ mcpServers: { web } });
 }
@@ -93,14 +109,17 @@ async function fakeHomeAgent(calls: string[]) {
 }
 
 async function runCase(variant: string, caseId: string, base: Record<string, string>) {
-	const [ref = "", effort = "medium"] = variant.split(":");
+	const [model = "", ruleName = "base"] = variant.split("+");
+	const rule = RULES[ruleName];
+	if (rule === undefined) throw new Error(`no rule ${ruleName}; use ${Object.keys(RULES).join(", ")}`);
+	const [ref = "", effort = "low"] = model.split(":");
 	const [provider = "", ...rest] = ref.split("/");
 	const dir = await mkdtemp(join(tmpdir(), "bench-"));
 	const work = join(dir, "work");
 	await mkdir(work, { recursive: true });
 	const agents = await readFile(join(process.env.HOME ?? "", "work/AGENTS.md"), "utf8").catch(() => "");
 	await writeFile(join(work, "AGENTS.md"), agents);
-	await writeFile(join(work, ".mcp.json"), webConfig(process.env.HOME ?? ""));
+	await writeFile(join(work, ".mcp.json"), webConfig(process.env.HOME ?? "", rule));
 	const workerCalls: string[] = [];
 	const home = await fakeHomeAgent(workerCalls);
 	Object.assign(process.env, base, {
@@ -125,23 +144,28 @@ async function runCase(variant: string, caseId: string, base: Record<string, str
 	});
 	const chat = Number(config.allowedUserIds[0]);
 	const started = Date.now();
-	let answer = "";
 	let status = "";
+	const messages = [CASES[caseId] ?? ""].flat();
+	const answers: string[] = [];
 	try {
 		await agent.channel.start(agent.harness, BG, { polling: false, plugins: agent.plugins.report });
-		const before = port.created(chat).length;
-		await agent.channel.handleUpdate(textUpdate(chat, 1, CASES[caseId] ?? "", { date: now() }));
-		while (Date.now() - started < CASE_TIMEOUT_MS && !logs.some((line) => line.includes("delivered"))) {
-			await new Promise((resolve) => setTimeout(resolve, 500));
+		for (const [index, text] of messages.entries()) {
+			const before = port.created(chat).length;
+			await agent.channel.handleUpdate(textUpdate(chat, index + 1, text, { date: now() }));
+			const done = () => logs.filter((line) => line.includes("delivered")).length > index;
+			while (Date.now() - started < CASE_TIMEOUT_MS * messages.length && !done()) await new Promise((r) => setTimeout(r, 500));
+			answers.push(port.created(chat).slice(before).map((m) => m.text).join("\n---\n"));
 		}
-		answer = port.created(chat).slice(before).map((m) => m.text).join("\n---\n");
+		const answer = answers.join("\n=== next message ===\n");
 		const seconds = (Date.now() - started) / 1000;
 		const count = port.created(chat).length;
-		await agent.channel.handleUpdate(textUpdate(chat, 2, "/status", { date: now() }));
+		await agent.channel.handleUpdate(textUpdate(chat, messages.length + 1, "/status", { date: now() }));
 		const tools = logs.filter((line) => /tool/.test(line)).slice(0, 40);
 		for (let i = 0; i < 20 && port.created(chat).length === count; i++) await new Promise((r) => setTimeout(r, 250));
 		status = port.created(chat).at(-1)?.text ?? "";
-		return { seconds, answer, status, workerCalls, tools, problems: logs.filter((line) => /problem|FATAL|error/i.test(line)) };
+		const context = /Context: ([0-9.]+k?) \//.exec(status)?.[1];
+		const problems = logs.filter((line) => /problem|FATAL|error/i.test(line));
+		return { seconds, context, answer, status, workerCalls, tools, problems };
 	} finally {
 		await agent.channel.stop().catch(() => undefined);
 		await agent.harness.close(BG).catch(() => undefined);
@@ -163,7 +187,7 @@ for (const caseId of cases) {
 		const result = await runCase(variant, caseId, base).catch((error: unknown) => ({ error: String(error) }));
 		const row = { caseId, variant, ...result };
 		await writeFile(out, `${JSON.stringify(row)}\n`, { flag: "a" });
-		const line = "error" in result ? `ERROR ${result.error}` : `${result.seconds.toFixed(1)} s, ${result.workerCalls.length} worker calls`;
+		const line = "error" in result ? `ERROR ${result.error}` : `${result.seconds.toFixed(1)} s, context ${result.context ?? "?"}, ${result.workerCalls.length} worker calls`;
 		console.log(`${caseId} ${variant}: ${line}`);
 	}
 }

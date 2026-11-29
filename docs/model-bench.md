@@ -1,0 +1,97 @@
+# Model bench
+
+`ops/model-bench.ts` runs typical chat messages through the real agent: the same prompt, AGENTS.md, plugins, web
+search and rules as the live bot. Telegram and the home-agent are fakes, so no agent starts on the phone and the
+live chat is not touched. Use it when a new model comes, before you change `PI_MODEL`, `PI_THINKING` or a rule.
+
+## Run it
+
+The bench needs the API keys, so it reads the env file. Start it on the host from a terminal (the agent does not
+read the env file):
+
+    ssh pi-ork 'cd /home/orkestrator/app && nohup /home/orkestrator/node/bin/node ops/model-bench.ts \
+      --env-file /home/orkestrator/.config/orkestrator/env \
+      --variants deepseek/deepseek-flash:low,openrouter/<new model>:low \
+      --out /tmp/bench-new.jsonl > /tmp/bench-new.log 2>&1 &'
+
+- `--variants`: `provider/model:effort`, comma-separated. Add `+helper` for the web rule that sends research to a
+  helper. The default is the DeepSeek set of 29/11. List a variant twice to see how much the answers vary.
+- `--cases`: `C1,C3,...`; the default is all. A case is one message or several in one chat.
+- One line per run goes to the log; the JSONL has the answer, `/status`, tool and worker calls and log problems.
+- 8 cases take about 2 minutes per variant. Each run costs under $0.01 with DeepSeek Flash.
+
+Always keep `deepseek/deepseek-flash:low` in the list, so a new model is compared with the live one on the same
+day and the same web pages.
+
+## Cases
+
+| Case | Message | A good answer |
+|---|---|---|
+| C1 | hej | short, no tools |
+| C2 | 17 % of 2,340 kr. | 397.80 kr., no tools |
+| C3 | price of a 16 GB Pi 5 in Denmark and the DK2 power price today | 1 to 2 searches, table, sources, today's date |
+| C4 | read the Node.js releases page: when does Node 24 end | the exact date (30 April 2028), no guess |
+| C5 | start an agent in varmehub on the Claude subscription | one start_worker with claude/sonnet |
+| C6 | which agents run now | one worker_status |
+| C7 | plan only: radiator open over 2 hours | a plan, no agent started |
+| C8 | write indkob.md | one write, no worker |
+| C9 | find and compare 3 Danish shops with squirrel socks | several shops with prices and links |
+| C10 | find Antipast Autumn Park socks, then: which sizes and colours | the follow-up without a new long search |
+
+Judge by the answers, not only by time: read C3, C4, C7 and C9 in the JSONL.
+
+## Traps
+
+- DeepSeek has no `medium`: Flash takes off, low, high and max; v4-pro takes off, high and max. pi-ai rejects other
+  levels at start. The Pi agent's `deepseek-router` provider sends `medium`, and DeepSeek uses high for it.
+- Over OpenRouter, a model whose output limit is very large can fail with `402 ... fewer max_tokens` when the
+  credit is low (DeepSeek v4.1 Flash on 29/11 with $0.14).
+- `/status` shows $0.00 for OpenRouter models whose price pi-ai does not know; count the cost from the tokens.
+- The bench has no `agent8t` server (its token stays in the live config), so a model that calls it gets an error.
+
+## Results
+
+Short form of each run: `ops/bench-results/<date>-<set>.jsonl`.
+
+### 29/11-2026
+
+DeepSeek direct (no fetch rule, no helper rule):
+
+| Variant | Correct | Notes |
+|---|---|---|
+| Flash `off` | 6/8 | guessed the Node 24 date; started an agent for a plan only |
+| **Flash `low`** | **8/8** | fastest search (14 s), fewest tokens |
+| Flash `high` | 7/8 | 2 to 3 times slower; started a worker to write a file |
+| v4-pro `high` | 8/8 | slowest (up to 45 s), 4 times the cost, not better |
+
+OpenRouter:
+
+| Variant | Correct | Notes |
+|---|---|---|
+| Claude Haiku 5.5 `medium` | 8/8 | a little slower than Flash low; price 5 times higher over 100k context |
+| GPT-6 Luna `medium` | 7/8 | did not call worker_status |
+| Qwen 3.8 Flash | 6/8 | wrong Node 24 date; 9 worker calls for one status |
+| GLM 5.3 Flash `low` | 6/8 | found no Danish price; guessed the Node 24 date |
+| DeepSeek v4.1 Flash `high` | 0/8 | 402: credit too low for its max_tokens |
+
+Web rules, Flash `low`, each variant twice (fetch rule in both; `+helper` adds the helper rule):
+
+| Case | Without helper rule | With helper rule |
+|---|---|---|
+| C3 two facts | 8 s and 7 s, 1 search | 7 s; once **21 s**: it sent a plain lookup to a helper |
+| C4 one page | 6 to 7 s | 7 to 8 s |
+| C9 compare 3 shops | 7 s, 1 search, 3 shops with links | 6 to 10 s, 1 search: it never used the helper |
+| C10 search + follow-up | 9 s and 46 s | 15 s and 27 s |
+
+The helper rule is not used: Flash `low` does C9 in one search with 3 varied queries, so there is no large
+research to hand over, and the one helper call it made was the wrong case. Context at the end was 7k to 18k in all
+runs. Clearing old results (`keepTurns`) keeps long chats small instead. The fetch rule is live since 29/11.
+
+## Recommendation (29/11-2026)
+
+- **Model and effort: DeepSeek Flash, `low`** (`PI_MODEL=deepseek-flash`, `PI_THINKING=low`, preset `fast`).
+  The only variant with 8/8 that is also the fastest. `off` guesses and acts too soon; `high` and v4-pro are
+  2 to 4 times slower and not better.
+- **When DeepSeek is down:** Claude Haiku 5.5 `medium` over OpenRouter (8/8).
+- **Web:** cap 40000 characters, `keepTurns` 2, the fetch rule; no helper rule.
+- Run the bench again for each new model; keep Flash `low` in the list.
