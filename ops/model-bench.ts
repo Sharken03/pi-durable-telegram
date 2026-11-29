@@ -4,7 +4,7 @@
  *
  *   node ops/model-bench.ts --env-file <env file> [--variants deepseek/deepseek-flash:low+helper,...] [--cases C1,C3]
  *
- * A variant is `provider/model:effort`, with `+helper` for the web rule that sends research to a helper. A case is
+ * A variant is `provider/model:effort`, with `+<rule>` for another web rule (`+v2`, `+helper`; `base` is the live one). A case is
  * one message, or several in one chat (a follow-up question). How to run it and the results so far:
  * docs/model-bench.md.
  *
@@ -92,8 +92,17 @@ const FETCH_RULE =
 /** Research in a helper: its pages stay in the helper's own context, and only its answer comes back. */
 const HELPER_RULE =
 	"Large research (more than one search round: find shops, compare products or prices, collect facts from many sources) goes to helper: give it the whole question and ask for a short answer under 250 words with the key facts and links. Do a single search, one known page and follow-up questions about pages already in this chat yourself.";
+/** Sources and Danish search, from the search baseline of 29/11: local answers without links, a claim without a source. */
+const SOURCE_RULE = [
+	"Give a link for every shop, place and fact you state.",
+	"Never say that a shop does not sell something or that something does not exist without a source: say that you did not find it.",
+	"Facts about today (news, prices, opening hours, weather, sun) always need a search, never memory.",
+	"For Danish questions write at least one query in Danish and prefer Danish sources; use recencyFilter for news and today.",
+	'When the results are thin, search once more with provider: "parallel-mcp".',
+].join(" ");
 const RULES: Record<string, string> = {
 	base: `${WEB_RULE} ${FETCH_RULE}`,
+	v2: `${WEB_RULE} ${FETCH_RULE} ${SOURCE_RULE}`,
 	helper: `${WEB_RULE} ${FETCH_RULE} ${HELPER_RULE}`,
 };
 function webConfig(home: string, rule: string) {

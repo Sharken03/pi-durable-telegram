@@ -101,6 +101,22 @@ Search baseline, Flash `low` with the live web rules, each case twice: **30 of 3
 | S7 Python | 3.15.2 | 5 s |
 | S8 sunset | 15.44; once from memory, without a search | 3 to 4 s |
 
+Search with fallback providers and the source rule (`+v2`), Flash `low`, each case twice
+(`ops/bench-results/2026-11-29-search-v2.jsonl`). Fallback = `searchRouting` exa, parallel-mcp, keenable,
+duckduckgo, and fetch through http, jina, parallel-mcp.
+
+| Run | Checks | Time, 16 runs |
+|---|---|---|
+| baseline: Exa only, live rules | 30/32 | 183 s (8 cases twice, without S5 retries) |
+| fallback, live rules | 26/28 | 288 s |
+| fallback, `+v2` | **28/28** | 271 s |
+| Exa only, `+v2` | 27/28 | 743 s: Exa was rate-limited, up to 37 steps, once no price |
+
+- `+v2` fixes S3: the shops have links (26 to 34 s instead of 11 to 15 s).
+- `+v2` says "not found" for Power instead of a guess, and S5 is faster (36 to 52 s instead of 62 to 70 s).
+- Without fallback, a rate-limited Exa makes the model loop. The fallback is the larger gain.
+- Power's search page stays unreadable (JavaScript only).
+
 ## Recommendation (29/11-2026)
 
 - **Model and effort: DeepSeek Flash, `low`** (`PI_MODEL=deepseek-flash`, `PI_THINKING=low`, preset `fast`).
