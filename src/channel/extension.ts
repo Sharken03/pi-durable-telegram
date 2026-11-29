@@ -1,4 +1,4 @@
-import { defineExtension, type Extension, section } from "@earendil-works/pi-durable";
+import { defineExtension, type Extension, type Harness, section } from "@earendil-works/pi-durable";
 import type { CompactReportTask } from "../delivery/compact-report.ts";
 import type { DeliverTask } from "../delivery/task.ts";
 import { createReminderTask } from "../plugins/reminders/task.ts";
@@ -8,6 +8,7 @@ import type { TelegramPort } from "../telegram/port.ts";
 import { createRenameTopicTool } from "../telegram/rename-topic.ts";
 import { createSendFileTool } from "../telegram/send-file.ts";
 import { ChatSettings } from "./docs.ts";
+import { createSearchChatsTool } from "./search-chats.ts";
 import { createSetProjectTool } from "./set-project.ts";
 import { createTopicNameSection, type TopicNamesMode } from "./topic-names.ts";
 
@@ -27,6 +28,8 @@ export function createTelegramExtension(options: {
 	uploadLimit?: number;
 	/** The projects directory on the phone; a chat's project is a path inside it. */
 	phoneProjects: string;
+	/** The harness, once the channel has started: `search_chats` reads the chat's other conversations. */
+	harness: () => Harness;
 }): Extension {
 	const sendFile = createSendFileTool({
 		port: options.port,
@@ -44,7 +47,9 @@ export function createTelegramExtension(options: {
 			createReminderTask(options.allowed),
 			createWorkerTask({ port: options.port, log: options.log }),
 		],
-		tools: [sendFile, renameTopic, createSetProjectTool({ phoneProjects: options.phoneProjects })],
+		tools: [sendFile, renameTopic, createSetProjectTool({ phoneProjects: options.phoneProjects }),
+			createSearchChatsTool({ harness: options.harness }),
+		],
 		sections: [createTopicNameSection(topicNames), projectSection(options.phoneProjects)],
 	});
 }

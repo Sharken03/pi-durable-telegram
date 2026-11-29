@@ -146,6 +146,7 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 		log,
 		workdir: options.workdir,
 		phoneProjects: options.phoneProjects,
+		harness: deps.harness,
 		allowed: new Set(options.allowedUserIds),
 		topicNames: options.topicNames ?? "auto",
 		...(options.limits?.uploadBytes === undefined ? {} : { uploadLimit: options.limits.uploadBytes }),

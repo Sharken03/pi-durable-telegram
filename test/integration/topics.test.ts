@@ -368,3 +368,26 @@ test("a new topic takes the chat's /verbose and /reasoning, but not its project"
 	assert.equal(settings?.reasoning, true);
 	assert.equal(settings?.project, undefined, "each topic picks its own project");
 });
+
+test("search_chats: a new topic finds what was said in the chat before topics and in other topics", async () => {
+	const faux = newFaux();
+	let found = "";
+	faux.setResponses([
+		fauxAssistantMessage("Keychron K65 virkede bedst, 899 kr hos Proshop."),
+		fauxAssistantMessage("noted in B"),
+		toolCall("search_chats", { query: "k65 bedst" }),
+		observe((messages) => {
+			found = textOf(messages.findLast((m) => m.role === "toolResult") as never);
+		}, fauxAssistantMessage("found it")),
+	]);
+	const { t, port } = await setup(faux);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "hvilket tastatur?"));
+	await waitFor(() => textsIn(port).some((text) => text.startsWith("Keychron")), { what: "the chat's answer" });
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 2, "et andet emne"), B));
+	await waitFor(() => textsIn(port, B).some((text) => text.startsWith("noted")), { what: "topic B's answer" });
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 3, "det produkt der virkede bedst"), A));
+	await waitFor(() => textsIn(port, A).some((text) => text.startsWith("found it")), { what: "topic A's answer" });
+	assert.match(found, /\[chat before topics · \d{4}-\d\d-\d\d \d\d:\d\d · you\] Keychron K65 virkede bedst/);
+	assert.doesNotMatch(found, /det produkt der virkede bedst/, "the current topic is not searched");
+	assert.doesNotMatch(found, /noted in B/, "messages without the words are left out");
+});
