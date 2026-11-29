@@ -41,7 +41,7 @@ export function createTelegramExtension(options: {
 			options.deliver,
 			options.compactReport,
 			createReminderTask(options.allowed),
-			createWorkerTask(),
+			createWorkerTask({ port: options.port, log: options.log }),
 		],
 		tools: [sendFile, renameTopic],
 		sections: [createTopicNameSection(topicNames), projectSection(options.phoneProjects)],

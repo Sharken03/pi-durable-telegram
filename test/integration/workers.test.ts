@@ -12,7 +12,14 @@ import { textUpdate } from "../helpers/updates.ts";
 /** A stand-in for the phone's home-agent: the MCP handshake and the tools the workers plugin calls. */
 type Fake = { url: string; calls: { name: string; args: Record<string, unknown> }[]; close(): Promise<void> };
 
-async function fakeHomeAgent(options: { statuses?: string[]; started?: Record<string, unknown> } = {}): Promise<Fake> {
+async function fakeHomeAgent(
+	options: {
+		statuses?: string[];
+		started?: Record<string, unknown>;
+		/** Answers for tools beyond the default set, or in place of one: the live-process tools of the contract. */
+		answers?: Record<string, (args: Record<string, unknown>) => unknown>;
+	} = {},
+): Promise<Fake> {
 	const calls: { name: string; args: Record<string, unknown> }[] = [];
 	const statuses = [...(options.statuses ?? ["running", "running", "done"])];
 	const answers: Record<string, (args: Record<string, unknown>) => unknown> = {
@@ -31,6 +38,7 @@ async function fakeHomeAgent(options: { statuses?: string[]; started?: Record<st
 		agent_result: () => '<worker_log id="w1" status="done" exit="0">\nWORKER OK\n</worker_log>',
 		stop_agent: () => ({ id: "w1", status: "stopped" }),
 		send_to_agent: () => ({ id: "w1", status: "running" }),
+		...options.answers,
 	};
 	let nextId = 0;
 	const server: Server = createServer((request, response) => {
@@ -168,6 +176,8 @@ test("in a topic the worker's result arrives in that topic", async () => {
 	await waitFor(() => port.created(CHAT).some((message) => message.text === "Got it."), { what: "the answer" });
 	const answer = port.created(CHAT).find((message) => message.text === "Got it.");
 	assert.equal(answer?.threadId, 21, "the wake belongs to the topic that started the worker");
+	const progress = port.created(CHAT).find((message) => message.text.includes("w1 ·"));
+	assert.equal(progress?.threadId, 21, "the progress message is in the same topic");
 });
 
 test("worker_status, worker_result, worker_send and worker_stop reach the phone", async () => {
@@ -187,6 +197,8 @@ test("worker_status, worker_result, worker_send and worker_stop reach the phone"
 			{ stopReason: "toolUse" },
 		),
 		fauxAssistantMessage("done"),
+		// worker_send watches the worker again, so its result wakes the chat once more.
+		fauxAssistantMessage("Got it."),
 	]);
 	const t = await startTestAgent({
 		dir,
@@ -237,4 +249,141 @@ test("the start answer names the model the phone chose and what it passed over",
 	const answer = toolResults.find((text) => text.includes("Past over")) ?? "";
 	assert.match(answer, /agy\/gemini-3\.8-flash-medium/);
 	assert.match(answer, /Past over: claude\/sonnet: plan window 100% used; claude2\/sonnet: limit reached/);
+});
+
+/** A chat whose model makes the given tool calls on the first message and then answers each wake and result. */
+async function chatWith(fake: Fake, calls: ReturnType<typeof fauxToolCall>[]) {
+	const { dir, cleanup } = await tempDir();
+	const port = new FakeTelegram();
+	const seen: string[] = [];
+	const toolResults: string[] = [];
+	const faux = newFaux();
+	let first = true;
+	const step = (context: { messages: readonly Message[] }) => {
+		const last = context.messages.at(-1);
+		const user = lastUserText(context.messages);
+		seen.push(user);
+		if (last?.role === "toolResult") {
+			const content = (last as unknown as { content?: unknown }).content;
+			toolResults.push(typeof content === "string" ? content : JSON.stringify(content ?? ""));
+			return fauxAssistantMessage("ok");
+		}
+		if (!first) return fauxAssistantMessage("Got it.");
+		first = false;
+		return fauxAssistantMessage(calls, { stopReason: "toolUse" });
+	};
+	faux.setResponses(Array.from({ length: 40 }, () => step));
+	const t = await startTestAgent({
+		dir,
+		faux,
+		port,
+		config: { PI_PLUGINS: "workers" },
+		deps: { pluginEnv: { PI_WORKERS_URL: fake.url, PI_WORKERS_TOKEN: "t", PI_WORKERS_POLL_MS: "100" } },
+	});
+	cleanups.push(cleanup, () => t.close());
+	return { t, port, seen, toolResults };
+}
+
+/** A live worker from the contract's fixtures: a turn runs, then it is idle with its session open. */
+const live = (status: string, extra: Record<string, unknown> = {}) => ({
+	id: "w1",
+	status,
+	model: "claude/sonnet",
+	cwd: "/work/hub",
+	turns: 1,
+	seconds: 12.4,
+	transport: "stream-json",
+	turn_active: status === "running",
+	delivery: status === "running" ? "steer" : "next_turn",
+	...extra,
+});
+
+test("T-worker-progress: one progress message per worker, edited to its end state", async () => {
+	let polls = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			agent_status: (args) => (args.worker_id === undefined ? { running: 0, max: 2, workers: [] } : live(++polls > 3 ? "idle" : "running")),
+			worker_progress: () => ({ ...live("running"), progress: ["bash: npm test", `edit: src/app.ts <${polls}>`], truncated: false }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port, seen } = await setup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "start a worker in hub"));
+	await waitFor(() => port.textsIn(CHAT).includes("Got it."), { what: "the worker's result" });
+	const progress = port.created(CHAT).filter((message) => message.text.includes("w1 ·"));
+	assert.equal(progress.length, 1, `one progress message: ${JSON.stringify(port.textsIn(CHAT))}`);
+	const message = progress[0];
+	assert.equal(message?.html, true);
+	assert.equal(message?.silent, true, "progress makes no sound");
+	assert.match(message?.text ?? "", /^<b>✅ w1 · claude\/sonnet · hub · done · 1 turn · 0:12<\/b>$/, "the end state replaces the lines");
+	assert.ok(
+		port.calls.some((call) => call.method === "sendMessage" && /⏳ w1[\s\S]*<pre>bash: npm test\nedit: src\/app\.ts &lt;\d&gt;<\/pre>/.test(call.text ?? "")),
+		"while it works the message shows the phone's lines, escaped",
+	);
+	assert.match(seen.find((text) => text.startsWith("[worker")) ?? "", /^\[worker w1 done, 12s/, "an idle live worker wakes the chat as done");
+});
+
+test("T-worker-progress-old-phone: a phone without worker_progress shows the head line only and still posts the result", async () => {
+	const fake = await fakeHomeAgent();
+	cleanups.push(() => fake.close());
+	const { t, port } = await setup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "start a worker in hub"));
+	await waitFor(() => port.textsIn(CHAT).includes("Got it."), { what: "the worker's result" });
+	assert.ok(fake.calls.some((call) => call.name === "worker_progress"), "the bot asked for progress");
+	assert.equal(
+		port.created(CHAT).filter((message) => message.text.includes("w1 ·")).length,
+		1,
+		"the head line alone still shows, without lines",
+	);
+});
+
+test("T-worker-steer: worker_send while it runs shows the phone's note and watches the worker again", async () => {
+	let sent = false;
+	const fake = await fakeHomeAgent({
+		answers: {
+			send_to_agent: () => {
+				sent = true;
+				return { ...live("running"), delivery: "steer", note: "beskeden blev foldet ind i den kørende tur" };
+			},
+			agent_status: (args) => (args.worker_id === undefined ? { running: 1, max: 2, workers: [] } : live(sent ? "idle" : "running")),
+			worker_progress: () => ({ ...live("running"), progress: [] }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port, seen, toolResults } = await chatWith(fake, [
+		fauxToolCall("worker_send", { worker_id: "w1", text: "use pnpm, not npm" }, { id: "m1" }),
+	]);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "tell it to use pnpm"));
+	await waitFor(() => seen.some((text) => text.startsWith("[worker w1")), { what: "the result of the steered turn" });
+	assert.match(toolResults[0] ?? "", /w1: steer \(beskeden blev foldet ind i den kørende tur\)/, "the note is shown as the phone wrote it");
+	assert.deepEqual(fake.calls.find((call) => call.name === "send_to_agent")?.args, { worker_id: "w1", text: "use pnpm, not npm" });
+	assert.ok(port.textsIn(CHAT).length > 0);
+});
+
+test("T-worker-interrupt: the turn stops and the answer says the session is open", async () => {
+	const fake = await fakeHomeAgent({
+		answers: { worker_interrupt: () => ({ ...live("idle"), stop_reason: "cancelled", alive: true }) },
+	});
+	cleanups.push(() => fake.close());
+	const { t, toolResults } = await chatWith(fake, [fauxToolCall("worker_interrupt", { worker_id: "w1" }, { id: "i1" })]);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "stop that turn"));
+	await waitFor(() => toolResults.length > 0, { what: "the interrupt answer" });
+	assert.match(toolResults[0] ?? "", /w1: the turn was stopped; the session is still open/);
+	assert.deepEqual(fake.calls.map((call) => call.name), ["worker_interrupt"], "only the turn is stopped, not the worker");
+});
+
+test("T-worker-stalled: a stalled worker wakes the chat with the offer to stop it or go on", async () => {
+	const fake = await fakeHomeAgent({
+		answers: {
+			agent_status: (args) =>
+				args.worker_id === undefined ? { running: 0, max: 2, workers: [] } : live("stalled", { transport: "rpc", model: "deepseek/deepseek-flash" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port, seen } = await setup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "start a worker in hub"));
+	await waitFor(() => port.textsIn(CHAT).includes("Got it."), { what: "the wake" });
+	const wake = seen.find((text) => text.startsWith("[worker")) ?? "";
+	assert.match(wake, /^\[worker w1 stalled/);
+	assert.match(wake, /offer to stop it with worker_stop, or to send it a message with worker_send/);
 });

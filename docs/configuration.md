@@ -33,6 +33,9 @@ variables win over the file). Invalid values stop the daemon at start with one l
 | `PI_MCP_TIMEOUT` | no | `30` | `mcp` plugin: seconds each server has to start and list its tools (keep under 60) |
 | `PI_MCP_MAX_CHARS` | no | `40000` | `mcp` plugin: the most text one tool result can have; a server's `maxOutputChars` wins |
 | `PI_MCP_KEEP_TURNS` | no | `2` | `mcp` plugin: recent user turns whose large results the model sees whole; older ones are cleared per request; `0` never clears; a server's `keepTurns` wins |
+| `PI_WORKERS_URL` | no | `http://127.0.0.1:18901/mcp` | `workers` plugin: the phone's home-agent MCP endpoint |
+| `PI_WORKERS_POLL_MS` | no | `15000` | `workers` plugin: how often a watcher asks the phone for a worker's state and progress |
+| `PI_WORKERS_PROGRESS` | no | `on` | `workers` plugin: `off` shows no progress message, only the result when a turn is done |
 | `PI_SKILLS_DIRS` | no | | `skills` plugin: more comma-separated skill folders, after `<PI_WORKDIR>/skills` and pi's `~/.pi/agent/skills` |
 | `PI_HELPER_MODEL` | no | the main model | `helpers` plugin: `provider/model` helpers run on; another provider needs its own `login` |
 | `PI_HELPER_THINKING` | no | the main level; `off` with `PI_HELPER_MODEL` | `helpers` plugin: thinking level of helpers |

@@ -3,6 +3,10 @@ import { defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-work
 import { ChatInfo } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
 import { DELIVER_TASK, type DeliverTask } from "../../delivery/task.ts";
+import type { Logger } from "../../runtime/log.ts";
+import { classifyTelegramError, telegramErrorSummary } from "../../telegram/errors.ts";
+import type { TelegramPort } from "../../telegram/port.ts";
+import { formatProgress, PROGRESS_LINES, type WorkerView } from "./progress.ts";
 import type { WorkerClient } from "./rpc.ts";
 
 /** A worker the bot started and is waiting for: what `worker_status` lists and the wake removes. */
@@ -21,7 +25,18 @@ export const WorkerWatch = defineDoc<{ items: Record<string, Watched> }>({
 
 export const WORKER_TASK = "tg.worker";
 type Input = { id: string; worker: string };
-type State = { phase: "poll"; due: number };
+/**
+ * `chat` is read from ChatInfo on the first poll. `message` is the progress message once sent, with its `text` and the
+ * time of the last send or edit, so a restart edits the same message instead of starting a new one.
+ */
+type State = {
+	phase: "poll";
+	due: number;
+	chat?: { chatId: number; threadId?: number };
+	message?: number;
+	text?: string;
+	at?: number;
+};
 type Runtime = TaskRuntime<Input, State, null, object>;
 
 /** The client the plugin loaded; undefined when the plugin is off, and then a watcher only reports and stops. */
@@ -42,12 +57,28 @@ export function setWorkerPollMs(ms: number): void {
 	pollMs = ms;
 }
 
-type Status = { status?: string; seconds?: number; exit?: number };
+/** Telegram allows about one edit of a message per 5 seconds; the poll is slower by default, this guards faster ones. */
+const MIN_EDIT_MS = 5_000;
+/** Off with PI_WORKERS_PROGRESS=off: then a worker shows only its result. */
+let progressOn = true;
+export function setWorkerProgress(on: boolean): void {
+	progressOn = on;
+}
+
+/** Added to the wake of a worker the phone's watchdog marked stalled: the session is kept, so both ways out work. */
+const STALLED_HINT =
+	"The worker stopped answering and the phone marked it stalled; its session is kept. Tell the user and offer to stop " +
+	"it with worker_stop, or to send it a message with worker_send to go on.";
 
 /** The status of a worker as home-agent reports it. */
-async function statusOf(worker: string): Promise<Status> {
+async function statusOf(worker: string): Promise<WorkerView> {
 	if (client === undefined) throw new Error("the workers plugin is off");
-	return client.json<Status>("agent_status", { worker_id: worker });
+	return client.json<WorkerView>("agent_status", { worker_id: worker });
+}
+
+/** A turn runs: the phone says running (print path) or reports an active turn (live process). */
+function isActive(view: WorkerView | undefined): boolean {
+	return view?.status === "running" || view?.status === "starting" || view?.turn_active === true;
 }
 
 /**
@@ -62,7 +93,8 @@ async function finish(tx: Tx, runtime: Runtime, worker: string): Promise<void> {
 	const log = client === undefined ? "" : await client.call("agent_result", { worker_id: worker, lines: 40 }).catch(
 		(error: unknown) => `(the log could not be read: ${error instanceof Error ? error.message : String(error)})`,
 	);
-	const state = status?.status ?? "unknown";
+	// A live worker whose turn ended is idle on the phone; for the model its turn is done.
+	const state = status?.status === "idle" ? "done" : (status?.status ?? "unknown");
 	const seconds = status?.seconds === undefined ? "" : `, ${Math.round(status.seconds)}s`;
 	const head = entry === undefined ? `[worker ${worker} ${state}${seconds}]` : `[worker ${worker} ${state}${seconds}, ${entry.cwd}]`;
 	const { chatId, threadId } = await tx.doc(ChatInfo, runtime.conversationId);
@@ -71,7 +103,7 @@ async function finish(tx: Tx, runtime: Runtime, worker: string): Promise<void> {
 		chatId,
 		...(threadId === undefined ? {} : { threadId }),
 		requestId: `worker:${worker}`,
-		content: `${head}\n${log}`,
+		content: `${head}\n${state === "stalled" ? `${STALLED_HINT}\n` : ""}${log}`,
 	});
 	delete doc.items[worker];
 }
@@ -80,7 +112,42 @@ async function finish(tx: Tx, runtime: Runtime, worker: string): Promise<void> {
  * One background, conversation-owned task per worker. Core registers it whether or not the workers plugin is on, so a
  * watcher left by a restart never blocks startup: without the plugin it reports that and stops.
  */
-export function createWorkerTask() {
+export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger }) {
+	/**
+	 * Send or edit the worker's progress message and return the new checkpoint. A phone without `worker_progress` (an
+	 * older home-agent) gives no lines; a Telegram error is logged and the next poll tries again. Never throws.
+	 */
+	async function showProgress(state: State, worker: string, view: WorkerView, now: number, final: boolean): Promise<State> {
+		if (!progressOn || state.chat === undefined || client === undefined) return state;
+		if (final && state.message === undefined) return state; // a worker done before the first poll needs no message
+		let lines: readonly string[] = [];
+		if (!final) {
+			const read = await client
+				.json<{ progress?: unknown }>("worker_progress", { worker_id: worker, lines: PROGRESS_LINES })
+				.catch(() => undefined);
+			lines = Array.isArray(read?.progress) ? read.progress.filter((line): line is string => typeof line === "string") : [];
+		}
+		const text = formatProgress(worker, view, final ? [] : lines);
+		if (text === state.text || (!final && state.at !== undefined && now - state.at < MIN_EDIT_MS)) return state;
+		const { chatId, threadId } = state.chat;
+		try {
+			if (state.message === undefined) {
+				const message = await deps
+					.port()
+					.sendMessage(chatId, text, { html: true, silent: true, ...(threadId === undefined ? {} : { threadId }) });
+				return { ...state, message, text, at: now };
+			}
+			await deps.port().editMessageText(chatId, state.message, text, { html: true });
+			return { ...state, text, at: now };
+		} catch (error) {
+			const kind = classifyTelegramError(error).kind;
+			if (kind === "not_modified") return { ...state, text, at: now };
+			deps.log.warn("worker_progress_failed", { worker, ...telegramErrorSummary(error) });
+			// A deleted message is not edited again; the next poll sends a new one.
+			return kind === "message_gone" ? { ...state, message: undefined, text: undefined } : state;
+		}
+	}
+
 	return defineTask<Input, State, null>({
 		name: WORKER_TASK,
 		version: 1,
@@ -94,11 +161,23 @@ export function createWorkerTask() {
 					}, context);
 					return;
 				}
+				let state = task.state.checkpoint;
+				if (state.chat === undefined && progressOn) {
+					const found: { chat?: NonNullable<State["chat"]> } = {};
+					await runtime.commit(async (tx) => {
+						const info = await tx.doc(ChatInfo, runtime.conversationId);
+						found.chat = { chatId: info.chatId, ...(info.threadId === undefined ? {} : { threadId: info.threadId }) };
+						return undefined;
+					}, context);
+					if (found.chat !== undefined && found.chat.chatId !== 0) state = { ...state, chat: found.chat };
+				}
 				const status = await statusOf(task.input.worker).catch(() => undefined);
-				if (status?.status === "running" || status?.status === "starting") {
-					await runtime.sleepUntil(runtime.now() + pollMs, task.state.checkpoint, context);
+				if (status !== undefined && isActive(status)) {
+					state = await showProgress(state, task.input.worker, status, runtime.now(), false);
+					await runtime.sleepUntil(runtime.now() + pollMs, state, context);
 					return;
 				}
+				if (status !== undefined) await showProgress(state, task.input.worker, status, runtime.now(), true);
 				await runtime.commit(async (tx) => {
 					await finish(tx, runtime, task.input.worker);
 					return { status: "terminal", outcome: { status: "completed", result: null } };
