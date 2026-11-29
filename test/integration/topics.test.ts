@@ -5,7 +5,7 @@ import { afterEach, test } from "node:test";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { type FauxProviderHandle, fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
 import { LiveDoc } from "@earendil-works/pi-durable";
-import { ChatInfo, ChatMap } from "../../src/channel/docs.ts";
+import { ChatInfo, ChatMap, ChatSettings } from "../../src/channel/docs.ts";
 import { withoutTimeStamp } from "../../src/channel/time-stamp.ts";
 import { TelegramApiError } from "../../src/telegram/errors.ts";
 import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpers/agent.ts";
@@ -345,4 +345,26 @@ test("topics: lifecycle service messages are ignored without creating a context 
 	await t.agent.channel.handleUpdate(topicUpdate(mediaUpdate(CHAT, 4, { forum_topic_reopened: {} }), A));
 	assert.deepEqual((await t.agent.harness.snapshot(ChatMap, BG))?.chats ?? {}, {});
 	assert.equal(port.calls.filter((call) => call.method !== "setMyCommands").length, 0);
+});
+
+test("a new topic takes the chat's /verbose and /reasoning, but not its project", async () => {
+	const faux = newFaux();
+	faux.setResponses([fauxAssistantMessage("in topic")]);
+	const { t, port } = await setup(faux);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/verbose off"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "/reasoning show"));
+	const root = await conversation(t);
+	await waitFor(async () => (await t.agent.harness.snapshot(ChatSettings, root.id, BG))?.reasoning === true, {
+		what: "the chat's settings",
+	});
+	await root.commit(async (tx) => {
+		(await tx.doc(ChatSettings, root.id)).project = "/phone/projekter/hub";
+	}, BG);
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 3, "hello"), A));
+	await waitFor(() => textsIn(port, A).some((text) => text.startsWith("in topic")), { what: "the topic's answer" });
+	const topic = await conversation(t, A);
+	const settings = await t.agent.harness.snapshot(ChatSettings, topic.id, BG);
+	assert.equal(settings?.verbose, "off");
+	assert.equal(settings?.reasoning, true);
+	assert.equal(settings?.project, undefined, "each topic picks its own project");
 });

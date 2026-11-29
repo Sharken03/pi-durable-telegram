@@ -42,19 +42,22 @@ export class ConversationDirectory {
 		return conversation;
 	}
 
-	#lookupOrCreate(chatId: number, context: Context, threadId?: number): Promise<ConversationId> {
+	async #lookupOrCreate(chatId: number, context: Context, threadId?: number): Promise<ConversationId> {
 		const defaults = this.#defaults;
 		const key = chatKey(chatId, threadId);
+		const inherited = threadId !== undefined && threadId > 0 ? await this.#rootChoices(chatId, context) : {};
+		const choice = this.#chosen(inherited) ?? defaults;
 		return this.#harness.commit(async (tx) => {
 			const map = await tx.doc(ChatMap);
 			const known = map.chats[key];
 			if (known !== undefined) return known as ConversationId;
 			const record = await tx.createConversation({ ownership: { kind: "ownerless" } });
 			await configure(tx, record.id, {
-				model: defaults.model,
-				thinkingLevel: defaults.thinkingLevel,
+				model: choice.model,
+				thinkingLevel: choice.thinkingLevel,
 				cwd: defaults.cwd,
 			});
+			if (Object.keys(inherited).length > 0) Object.assign(await tx.doc(ChatSettings, record.id), inherited);
 			const info = await tx.doc(ChatInfo, record.id);
 			info.chatId = chatId;
 			if (threadId !== undefined && threadId > 0) info.threadId = threadId;
@@ -76,6 +79,19 @@ export class ConversationDirectory {
 			if (conversation !== undefined && (await this.#reconfigure(conversation, context))) changed += 1;
 		}
 		return changed;
+	}
+
+	/**
+	 * What a new topic takes from the chat's own conversation (the one without a topic): the output, model and effort
+	 * choices, so a setting such as `/verbose off` holds in every new topic. The project is not taken: each topic picks
+	 * its own.
+	 */
+	async #rootChoices(chatId: number, context: Context): Promise<StoredSettings> {
+		const root = (await this.#harness.snapshot(ChatMap, context))?.chats[chatKey(chatId)];
+		if (root === undefined) return {};
+		const settings = await this.#harness.snapshot(ChatSettings, root as ConversationId, context);
+		const { project: _project, ...choices } = settings ?? {};
+		return choices;
 	}
 
 	async #reconfigure(conversation: Conversation, context: Context): Promise<boolean> {

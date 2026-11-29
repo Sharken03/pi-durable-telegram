@@ -98,8 +98,14 @@ function icon(step: Step): string {
 }
 
 function resultLine(result: string, full: boolean, rich: boolean): string {
-	if (full) return toolText(result, 200, rich);
-	return toolText(result.split("\n").find((line) => line.trim() !== "") ?? "", 50, rich);
+	const text = unwrapMcp(result);
+	if (full) return toolText(text, 200, rich);
+	return toolText(text.split("\n").find((line) => line.trim() !== "") ?? "", 50, rich);
+}
+
+/** The server's own text of an MCP result: the `<mcp_result server="…">` wrapper (see plugins/mcp.ts) is for the model. */
+export function unwrapMcp(result: string): string {
+	return result.replace(/^\s*<mcp_result\b[^>]*>\s*/i, "").replace(/\s*<\/mcp_result>\s*$/i, "");
 }
 
 /** A word like a file name (`notes.md`, `src/a.ts:12`): Telegram would make it a link, as `.md` is a domain. */

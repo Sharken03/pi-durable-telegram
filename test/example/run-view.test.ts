@@ -289,3 +289,10 @@ test("own buttons: Full diff is not a model choice; it is never disabled and sta
 	assert.ok(marked.includes(own), "a choice outside a row leaves the Full diff button as it is");
 	assert.equal(contextLine(`Pick ${pick}\n\n${own}\n\n_m1 · 4s_`, 100), "Pick [A]");
 });
+
+test("an MCP result shows the server's text, not the wrapper the model reads", () => {
+	const wrapped = '<mcp_result server="web">\nKeychron K6 Pro at Proshop: 899 kr.\n</mcp_result>';
+	const s = step("m", "mcp__web__web_search", { query: "k65" }, "ok", wrapped);
+	assert.match(stepLine(s, "on", false), /· Keychron K6 Pro at/);
+	assert.doesNotMatch(stepLine(s, "full", false), /mcp_result/);
+});
