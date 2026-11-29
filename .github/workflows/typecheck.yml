@@ -17,14 +17,21 @@ concurrency:
 jobs:
   typecheck:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
+    # Three jobs share the test files; each job also runs four files at a
+    # time on the runner's 4 vCPUs. Setup (about 10 s) now limits the time.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1/3, 2/3, 3/3]
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-node@v6
         with:
           node-version: "24"
           cache: npm
-      - run: node -v
       - run: npm ci
       - run: npm run typecheck
-      - run: npm test
+        if: matrix.shard == '1/3'
+      # package.json runs one file at a time, so the phone is not loaded.
+      - run: node --test --test-concurrency=4 --test-shard=${{ matrix.shard }} "test/**/*.test.ts"
