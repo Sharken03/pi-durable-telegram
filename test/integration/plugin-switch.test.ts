@@ -55,3 +55,19 @@ test("set_plugin: switches a built-in on, writes the file and restarts once; the
 	assert.deepEqual(restarts, ["plugin reminders on"]);
 	assert.deepEqual(JSON.parse(await readFile(join(dir, "data", SWITCHES_FILE), "utf8")), { reminders: true });
 });
+
+test("/plugins: each built-in is loaded, failed with its reason, or off", async () => {
+	const { formatPlugins } = await import("../../src/channel/commands/plugins.ts");
+	const text = formatPlugins({
+		loaded: ["mcp", "search", "./mine.ts"],
+		problems: [
+			{ plugin: "search", reason: "no provider", quiet: true },
+			{ plugin: "workers", reason: "did not load: no token" },
+		],
+	});
+	assert.match(text, /^✅ mcp$/m);
+	assert.match(text, /^✅ search · no provider$/m);
+	assert.match(text, /^❌ workers · did not load: no token$/m);
+	assert.match(text, /^⚪ reminders · off$/m);
+	assert.match(text, /^✅ \.\/mine\.ts$/m, "a plugin that is not built in is listed too");
+});
