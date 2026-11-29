@@ -22,7 +22,10 @@ afterEach(async () => {
 /** The scripted answers, then `(end of script)` for any request the test did not expect. */
 function scripted(script: FauxResponseStep[]): FauxResponseStep[] {
 	let i = 0;
-	const step: FauxResponseFactory = () => script[i++] ?? fauxAssistantMessage("(end of script)");
+	const step: FauxResponseFactory = (...args) => {
+		const next = script[i++] ?? fauxAssistantMessage("(end of script)");
+		return typeof next === "function" ? next(...args) : next;
+	};
 	return Array.from({ length: 24 }, () => step);
 }
 
