@@ -73,6 +73,7 @@ More in [docs/install.md](docs/install.md).
 | `/stop` | stop what it is doing right now |
 | `/compact` | shorten a long conversation to its essentials |
 | `/status` | show the AI model in use, how full the memory is and what it has cost |
+| `/reminders` | list reminders and cancel one |
 | `/help` | show this list |
 
 ## Parallel tasks

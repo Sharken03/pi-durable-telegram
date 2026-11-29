@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `/reminders` lists the pending reminders of the topic, soonest first, with a Cancel button for each. A tap
+  cancels that reminder and updates the list in the same message; a tap on a reminder that is already gone changes
+  nothing.
 - Private-chat topics have independent conversations and queues, so tasks in different topics run in parallel.
   Enable Threaded Mode in @BotFather; existing topic-less conversations keep their history. Replies, drafts,
   commands, buttons, files, helper agents and reminders stay in their originating topic. Topics share the same

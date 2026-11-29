@@ -9,6 +9,7 @@ import { isFatalHarnessError } from "../runtime/fatal.ts";
 import { errorSummary } from "../runtime/log.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
 import { choiceNote, handlePanelTap, isPanelData } from "./commands/model.ts";
+import { handleReminderTap, REMIND_CANCEL_DATA } from "./commands/reminders.ts";
 import { runStop } from "./commands/stop.ts";
 import { Buttons, Diffs, Retries, rememberButtons } from "./docs.ts";
 import { admit, admitIn } from "./intake.ts";
@@ -24,8 +25,8 @@ type Tap = { chatId: number; messageId: number; sent: string; data: string };
  * A tap on an answer's button is the user's next message: the time of the tap, the button's data and a line naming
  * the message it was under. It is admitted once per callback query, so a redelivered tap is a duplicate; then the
  * message shows the choice. Buttons of any old message work; without the sent Markdown the choice is just not marked.
- * Retry and Stop under an error message, Full diff under an answer and the model panel are handled here, not sent to
- * the model.
+ * Retry and Stop under an error message, Full diff under an answer, the model panel and a reminder's Cancel button are
+ * handled here, not sent to the model.
  */
 export async function handleTap(rt: ChannelRuntime, query: CallbackQuery): Promise<void> {
 	await rt.port.answerCallbackQuery(query.id).catch((error: unknown) => {
@@ -45,6 +46,14 @@ export async function handleTap(rt: ChannelRuntime, query: CallbackQuery): Promi
 		const markup = "reply_markup" in message ? message.reply_markup : undefined;
 		return handlePanelTap(rt, conversation, { chatId, messageId, queryId: query.id, data: query.data, markup });
 	}
+	if (query.data.startsWith(REMIND_CANCEL_DATA))
+		return handleReminderTap(rt, conversation, {
+			chatId,
+			messageId,
+			queryId: query.id,
+			data: query.data,
+			...(threadId === undefined ? {} : { threadId }),
+		});
 	if (query.data.startsWith(DIFF_DATA)) {
 		const which = query.data.slice(DIFF_DATA.length);
 		rt.track(sendDiff(rt, conversation, tap, which));

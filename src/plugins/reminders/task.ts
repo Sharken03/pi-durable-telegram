@@ -126,3 +126,38 @@ export async function cancelReminderTask(
 		await harness.waitForTask(task.record.id, context);
 	}
 }
+
+/** A conversation's pending reminders as plain copies, soonest first: what the reminder list shows. */
+export async function pendingReminders(
+	harness: Harness,
+	conversationId: ConversationId,
+	context: Context,
+): Promise<[string, Reminder][]> {
+	const doc = await harness.snapshot(Reminders, conversationId, context);
+	if (doc === undefined) return [];
+	return Object.entries(doc.items)
+		.map(([id, entry]) => [id, { ...entry }] as [string, Reminder])
+		.sort(([, a], [, b]) => a.next - b.next);
+}
+
+/**
+ * Remove one pending reminder: end its sleeping task, then drop the entry. Undefined when no reminder of that id is
+ * pending, so a tap on an old button changes nothing.
+ */
+export async function cancelPendingReminder(
+	harness: Harness,
+	conversationId: ConversationId,
+	id: string,
+	context: Context,
+): Promise<Reminder | undefined> {
+	const doc = await harness.snapshot(Reminders, conversationId, context);
+	const found = doc !== undefined && Object.hasOwn(doc.items, id) ? doc.items[id] : undefined;
+	if (found === undefined) return undefined;
+	const entry = { ...found };
+	await cancelReminderTask(harness, conversationId, id, context);
+	await harness.commit(async (tx) => {
+		delete (await tx.doc(Reminders, conversationId)).items[id];
+		return null;
+	}, context);
+	return entry;
+}
