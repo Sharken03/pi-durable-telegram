@@ -212,3 +212,49 @@ test("T-mcp-session-expired: after the HTTP server restarts, the next call recon
 		await cleanup();
 	}
 });
+
+test("T-mcp-start-retry: an HTTP server that refuses at start is tried once more after 5 s", async () => {
+	const { dir, cleanup } = await tempDir();
+	const server = createServer((request, response) => {
+		let body = "";
+		request.on("data", (chunk) => {
+			body += String(chunk);
+		});
+		request.on("end", () => {
+			const message = JSON.parse(body === "" ? "{}" : body) as { id?: number; method?: string };
+			if (message.id === undefined) {
+				response.writeHead(202);
+				response.end();
+				return;
+			}
+			const result =
+				message.method === "initialize"
+					? { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "late", version: "1" } }
+					: { tools: [{ name: "echo", inputSchema: { type: "object" } }] };
+			response.writeHead(200, { "content-type": "application/json", "mcp-session-id": "s1" });
+			response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
+		});
+	});
+	// Find a free port, close it, and start the server there only after the bot's first try.
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	const { port: serverPort } = server.address() as AddressInfo;
+	await new Promise((resolve) => server.close(resolve));
+	const late = setTimeout(() => server.listen(serverPort, "127.0.0.1"), 2000);
+	try {
+		const work = join(dir, "work");
+		await mkdir(work, { recursive: true });
+		await writeFile(join(work, ".mcp.json"), JSON.stringify({ mcpServers: { phone: { url: `http://127.0.0.1:${serverPort}/mcp` } } }));
+		const env = { PATH: process.env.PATH, HOME: dir, TELEGRAM_BOT_TOKEN: "123:abc" };
+		const t = await startTestAgent({ dir, faux: newFaux(), port: new FakeTelegram(), config: { PI_PLUGINS: "mcp" }, deps: { pluginEnv: env } });
+		try {
+			assert.deepEqual(t.agent.plugins.report.problems, []);
+			assert.ok(t.agent.plugins.report.loaded.includes("mcp"));
+		} finally {
+			await t.close();
+		}
+	} finally {
+		clearTimeout(late);
+		server.close();
+		await cleanup();
+	}
+});

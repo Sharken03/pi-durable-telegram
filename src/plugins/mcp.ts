@@ -207,13 +207,22 @@ function newClient(clients: Set<McpClient>): McpClient {
 
 async function connect(name: string, server: unknown, ctx: PluginContext, clients: Set<McpClient>) {
 	if (!isRecord(server)) throw new Error("not an object");
-	const client = newClient(clients);
+	let client = newClient(clients);
 	const transport = transportFor(server, ctx);
 	// Each server has its own deadline, under the loader's 60 s, so one hung server does not drop the others.
 	const seconds = Number(ctx.env.PI_MCP_TIMEOUT) > 0 ? Number(ctx.env.PI_MCP_TIMEOUT) : 30;
 	try {
 		const ready = client.connect(transport).then(() => client.listTools());
-		const tools = await withTimeout(ready, seconds * 1000, `did not answer in ${seconds} s`);
+		const tools = await withTimeout(ready, seconds * 1000, `did not answer in ${seconds} s`).catch(async (error) => {
+			// An HTTP server that restarts at the same moment refuses the connection for a few seconds: try again once.
+			if (server.url === undefined || !/fetch failed|ECONNREFUSED/.test(errorSummary(error))) throw error;
+			await client.close().catch(() => undefined);
+			clients.delete(client);
+			await new Promise((resolve) => setTimeout(resolve, 5000));
+			client = newClient(clients);
+			const again = client.connect(transportFor(server, ctx)).then(() => client.listTools());
+			return withTimeout(again, Math.max(seconds - 5, 1) * 1000, `did not answer in ${seconds} s`);
+		});
 		ctx.log.info("mcp_server_ready", { server: name, tools: tools.length });
 		const output = outputFor(server, ctx);
 		const link = linkFor(name, server, ctx, clients, client);
