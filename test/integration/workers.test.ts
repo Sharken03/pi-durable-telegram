@@ -448,7 +448,11 @@ test("T-worker-effort: effort goes to the phone only when set, and the head line
 	});
 	cleanups.push(() => fake.close());
 	const { t, port } = await setup(fake, {
-		start: (user) => (user.includes("fix") ? { task: "fix the bug", cwd: "/work/hub", effort: "high" } : { task: "list", cwd: "/work/hub" }),
+		start: (user) => {
+			const args: Parameters<typeof fauxToolCall>[1] = { task: user, cwd: "/work/hub" };
+			if (user.includes("fix")) args.effort = "high";
+			return args;
+		},
 	});
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "fix the bug"));
 	await waitFor(() => fake.calls.filter((call) => call.name === "start_agent").length === 1, { what: "first start" });
