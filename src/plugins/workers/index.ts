@@ -15,6 +15,8 @@ type Started = {
 	model: string;
 	status: string;
 	effort?: string | null;
+	/** The phone's own word on the start, such as an effort agy cannot use; shown as it is. */
+	note?: string;
 	/** Set when the phone chose the model itself: the ones it passed over, with the reason. */
 	skipped?: readonly string[];
 };
@@ -131,7 +133,9 @@ export default function workersPlugin(ctx: PluginContext): Extension {
 				});
 				await watch(api, context, { worker: started.id, task: text, cwd: started.cwd, model: started.model });
 				const skipped = started.skipped ?? [];
-				const why = skipped.length === 0 ? "" : `\nPast over: ${skipped.join("; ")}.`;
+				const why =
+					(skipped.length === 0 ? "" : `\nPast over: ${skipped.join("; ")}.`) +
+					(started.note ? `\nThe phone: ${started.note}.` : "");
 				return answer(
 					`Started ${started.id} in ${started.cwd} (${started.model}${started.effort ? `, effort ${started.effort}` : ""}). A progress message for it shows in this chat, ` +
 						`and its result arrives here when it is done.${why}`,

@@ -439,7 +439,14 @@ test("T-worker-effort: effort goes to the phone only when set, and the head line
 	let polls = 0;
 	const fake = await fakeHomeAgent({
 		answers: {
-			start_agent: (args) => ({ id: "w1", cwd: "/work/hub", model: "claude/opus", status: "running", effort: args.effort ?? null }),
+			start_agent: (args) => ({
+				id: "w1",
+				cwd: "/work/hub",
+				model: "claude/opus",
+				status: "running",
+				effort: args.effort ?? null,
+				...(args.effort ? { note: `agy has no effort setting; ${String(args.effort)} was ignored` } : {}),
+			}),
 			agent_status: (args) =>
 				args.worker_id === undefined
 					? { running: 0, max: 2, workers: [] }
@@ -447,7 +454,7 @@ test("T-worker-effort: effort goes to the phone only when set, and the head line
 		},
 	});
 	cleanups.push(() => fake.close());
-	const { t, port } = await setup(fake, {
+	const { t, port, toolResults } = await setup(fake, {
 		start: (user) => {
 			const args: Parameters<typeof fauxToolCall>[1] = { task: user, cwd: "/work/hub" };
 			if (user.includes("fix")) args.effort = "high";
@@ -457,6 +464,8 @@ test("T-worker-effort: effort goes to the phone only when set, and the head line
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "fix the bug"));
 	await waitFor(() => fake.calls.filter((call) => call.name === "start_agent").length === 1, { what: "first start" });
 	assert.equal(fake.calls.find((call) => call.name === "start_agent")?.args.effort, "high");
+	await waitFor(() => toolResults.length > 0, { what: "the start answer" });
+	assert.match(toolResults[0] ?? "", /\(claude\/opus, effort high\)[\s\S]*The phone: agy has no effort setting; high was ignored\./);
 	await waitFor(() => port.created(CHAT).some((message) => /✅ w1 · claude\/opus · high · hub · done/.test(message.text)), {
 		what: "the head line with effort",
 	});
