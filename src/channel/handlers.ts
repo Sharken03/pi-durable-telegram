@@ -26,6 +26,7 @@ import { ALIASES } from "./commands/list.ts";
 import { choiceNote, runModel, runPreset, runThink } from "./commands/model.ts";
 import { runNew } from "./commands/new.ts";
 import { runCost } from "./commands/cost.ts";
+import { runFiles, runGit } from "./commands/files.ts";
 import { runPlugins } from "./commands/plugins.ts";
 import { runProject } from "./commands/project.ts";
 import { runReminders } from "./commands/reminders.ts";
@@ -134,6 +135,10 @@ async function runCommand(scope: MessageScope, typed: string, args: string): Pro
 			return runCost(scope);
 		case "plugins":
 			return runPlugins(scope);
+		case "files":
+			return runFiles(scope, args);
+		case "git":
+			return runGit(scope);
 		case "reminders":
 			return runReminders(scope);
 		case "new":

@@ -97,6 +97,42 @@ export function rememberButtons(
 	while (doc.order.length > BUTTONS_RING_SIZE) delete doc.messages[String(doc.order.shift())];
 }
 
+/** What a `/files` or `/git` message shows: the root it stays in, the directory, its entries, an open file, a repo. */
+export type FileView = {
+	readonly root: string;
+	readonly dir: string;
+	readonly page: number;
+	/** Name and whether it is a directory; a button's data holds the index. */
+	readonly entries: readonly { readonly n: string; readonly d: boolean }[];
+	readonly file?: string;
+	readonly git?: boolean;
+	readonly repo?: string;
+};
+
+/** The views of recent `/files` and `/git` messages by message id, so a tap after a restart still works. */
+export const FileViews = defineDoc<{ views: Record<string, FileView>; order: number[] }>({
+	kind: "tg.file-views",
+	version: 1,
+	checkpointWhen: () => false,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({ views: {}, order: [] }),
+});
+
+export const FILE_VIEWS_RING_SIZE = 20;
+
+/** Keep `view` for `messageId`, dropping the oldest views beyond `FILE_VIEWS_RING_SIZE`. */
+export function rememberFileView(
+	doc: { views: Record<string, FileView>; order: number[] },
+	messageId: number,
+	view: FileView,
+): void {
+	if (!Object.hasOwn(doc.views, String(messageId))) doc.order.push(messageId);
+	doc.views[String(messageId)] = view;
+	while (doc.order.length > FILE_VIEWS_RING_SIZE) delete doc.views[String(doc.order.shift())];
+}
+
 /**
  * `tg:<chatId>:<messageId>:<date>`: the intake key and the durable request id of the message's submission. Message ids
  * start again when the bot (its token) changes; the send date keeps a new message apart from an old one with the same

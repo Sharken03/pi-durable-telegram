@@ -9,6 +9,7 @@ import { isFatalHarnessError } from "../runtime/fatal.ts";
 import { errorSummary } from "../runtime/log.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
 import { choiceNote, handlePanelTap, isPanelData } from "./commands/model.ts";
+import { FILES_DATA, handleFilesTap } from "./commands/files.ts";
 import { handleReminderTap, REMIND_CANCEL_DATA } from "./commands/reminders.ts";
 import { runStop } from "./commands/stop.ts";
 import { Buttons, Diffs, Retries, rememberButtons } from "./docs.ts";
@@ -48,6 +49,14 @@ export async function handleTap(rt: ChannelRuntime, query: CallbackQuery): Promi
 	}
 	if (query.data.startsWith(REMIND_CANCEL_DATA))
 		return handleReminderTap(rt, conversation, {
+			chatId,
+			messageId,
+			queryId: query.id,
+			data: query.data,
+			...(threadId === undefined ? {} : { threadId }),
+		});
+	if (query.data.startsWith(FILES_DATA))
+		return handleFilesTap(rt, conversation, {
 			chatId,
 			messageId,
 			queryId: query.id,

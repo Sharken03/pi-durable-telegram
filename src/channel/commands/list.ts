@@ -8,6 +8,8 @@ const BEFORE_PRESETS: readonly BotCommandSpec[] = [
 	{ command: "status", description: "Model, context, spend and queue" },
 	{ command: "cost", description: "Quota left at the providers" },
 	{ command: "plugins", description: "Which plugins are on" },
+	{ command: "files", description: "Browse the project's files" },
+	{ command: "git", description: "Branch, changes and commits of the project" },
 	{ command: "reminders", description: "List reminders, and cancel one" },
 	{ command: "project", description: "The directory this chat works in" },
 	{ command: "model", description: "Choose the model, a preset or the effort level" },
