@@ -4,7 +4,8 @@ import { recordKey } from "../intake.ts";
 import { type MessageScope, reply } from "../scope.ts";
 
 const VERBOSE_HELP =
-	"off: the answer only; on: tool calls in the draft, steps and changes folds; full: also arguments and results";
+	"off: the answer only; on: tool calls in the draft, steps and changes folds, and a short progress message per " +
+	"agent on the phone; full: also arguments and results, and a longer progress message";
 
 /** /verbose [off|on|full]: set how much of a run this chat shows, or show the current level. */
 export async function runVerbose(scope: MessageScope, args: string): Promise<void> {

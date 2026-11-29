@@ -387,3 +387,28 @@ test("T-worker-stalled: a stalled worker wakes the chat with the offer to stop i
 	assert.match(wake, /^\[worker w1 stalled/);
 	assert.match(wake, /offer to stop it with worker_stop, or to send it a message with worker_send/);
 });
+
+test("T-worker-progress-verbose: /verbose off shows no progress message, full asks the phone for more lines", async () => {
+	let polls = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			agent_status: (args) => (args.worker_id === undefined ? { running: 0, max: 2, workers: [] } : live(++polls > 3 ? "idle" : "running")),
+			worker_progress: () => ({ ...live("running"), progress: ["bash: npm test"] }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await setup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/verbose off"));
+	await waitFor(() => port.textsIn(CHAT).includes("Verbose: off."), { what: "the setting" });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "start a worker in hub"));
+	await waitFor(() => port.textsIn(CHAT).includes("Got it."), { what: "the worker's result" });
+	assert.equal(port.created(CHAT).filter((message) => message.text.includes("w1 ·")).length, 0, "no progress message");
+	assert.equal(fake.calls.filter((call) => call.name === "worker_progress").length, 0, "the phone is not asked for lines");
+
+	polls = 0;
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/verbose full"));
+	await waitFor(() => port.textsIn(CHAT).includes("Verbose: full."), { what: "the setting" });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "start a worker in hub"));
+	await waitFor(() => fake.calls.some((call) => call.name === "worker_progress"), { what: "a progress read" });
+	assert.equal(fake.calls.find((call) => call.name === "worker_progress")?.args.lines, 25, "full asks for 25 lines");
+});

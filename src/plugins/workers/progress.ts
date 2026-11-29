@@ -16,8 +16,8 @@ export type WorkerView = {
 
 /** The longest progress message; Telegram allows 4096, and the phone caps each line at 80 characters. */
 export const PROGRESS_MAX_CHARS = 3500;
-/** Progress lines asked from the phone and shown. */
-export const PROGRESS_LINES = 10;
+/** Progress lines asked from the phone and shown, per /verbose level; `off` shows no progress message. */
+export const PROGRESS_LINES = { on: 8, full: 25 } as const;
 
 const ICON: Record<string, string> = { done: "✅", idle: "✅", stopped: "⏹", failed: "❌", stalled: "⚠️" };
 
@@ -57,7 +57,7 @@ function head(worker: string, view: WorkerView): string {
  */
 export function formatProgress(worker: string, view: WorkerView, lines: readonly string[]): string {
 	const top = `<b>${escapeHtml(head(worker, view))}</b>`;
-	const shown = lines.slice(-PROGRESS_LINES).map((line) => escapeHtml(line));
+	const shown = lines.map((line) => escapeHtml(line));
 	if (shown.length === 0) return top;
 	let body = shown.join("\n");
 	while (top.length + body.length + 12 > PROGRESS_MAX_CHARS && body.includes("\n")) body = body.slice(body.indexOf("\n") + 1);

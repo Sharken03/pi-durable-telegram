@@ -1,6 +1,6 @@
 import type { Context } from "@earendil-works/chord";
 import { defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
-import { ChatInfo } from "../../channel/docs.ts";
+import { ChatInfo, ChatSettings, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
 import { DELIVER_TASK, type DeliverTask } from "../../delivery/task.ts";
 import type { Logger } from "../../runtime/log.ts";
@@ -117,15 +117,25 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger }
 	 * Send or edit the worker's progress message and return the new checkpoint. A phone without `worker_progress` (an
 	 * older home-agent) gives no lines; a Telegram error is logged and the next poll tries again. Never throws.
 	 */
-	async function showProgress(state: State, worker: string, view: WorkerView, now: number, final: boolean): Promise<State> {
+	async function showProgress(
+		state: State,
+		worker: string,
+		view: WorkerView,
+		now: number,
+		final: boolean,
+		verbose: "off" | "on" | "full",
+	): Promise<State> {
 		if (!progressOn || state.chat === undefined || client === undefined) return state;
 		if (final && state.message === undefined) return state; // a worker done before the first poll needs no message
+		// /verbose off shows no progress; a message sent before the switch still gets its end state.
+		if (!final && verbose === "off") return state;
 		let lines: readonly string[] = [];
-		if (!final) {
-			const read = await client
-				.json<{ progress?: unknown }>("worker_progress", { worker_id: worker, lines: PROGRESS_LINES })
-				.catch(() => undefined);
-			lines = Array.isArray(read?.progress) ? read.progress.filter((line): line is string => typeof line === "string") : [];
+		if (!final && verbose !== "off") {
+			const count = PROGRESS_LINES[verbose];
+			const read = await client.json<{ progress?: unknown }>("worker_progress", { worker_id: worker, lines: count }).catch(() => undefined);
+			lines = Array.isArray(read?.progress)
+				? read.progress.filter((line): line is string => typeof line === "string").slice(-count)
+				: [];
 		}
 		const text = formatProgress(worker, view, final ? [] : lines);
 		if (text === state.text || (!final && state.at !== undefined && now - state.at < MIN_EDIT_MS)) return state;
@@ -172,12 +182,14 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger }
 					if (found.chat !== undefined && found.chat.chatId !== 0) state = { ...state, chat: found.chat };
 				}
 				const status = await statusOf(task.input.worker).catch(() => undefined);
+				// Read each poll, so a /verbose change shows from the next poll.
+				const verbose = viewOf(await runtime.snapshot(ChatSettings, runtime.conversationId, context)).verbose;
 				if (status !== undefined && isActive(status)) {
-					state = await showProgress(state, task.input.worker, status, runtime.now(), false);
+					state = await showProgress(state, task.input.worker, status, runtime.now(), false, verbose);
 					await runtime.sleepUntil(runtime.now() + pollMs, state, context);
 					return;
 				}
-				if (status !== undefined) await showProgress(state, task.input.worker, status, runtime.now(), true);
+				if (status !== undefined) await showProgress(state, task.input.worker, status, runtime.now(), true, verbose);
 				await runtime.commit(async (tx) => {
 					await finish(tx, runtime, task.input.worker);
 					return { status: "terminal", outcome: { status: "completed", result: null } };
