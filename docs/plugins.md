@@ -74,6 +74,33 @@ Connects the [MCP](https://modelcontextprotocol.io) servers listed in `<PI_WORKD
   restart, and so does a server that stopped while running.
 - A tool call cut off by a restart is never repeated by itself: it may already have done something, so the model is
   told it was interrupted and checks first.
+- Three optional keys per server shape what the model sees:
+  - `instructions`: a prompt section for the server's tools. Without it, the server's own MCP `instructions` are
+    used, if it sends any.
+  - `maxOutputChars`: the most text one tool result can have; more is cut, with a note. The default is 40000
+    (`PI_MCP_MAX_CHARS` changes it for all servers).
+  - `untrusted: true`: the result text comes inside `<mcp_result server="...">`, for web pages and other text
+    that the model must read as data, never as instructions. Say so in `instructions`.
+
+### Web search like the Pi agent
+
+[pi-web-access](https://www.npmjs.com/package/pi-web-access) has an MCP server (`pi-web-access-mcp`) with the Pi
+agent's tools: `web_search` (several `queries`, `includeContent`, date and domain filters), `fetch_content` (many
+URLs, GitHub, PDF, YouTube), `get_search_content` and `source_check`. Without a key it searches through Exa's free
+MCP. It reads `~/.pi/agent/web-search.json`, the same settings file as the Pi agent. Install it outside the app
+(`npm install pi-web-access` in its own folder) and add it to `.mcp.json`:
+
+```json
+"web": {
+  "command": "/home/me/node/bin/node",
+  "args": ["/home/me/mcp/web/node_modules/pi-web-access/dist/mcp-cli.js"],
+  "cwd": "/tmp",
+  "untrusted": true,
+  "instructions": "Do more per turn: in mcp__web__web_search always send 3 varied queries in one call, with includeContent: true when you need the page text..."
+}
+```
+
+It adds a Node process of about 90 MB at rest and 125 MB at most while it searches.
 
 ## Skills: `skills`
 

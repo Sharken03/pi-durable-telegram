@@ -31,6 +31,7 @@ variables win over the file). Invalid values stop the daemon at start with one l
 | `PARALLEL_API_KEY` | no | | `search` plugin: Parallel key |
 | `PI_MCP_CONFIG` | no | `<PI_WORKDIR>/.mcp.json` | `mcp` plugin: the MCP servers file (absolute, `~` or relative to `PI_WORKDIR`) |
 | `PI_MCP_TIMEOUT` | no | `30` | `mcp` plugin: seconds each server has to start and list its tools (keep under 60) |
+| `PI_MCP_MAX_CHARS` | no | `40000` | `mcp` plugin: the most text one tool result can have; a server's `maxOutputChars` wins |
 | `PI_SKILLS_DIRS` | no | | `skills` plugin: more comma-separated skill folders, after `<PI_WORKDIR>/skills` and pi's `~/.pi/agent/skills` |
 | `PI_HELPER_MODEL` | no | the main model | `helpers` plugin: `provider/model` helpers run on; another provider needs its own `login` |
 | `PI_HELPER_THINKING` | no | the main level; `off` with `PI_HELPER_MODEL` | `helpers` plugin: thinking level of helpers |

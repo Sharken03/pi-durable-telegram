@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { defineExtension, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
+import { defineExtension, type Extension, type PromptSection, section, type ToolRegistration } from "@earendil-works/pi-durable";
 import {
 	McpAuthRequiredError,
 	McpClient,
@@ -7,6 +7,7 @@ import {
 	StdioTransport,
 	StreamableHttpTransport,
 	type Tool,
+	type LlmContent,
 	toLlmContent,
 } from "@earendil-works/pi-mcp";
 import type { Schema } from "@earendil-works/pi-schema";
@@ -15,7 +16,22 @@ import { errorSummary } from "../runtime/log.ts";
 import { packageVersion } from "../runtime/version.ts";
 import { expandPath, type PluginContext, withTimeout } from "./load.ts";
 
-type Server = { command?: unknown; args?: unknown; env?: unknown; cwd?: unknown; url?: unknown; headers?: unknown };
+type Server = {
+	command?: unknown;
+	args?: unknown;
+	env?: unknown;
+	cwd?: unknown;
+	url?: unknown;
+	headers?: unknown;
+	instructions?: unknown;
+	maxOutputChars?: unknown;
+	untrusted?: unknown;
+};
+/** How the tools of one server present their results to the model. */
+type Output = { maxChars: number; untrusted: boolean };
+
+/** Default cap on the text of one MCP tool result; `PI_MCP_MAX_CHARS` or a server's `maxOutputChars` changes it. */
+export const DEFAULT_MCP_MAX_CHARS = 40_000;
 type Env = PluginContext["env"];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -64,8 +80,13 @@ export function mcpToolName(server: string, tool: string): string {
 	return `mcp__${safe(server)}__${safe(tool)}`.slice(0, 64);
 }
 
+/** The prompt section key of one server's instructions. */
+export function mcpSectionKey(server: string): string {
+	return `mcp_${server.replace(/[^A-Za-z0-9_]/g, "_")}`;
+}
+
 /** Never rerun after a restart: the call may have had side effects, whatever the server's hints say. */
-function toTool(server: string, client: McpClient, tool: Tool): ToolRegistration {
+function toTool(server: string, client: McpClient, tool: Tool, output: Output): ToolRegistration {
 	const { $schema: _, ...schema } = tool.inputSchema;
 	return {
 		name: mcpToolName(server, tool.name),
@@ -77,9 +98,45 @@ function toTool(server: string, client: McpClient, tool: Tool): ToolRegistration
 			const result = await client.callTool(tool.name, args as Record<string, unknown>, options).catch((error) => {
 				throw new Error(`MCP server ${server}: ${errorSummary(error)} (a service restart reconnects it)`);
 			});
-			return { output: toLlmContent(result), isError: result.isError === true };
+			return { output: shapeOutput(server, toLlmContent(result), output), isError: result.isError === true };
 		},
 	};
+}
+
+
+/**
+ * Cuts the text of a result to `maxChars` in all, with a note, so one large page cannot fill the context. An untrusted
+ * server's text is wrapped in `<mcp_result>`, and a closing tag inside the text cannot end the wrapper.
+ */
+export function shapeOutput(server: string, content: LlmContent[], output: Output): LlmContent[] {
+	let left = output.maxChars;
+	let cut = 0;
+	const shaped = content.map((part) => {
+		if (part.type !== "text") return part;
+		const kept = part.text.slice(0, Math.max(left, 0));
+		cut += part.text.length - kept.length;
+		left -= kept.length;
+		const text = output.untrusted
+			? `<mcp_result server="${server}">\n${kept.replace(/<\/?mcp_result/gi, "[removed]")}\n</mcp_result>`
+			: kept;
+		return { ...part, text };
+	});
+	if (cut > 0)
+		shaped.push({ type: "text", text: `[${cut} characters cut: the result is over ${output.maxChars}. Ask for a smaller part.]` });
+	return shaped;
+}
+
+function outputFor(server: Server, ctx: PluginContext): Output {
+	const fromServer = Number(server.maxOutputChars);
+	const fromEnv = Number(ctx.env.PI_MCP_MAX_CHARS);
+	const maxChars = fromServer > 0 ? fromServer : fromEnv > 0 ? fromEnv : DEFAULT_MCP_MAX_CHARS;
+	return { maxChars, untrusted: server.untrusted === true };
+}
+
+/** `instructions` from the config, else the server's own; the model sees them as one prompt section per server. */
+function instructionsFor(server: Server, client: McpClient): string | undefined {
+	const text = typeof server.instructions === "string" ? server.instructions : client.instructions;
+	return text?.trim() ? text.trim() : undefined;
 }
 
 async function connect(name: string, server: unknown, ctx: PluginContext, clients: McpClient[]) {
@@ -93,7 +150,8 @@ async function connect(name: string, server: unknown, ctx: PluginContext, client
 		const ready = client.connect(transport).then(() => client.listTools());
 		const tools = await withTimeout(ready, seconds * 1000, `did not answer in ${seconds} s`);
 		ctx.log.info("mcp_server_ready", { server: name, tools: tools.length });
-		return tools.map((tool) => toTool(name, client, tool));
+		const output = outputFor(server, ctx);
+		return { tools: tools.map((tool) => toTool(name, client, tool, output)), instructions: instructionsFor(server, client) };
 	} catch (error) {
 		await client.close().catch(() => undefined);
 		const stderr = transport instanceof StdioTransport ? transport.stderr.trim().split("\n").at(-1) : undefined;
@@ -125,17 +183,20 @@ export default async function mcpPlugin(ctx: PluginContext): Promise<Extension> 
 	const connected = await Promise.all(
 		Object.entries(servers).map(async ([name, server]) => {
 			try {
-				return await connect(name, server, ctx, clients);
+				return { name, ...(await connect(name, server, ctx, clients)) };
 			} catch (error) {
 				ctx.problem(`server ${name} did not start: ${errorSummary(error).replace(/^(Error: )+/, "")}`);
-				return [];
+				return { name, tools: [] as ToolRegistration[], instructions: undefined };
 			}
 		}),
 	);
 	const tools = new Map<string, ToolRegistration>();
-	for (const tool of connected.flat()) {
+	for (const tool of connected.flatMap((server) => server.tools)) {
 		if (tools.has(tool.name)) ctx.log.warn("mcp_tool_skipped", { tool: tool.name, reason: "duplicate name" });
 		else tools.set(tool.name, tool);
 	}
-	return defineExtension({ name: "mcp", tools: [...tools.values()] });
+	const sections: PromptSection[] = connected.flatMap(({ name, instructions }) =>
+		instructions === undefined ? [] : [section(mcpSectionKey(name), () => `MCP server ${name}: ${instructions}`)],
+	);
+	return defineExtension({ name: "mcp", tools: [...tools.values()], sections });
 }

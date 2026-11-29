@@ -432,7 +432,7 @@ export function createSearchExtension(ctx: Pick<PluginContext, "env">, options: 
 }
 
 /**
- * Without a key the plugin is not configured rather than broken (the MCP `exa` server can search for free): it says so
+ * Without a key the plugin is not configured rather than broken (an MCP server such as pi-web-access can search for free): it says so
  * in /status and the log, and offers no tool, instead of posting a problem in the chat on every start.
  */
 export default (ctx: PluginContext): Extension => {
