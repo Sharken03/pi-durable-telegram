@@ -15,6 +15,7 @@ import { buildSafeEnv } from "../agent/tools/safe-env.ts";
 import { errorSummary } from "../runtime/log.ts";
 import { packageVersion } from "../runtime/version.ts";
 import { expandPath, type PluginContext, withTimeout } from "./load.ts";
+import { createClearHook, DEFAULT_MCP_KEEP_TURNS } from "./mcp-clear.ts";
 
 type Server = {
 	command?: unknown;
@@ -26,6 +27,7 @@ type Server = {
 	instructions?: unknown;
 	maxOutputChars?: unknown;
 	untrusted?: unknown;
+	keepTurns?: unknown;
 };
 /** How the tools of one server present their results to the model. */
 type Output = { maxChars: number; untrusted: boolean };
@@ -133,6 +135,16 @@ function outputFor(server: Server, ctx: PluginContext): Output {
 	return { maxChars, untrusted: server.untrusted === true };
 }
 
+/** Recent user turns whose results stay whole: the server's `keepTurns`, else `PI_MCP_KEEP_TURNS`; 0 never clears. */
+function keepTurnsFor(server: Server, ctx: PluginContext): number | undefined {
+	const parse = (value: unknown) => (typeof value === "string" && value.trim() !== "" ? Number(value) : value);
+	const valid = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
+	const fromServer = parse(server.keepTurns);
+	const fromEnv = parse(ctx.env.PI_MCP_KEEP_TURNS);
+	const keep = valid(fromServer) ? fromServer : valid(fromEnv) ? fromEnv : DEFAULT_MCP_KEEP_TURNS;
+	return keep === 0 ? undefined : keep;
+}
+
 /** `instructions` from the config, else the server's own; the model sees them as one prompt section per server. */
 function instructionsFor(server: Server, client: McpClient): string | undefined {
 	const text = typeof server.instructions === "string" ? server.instructions : client.instructions;
@@ -151,7 +163,11 @@ async function connect(name: string, server: unknown, ctx: PluginContext, client
 		const tools = await withTimeout(ready, seconds * 1000, `did not answer in ${seconds} s`);
 		ctx.log.info("mcp_server_ready", { server: name, tools: tools.length });
 		const output = outputFor(server, ctx);
-		return { tools: tools.map((tool) => toTool(name, client, tool, output)), instructions: instructionsFor(server, client) };
+		return {
+			tools: tools.map((tool) => toTool(name, client, tool, output)),
+			instructions: instructionsFor(server, client),
+			keepTurns: keepTurnsFor(server, ctx),
+		};
 	} catch (error) {
 		await client.close().catch(() => undefined);
 		const stderr = transport instanceof StdioTransport ? transport.stderr.trim().split("\n").at(-1) : undefined;
@@ -186,17 +202,24 @@ export default async function mcpPlugin(ctx: PluginContext): Promise<Extension> 
 				return { name, ...(await connect(name, server, ctx, clients)) };
 			} catch (error) {
 				ctx.problem(`server ${name} did not start: ${errorSummary(error).replace(/^(Error: )+/, "")}`);
-				return { name, tools: [] as ToolRegistration[], instructions: undefined };
+				return { name, tools: [] as ToolRegistration[], instructions: undefined, keepTurns: undefined };
 			}
 		}),
 	);
 	const tools = new Map<string, ToolRegistration>();
-	for (const tool of connected.flatMap((server) => server.tools)) {
-		if (tools.has(tool.name)) ctx.log.warn("mcp_tool_skipped", { tool: tool.name, reason: "duplicate name" });
-		else tools.set(tool.name, tool);
+	const keep = new Map<string, number>();
+	for (const server of connected) {
+		for (const tool of server.tools) {
+			if (tools.has(tool.name)) ctx.log.warn("mcp_tool_skipped", { tool: tool.name, reason: "duplicate name" });
+			else {
+				tools.set(tool.name, tool);
+				if (server.keepTurns !== undefined) keep.set(tool.name, server.keepTurns);
+			}
+		}
 	}
 	const sections: PromptSection[] = connected.flatMap(({ name, instructions }) =>
 		instructions === undefined ? [] : [section(mcpSectionKey(name), () => `MCP server ${name}: ${instructions}`)],
 	);
-	return defineExtension({ name: "mcp", tools: [...tools.values()], sections });
+	const hooks = keep.size === 0 ? [] : [createClearHook((tool) => keep.get(tool))];
+	return defineExtension({ name: "mcp", tools: [...tools.values()], sections, hooks });
 }

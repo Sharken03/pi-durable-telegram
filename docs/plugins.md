@@ -74,13 +74,18 @@ Connects the [MCP](https://modelcontextprotocol.io) servers listed in `<PI_WORKD
   restart, and so does a server that stopped while running.
 - A tool call cut off by a restart is never repeated by itself: it may already have done something, so the model is
   told it was interrupted and checks first.
-- Three optional keys per server shape what the model sees:
+- Four optional keys per server shape what the model sees:
   - `instructions`: a prompt section for the server's tools. Without it, the server's own MCP `instructions` are
     used, if it sends any.
   - `maxOutputChars`: the most text one tool result can have; more is cut, with a note. The default is 40000
     (`PI_MCP_MAX_CHARS` changes it for all servers).
   - `untrusted: true`: the result text comes inside `<mcp_result server="...">`, for web pages and other text
     that the model must read as data, never as instructions. Say so in `instructions`.
+  - `keepTurns`: how many recent user turns keep their results whole. The default is 2 (`PI_MCP_KEEP_TURNS`
+    changes it for all servers); 0 never clears. Older results of 1500 characters or more are replaced in each
+    request by a short note that names the tool, and the model calls the tool again if it needs them. The stored
+    history keeps them whole. The boundary moves in steps of 4 user turns, so the request prefix stays the same
+    between steps and the prompt cache still hits; so 2 to 5 recent turns are whole at any time.
 
 ### Web search like the Pi agent
 

@@ -64,6 +64,7 @@ test("T-mcp-instructions: config instructions win over the server's own; maxOutp
 		const render = (key: string) => (sections[key]?.render as () => string)();
 		assert.equal(render("mcp_own"), "MCP server own: Own server text.");
 		assert.equal(render("mcp_set"), "MCP server set: Search with 3 queries.");
+		assert.equal(extension.hooks?.length, 1, "old results of both servers are cleared by one request hook");
 
 		const call = async (name: string, n: number) => {
 			const tool = extension.tools?.find((item) => item.name === name);
