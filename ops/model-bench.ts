@@ -34,7 +34,40 @@ const CASES: Record<string, string | string[]> = {
 	C8: "Skriv en huskeliste i filen indkob.md med mælk, æg og rugbrød.",
 	C9: "Find 3 danske webshops, der sælger sokker med egern-motiv. Sammenlign pris og størrelser, og giv links.",
 	C10: ["Find Antipast-strømper med motivet Autumn Park i en dansk webshop.", "Hvilke størrelser og farver findes de i?"],
+	S1: "Hvornår er fristen for selv at ændre årsopgørelsen for 2025? Giv kilde.",
+	S2: "Hvad er de tre vigtigste danske nyheder i dag? Giv kilder.",
+	S3: "Hvilke butikker i Hillerød sælger LEGO, og hvornår har de åbent på lørdag?",
+	S4: "Hvad koster https://www.ikea.com/dk/da/p/billy-reol-hvid-00263850/ ?",
+	S5: "Hvad koster en Sonos Era 100 hos Elgiganten og hos Power lige nu?",
+	S6: "Læs https://arxiv.org/pdf/1706.03762 og sig, hvor mange lag encoderen i basismodellen har.",
+	S7: "Hvad er den nyeste stabile version af Python?",
+	S8: "Hvornår går solen ned i København i dag?",
 };
+/**
+ * Search cases: what a good final answer must contain. Prices and versions were true on 29/11-2026; update them
+ * when the bench says a known-good model fails on them.
+ */
+const CHECKS: Record<string, { expect: RegExp[]; minLinks?: number }> = {
+	S1: { expect: [/skat\.dk/i], minLinks: 1 },
+	S2: { expect: [/dr\.dk|tv2\.dk|politiken\.dk|berlingske\.dk|jp\.dk|information\.dk|ritzau/i], minLinks: 3 },
+	S3: { expect: [/Hillerød/i, /\b\d{1,2}[.:]\d{2}\b|\b\d{1,2} ?[-–] ?\d{1,2}\b/], minLinks: 2 },
+	S4: { expect: [/\b399\b/] },
+	S5: { expect: [/elgiganten/i, /power/i, /\d[\d.]* ?(kr|,-)/i] },
+	S6: { expect: [/\b6\b|\bseks\b/i] },
+	S7: { expect: [/3\.15\.2/] },
+	S8: { expect: [/\b1[56][.:]\d{2}\b/] },
+};
+/** How many checks the final answer passes; the step lists and links inside them do not count. */
+function check(caseId: string, answer: string) {
+	const rule = CHECKS[caseId];
+	if (rule === undefined) return undefined;
+	const text = answer.replace(/<details>[\s\S]*?<\/details>/g, "");
+	const failed = rule.expect.filter((pattern) => !pattern.test(text)).map(String);
+	const links = new Set(text.match(/https?:\/\/[^\s)\]>"]+/g) ?? []).size;
+	if (rule.minLinks !== undefined && links < rule.minLinks) failed.push(`links ${links} < ${rule.minLinks}`);
+	const total = rule.expect.length + (rule.minLinks === undefined ? 0 : 1);
+	return { passed: total - failed.length, total, failed };
+}
 /** DeepSeek has no medium: flash takes off, low, high and max; v4-pro takes off, high and max. */
 const VARIANTS = [
 	"deepseek/deepseek-flash:off",
@@ -165,7 +198,7 @@ async function runCase(variant: string, caseId: string, base: Record<string, str
 		status = port.created(chat).at(-1)?.text ?? "";
 		const context = /Context: ([0-9.]+k?) \//.exec(status)?.[1];
 		const problems = logs.filter((line) => /problem|FATAL|error/i.test(line));
-		return { seconds, context, answer, status, workerCalls, tools, problems };
+		return { seconds, context, checks: check(caseId, answer), answer, status, workerCalls, tools, problems };
 	} finally {
 		await agent.channel.stop().catch(() => undefined);
 		await agent.harness.close(BG).catch(() => undefined);
@@ -179,7 +212,12 @@ const envFile = option("--env-file");
 if (envFile !== undefined) process.loadEnvFile(envFile);
 const base = { ...process.env } as Record<string, string>;
 const variants = option("--variants")?.split(",") ?? VARIANTS;
-const cases = option("--cases")?.split(",") ?? Object.keys(CASES);
+/** `--cases search` runs the S cases; `--cases chat` the C cases. */
+const groups: Record<string, string[]> = {
+	search: Object.keys(CASES).filter((id) => id.startsWith("S")),
+	chat: Object.keys(CASES).filter((id) => id.startsWith("C")),
+};
+const cases = (option("--cases")?.split(",") ?? Object.keys(CASES)).flatMap((id) => groups[id] ?? [id]);
 const out = option("--out") ?? join(tmpdir(), "model-bench.jsonl");
 await writeFile(out, "");
 for (const caseId of cases) {
@@ -187,7 +225,7 @@ for (const caseId of cases) {
 		const result = await runCase(variant, caseId, base).catch((error: unknown) => ({ error: String(error) }));
 		const row = { caseId, variant, ...result };
 		await writeFile(out, `${JSON.stringify(row)}\n`, { flag: "a" });
-		const line = "error" in result ? `ERROR ${result.error}` : `${result.seconds.toFixed(1)} s, context ${result.context ?? "?"}, ${result.workerCalls.length} worker calls`;
+		const line = "error" in result ? `ERROR ${result.error}` : `${result.seconds.toFixed(1)} s, context ${result.context ?? "?"}, ${result.workerCalls.length} worker calls${result.checks ? `, checks ${result.checks.passed}/${result.checks.total}` : ""}`;
 		console.log(`${caseId} ${variant}: ${line}`);
 	}
 }

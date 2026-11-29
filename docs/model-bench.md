@@ -37,6 +37,7 @@ day and the same web pages.
 | C8 | write indkob.md | one write, no worker |
 | C9 | find and compare 3 Danish shops with squirrel socks | several shops with prices and links |
 | C10 | find Antipast Autumn Park socks, then: which sizes and colours | the follow-up without a new long search |
+| S1 to S8 | search cases (`--cases search`): tax office, news today, local shops, a JS page, shops that block bots, a PDF, a new version, today's sunset | the bench checks them itself: `checks` in the JSONL lists what failed |
 
 Judge by the answers, not only by time: read C3, C4, C7 and C9 in the JSONL.
 
@@ -86,6 +87,19 @@ Web rules, Flash `low`, each variant twice (fetch rule in both; `+helper` adds t
 The helper rule is not used: Flash `low` does C9 in one search with 3 varied queries, so there is no large
 research to hand over, and the one helper call it made was the wrong case. Context at the end was 7k to 18k in all
 runs. Clearing old results (`keepTurns`) keeps long chats small instead. The fetch rule is live since 29/11.
+
+Search baseline, Flash `low` with the live web rules, each case twice: **30 of 32 checks**.
+
+| Case | Result | Time |
+|---|---|---|
+| S1 tax office | 20 May 2026 with skat.dk links | 8 to 11 s |
+| S2 news today | today's news (finance bill), 3+ media links | 10 to 14 s |
+| S3 LEGO in Hillerød | shops and Saturday hours, but **no links** (both runs) | 16 to 21 s |
+| S4 IKEA page | 399 kr. right, but 3 to 4 steps for one page | 16 s |
+| S5 Elgiganten and Power | Elgiganten 1,699 kr.; Power not found, and once the claim "Power no longer sells Sonos" without a source (Power's search is JavaScript only, also through Jina) | 14 to 21 s |
+| S6 PDF | 6 layers, quoted | 10 s |
+| S7 Python | 3.15.2 | 5 s |
+| S8 sunset | 15.44; once from memory, without a search | 3 to 4 s |
 
 ## Recommendation (29/11-2026)
 
