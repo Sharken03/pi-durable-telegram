@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, test } from "node:test";
+import { format as formatCost } from "../../src/channel/commands/cost.ts";
 import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpers/agent.ts";
 import { waitFor } from "../helpers/env.ts";
 import { FakeTelegram } from "../helpers/fake-telegram.ts";
@@ -122,4 +123,26 @@ test("/cost says so when the plugin is off", async () => {
 	await waitFor(() => port.textsIn(CHAT).length > 0, { what: "the answer" });
 	// The plugin reports the missing token as a notice, and /cost has nothing to ask.
 	assert.match(port.textsIn(CHAT).join("\n"), /no token|No phone connection/);
+});
+
+test("/cost shows the Claude account in use, and a used-up one in short", () => {
+	const lines = (claude: string, claude2: string) =>
+		formatCost([
+			{ account: "deepseek", balance: "DS: $19.15" },
+			{ account: "claude", balance: claude },
+			{ account: "claude_2", balance: claude2 },
+			{ account: "agy", balance: "agy: Gemini 58%" },
+		]).split("\n");
+	assert.deepEqual(lines("Claude: 5h 0% · 7d 100% (Mon 04:00)", "Claude 2: 5h 28% (16:39) · 7d 14% (Sat 23:59)").slice(1, 3), [
+		"Claude 2 (active): 5h 28% (16:39) · 7d 14% (Sat 23:59)",
+		"Claude: used up until Mon 04:00",
+	]);
+	assert.deepEqual(lines("Claude: 5h 10% (14:00) · 7d 20% (Fri 09:00)", "Claude 2: 5h 28% · 7d 14%").slice(1, 3), [
+		"Claude (active): 5h 10% (14:00) · 7d 20% (Fri 09:00)",
+		"agy: Gemini 58%",
+	], "a spare account with room gets no line");
+	assert.deepEqual(lines("Claude: 5h 96% (13:10) · 7d 50%", "Claude 2: 5h 100% (16:39) · 7d 14%").slice(1, 3), [
+		"Claude: 5h 96% (13:10) · 7d 50%",
+		"Claude 2: 5h 100% (16:39) · 7d 14%",
+	], "no account with room: both lines as the phone wrote them");
 });

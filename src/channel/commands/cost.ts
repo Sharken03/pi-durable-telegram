@@ -40,14 +40,43 @@ export async function runCost(scope: MessageScope): Promise<void> {
 	await reply(scope, format(entries));
 }
 
-/** Four lines: what is left to spend, each Claude account's plan window, and the agy weekly quota. */
+/** The phone skips a Claude account from this share of a plan window on (its priority_plan_floor of 5 %). */
+const PLAN_FULL = 95;
+const CLAUDE_ACCOUNTS = ["claude", "claude_2"] as const;
+
+/** A Claude line's two windows: `Claude 2: 5h 28% (16:39) · 7d 14% (Sat 23:59)`; undefined when it has no numbers. */
+function windows(line: string): { percent: number; reset?: string }[] | undefined {
+	const found = [...line.matchAll(/(?:5h|7d) ([0-9]+)%(?: \(([^)]+)\))?/g)].map((match) => ({
+		percent: Number(match[1]),
+		...(match[2] === undefined ? {} : { reset: match[2] }),
+	}));
+	return found.length === 0 ? undefined : found;
+}
+
+/**
+ * The Claude part of /cost: the account the phone's agents use now (the first with room, as the phone picks it),
+ * and a short note for an account that is used up. When no account can be read as having room, both lines as the
+ * phone wrote them.
+ */
+function claudeLines(byAccount: Readonly<Map<string, string>>): string[] {
+	const lines = CLAUDE_ACCOUNTS.map((account) => ({ account, text: byAccount.get(account) ?? MISSING[account] ?? account }));
+	const read = lines.map((line) => ({ ...line, windows: windows(line.text) }));
+	const active = read.find((line) => line.windows?.every((window) => window.percent < PLAN_FULL));
+	if (active === undefined) return lines.map((line) => line.text);
+	const shown = [active.text.replace(/^(Claude(?: 2)?):/, "$1 (active):")];
+	for (const line of read) {
+		if (line === active || line.windows === undefined) continue;
+		const full = line.windows.find((window) => window.percent >= PLAN_FULL);
+		if (full === undefined) continue; // a spare account with room needs no line
+		const name = line.text.split(":")[0];
+		shown.push(full.reset === undefined ? `${name}: used up` : `${name}: used up until ${full.reset}`);
+	}
+	return shown;
+}
+
+/** What is left to spend, the Claude account in use, and the agy weekly quota. */
 export function format(entries: readonly Balance[]): string {
 	const byAccount = new Map(entries.map((entry) => [entry.account, entry.balance ?? MISSING[entry.account] ?? entry.account]));
 	const line = (accounts: readonly string[]) => accounts.map((account) => byAccount.get(account) ?? MISSING[account]).join(" · ");
-	return [
-		line(["deepseek", "openrouter", "openrouter_free"]),
-		line(["claude"]),
-		line(["claude_2"]),
-		line(["agy"]),
-	].join("\n");
+	return [line(["deepseek", "openrouter", "openrouter_free"]), ...claudeLines(byAccount), line(["agy"])].join("\n");
 }
