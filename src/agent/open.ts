@@ -11,7 +11,7 @@ import { createTelegramChannel, type TelegramChannel } from "../channel/create.t
 import type { Config } from "../config/schema.ts";
 import { createDeepgramStt } from "../media/deepgram.ts";
 import type { Stt } from "../media/stt.ts";
-import { type LoadedPlugins, loadPlugins } from "../plugins/load.ts";
+import { type LoadedPlugins, loadPlugins, type PluginReport } from "../plugins/load.ts";
 import { cancelReminderTask } from "../plugins/reminders/task.ts";
 import { skillRoots } from "../plugins/skills.ts";
 import type { FatalHandler } from "../runtime/fatal.ts";
@@ -22,6 +22,7 @@ import { buildCatalog, parseRef, providersOf } from "./choices.ts";
 import { createEmptyAnswerExtension } from "./empty-answer.ts";
 import { createAgentModels, resolveModel, StartupError } from "./models.ts";
 import { createPromptExtension } from "./prompt.ts";
+import { createPluginSwitchExtension, effectivePlugins, readSwitches } from "../plugins/switches.ts";
 import { createSettings } from "./settings.ts";
 import { createVisionFallback } from "./tools/vision.ts";
 import { createWorkspaceTools } from "./tools/workspace-tools.ts";
@@ -50,6 +51,8 @@ export type OpenAgentDeps = {
 	readonly now?: () => number;
 	/** Where file tools look up host programs (pdftotext, heif-dec); default the process PATH. */
 	readonly programPath?: string;
+	/** Stop and let the service manager start the bot again: `set_plugin` uses it to load a plugin it switched. */
+	readonly restart?: (reason: string) => void;
 };
 
 export const DATABASE_FILE = "durable.sqlite";
@@ -104,7 +107,9 @@ export async function openAgent(config: Config, deps: OpenAgentDeps = {}): Promi
 	const registry = createRegistry();
 	const env = deps.pluginEnv ?? process.env;
 	// The model reads a skill's SKILL.md where the skill lies: the skill folders may be read, never written.
-	const readRoots = config.plugins.includes("skills") ? skillRoots({ env, workdir: config.workdir }) : [];
+	// PI_PLUGINS, with the built-in plugins the bot switched on or off itself (set_plugin).
+	const pluginList = effectivePlugins(config.plugins, readSwitches(config.dataDir));
+	const readRoots = pluginList.includes("skills") ? skillRoots({ env, workdir: config.workdir }) : [];
 	const cacheDir = join(config.dataDir, CACHE_DIR);
 	const vision = config.visionModel === undefined ? undefined : createVisionFallback(config.visionModel, models);
 	const extra = optional({ programPath: deps.programPath, vision });
@@ -114,6 +119,15 @@ export async function openAgent(config: Config, deps: OpenAgentDeps = {}): Promi
 	);
 	registry.install(createEmptyAnswerExtension());
 	registry.install(channel.extension);
+	let report: PluginReport = { loaded: [], problems: [] };
+	registry.install(
+		createPluginSwitchExtension({
+			dataDir: config.dataDir,
+			base: config.plugins,
+			report: () => report,
+			restart: deps.restart ?? ((reason) => log.warn("restart_unavailable", { reason })),
+		}),
+	);
 	const snapshot = registry.snapshot();
 	const names = [...snapshot.installed(), ...snapshot.tools().map((entry) => entry.tool)].map((x) => x.name);
 	const taken = new Set([...names, ...snapshot.sections().map((entry) => `section:${entry.section.key}`)]);
@@ -128,7 +142,8 @@ export async function openAgent(config: Config, deps: OpenAgentDeps = {}): Promi
 		models,
 		now: deps.now ?? Date.now,
 	};
-	const plugins = await loadPlugins(config.plugins, base, taken, (extension) => registry.install(extension));
+	const plugins = await loadPlugins(pluginList, base, taken, (extension) => registry.install(extension));
+	report = plugins.report;
 	const database = join(config.dataDir, DATABASE_FILE);
 	const failed = async (error: unknown): Promise<never> => {
 		await plugins.close();

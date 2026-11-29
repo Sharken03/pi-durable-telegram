@@ -36,7 +36,7 @@ export type LoadedPlugins = {
 };
 type Base = Omit<PluginContext, "problem" | "note" | "onClose">;
 
-const BUILTIN: Record<string, () => Promise<{ default: unknown }>> = {
+export const BUILTIN: Record<string, () => Promise<{ default: unknown }>> = {
 	search: () => import("./search.ts"),
 	mcp: () => import("./mcp.ts"),
 	skills: () => import("./skills.ts"),

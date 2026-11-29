@@ -17,6 +17,9 @@ export type DaemonDeps = Omit<OpenAgentDeps, "onFatal" | "log"> & {
  * `run`: lock the data directory, open the agent, start the channel (which resumes unfinished work) and run until a
  * signal or a fatal error. Shutdown: stop polling, drain handlers, close the harness, release the lock.
  */
+/** The exit code of a restart the bot asked for itself; not 0, so systemd's Restart=on-failure starts it again. */
+export const RESTART_EXIT = 75;
+
 export async function runDaemon(config: Config, deps: DaemonDeps): Promise<void> {
 	const { log } = deps;
 	const exit = deps.exit ?? ((code: number) => process.exit(code));
@@ -42,7 +45,12 @@ export async function runDaemon(config: Config, deps: DaemonDeps): Promise<void>
 	process.on("unhandledRejection", (error) => onFatal("unhandled rejection", error));
 	process.on("uncaughtException", (error) => onFatal("uncaught exception", error));
 	try {
-		agent = await openAgent(config, { ...deps, onFatal, log });
+		// A clean exit with RESTART_EXIT: the unit's Restart=on-failure starts the bot again, which loads the new plugins.
+		const restart = (reason: string) => {
+			log.info("restart", { reason });
+			void controller.trigger(RESTART_EXIT, reason);
+		};
+		agent = await openAgent(config, { ...deps, onFatal, log, restart });
 		await agent.channel.start(agent.harness, BG, { plugins: agent.plugins.report });
 		log.info("started", {
 			model: `${config.provider}/${config.modelId}`,
