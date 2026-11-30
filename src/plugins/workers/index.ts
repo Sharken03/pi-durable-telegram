@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/chord";
 import { defineExtension, defineTool, type Extension, section, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { ChatSettings } from "../../channel/docs.ts";
 import type { PluginContext } from "../load.ts";
 import { createWorkerClient, type WorkerClient } from "./rpc.ts";
 import type { WorkerView } from "./progress.ts";
@@ -103,7 +104,12 @@ export default function workersPlugin(ctx: PluginContext): Extension {
 			parameters: obj(
 				{
 					task: str({ minLength: 1, description: "The whole task, with the context and the directory it needs" }),
-					cwd: opt(str({ description: "Optional: the directory on the phone, default the phone's projects directory" })),
+					cwd: opt(
+						str({
+							description:
+								"Optional: the directory on the phone; default this chat's project (set_project), else the phone's projects directory",
+						}),
+					),
 					model: opt(
 						str({
 							description:
@@ -124,9 +130,12 @@ export default function workersPlugin(ctx: PluginContext): Extension {
 			),
 			replay: "unsafe",
 			execute: async ({ task: text, cwd, model, effort }, api, context) => {
+				// Without a cwd the worker works in this chat's project, not in the phone's projects root.
+				const project = (await api.snapshot(ChatSettings, api.conversationId, context))?.project;
+				const dir = cwd === undefined || cwd.trim() === "" ? project : cwd.trim();
 				const started = await client.json<Started>("start_agent", {
 					task: text,
-					...(cwd === undefined || cwd.trim() === "" ? {} : { cwd: cwd.trim() }),
+					...(dir === undefined ? {} : { cwd: dir }),
 					...(model === undefined || model.trim() === "" ? {} : { model: model.trim() }),
 					// Sent only when set, so a phone without the field still starts the worker.
 					...(effort === undefined ? {} : { effort }),

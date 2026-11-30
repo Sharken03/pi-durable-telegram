@@ -484,3 +484,16 @@ test("T-worker-wake-again: a worker watched a second time wakes the chat a secon
 	await waitFor(() => port.textsIn(CHAT).filter((text) => text === "Got it.").length === 2, { what: "the second wake" });
 	assert.equal(seen.filter((user) => user.startsWith("[worker w1")).length, 2, "each watch of w1 is its own wake");
 });
+
+test("start_worker without a cwd works in the chat's project, not in the phone's projects root", async () => {
+	const fake = await fakeHomeAgent({ answers: { make_project_dir: () => ({ created: true }) } });
+	cleanups.push(() => fake.close());
+	const { t, port } = await setup(fake, { start: () => ({ task: "read README" }) });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/project chats/hus"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Project: ")), { what: "the project" });
+	const project = port.textsIn(CHAT).find((text) => text.startsWith("Project: "))?.slice("Project: ".length);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "start a worker"));
+	await waitFor(() => fake.calls.some((call) => call.name === "start_agent"), { what: "the start" });
+	assert.equal(fake.calls.find((call) => call.name === "start_agent")?.args.cwd, project);
+	assert.match(project ?? "", /\/chats\/hus$/);
+});
