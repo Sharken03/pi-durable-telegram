@@ -136,3 +136,18 @@ duckduckgo, and fetch through http, jina, parallel-mcp.
 - **When DeepSeek is down:** Claude Haiku 5.5 `medium` over OpenRouter (8/8).
 - **Web:** cap 40000 characters, `keepTurns` 2, the fetch rule; no helper rule.
 - Run the bench again for each new model; keep Flash `low` in the list.
+
+## Phone cases, 30/11-2026
+
+Two runs per variant (R6: three runs of Flash low, two of Flash high, after the set_project text fix cabc0c7).
+
+| Case | Flash low | Flash high | v4-pro high | Haiku 5.5 medium |
+|---|---|---|---|---|
+| R1 to R3, R5 | 8/8 | 8/8 | 8/8 | 8/8 |
+| R4 (whole copy, check fixed in 69d8783) | 2/2 | 1/2 (one run sent a worker) | 2/2 | 2/2 |
+| R6 subfolder | 3/3 | 2/2 | not rerun | not rerun |
+| Seconds per case | 5-22 | 5-42 | 8-45 | 6-18 |
+
+Result: Flash low is as reliable as the larger models on these cases and among the fastest. It stays the default.
+Before cabc0c7 every model failed R6: the rule for a part's subfolder must be in the tool text, not only in AGENTS.md.
+
