@@ -139,7 +139,7 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger }
 				? read.progress.filter((line): line is string => typeof line === "string").slice(-count)
 				: [];
 		}
-		const text = formatProgress(worker, view, final ? [] : lines);
+		const text = formatProgress(worker, view, final ? [] : lines, verbose === "full");
 		if (text === state.text || (!final && state.at !== undefined && now - state.at < MIN_EDIT_MS)) return state;
 		const { chatId, threadId } = state.chat;
 		try {

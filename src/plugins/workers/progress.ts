@@ -61,16 +61,37 @@ function head(worker: string, view: WorkerView): string {
 	return parts.filter((part): part is string => part !== undefined && part !== "").join(" · ");
 }
 
+/** The phone's prefixes for a worker's thought and for its short text; the other lines are tool calls. */
+const THINKS = "tænker: ";
+const SAYS = "siger: ";
+
+function noteOf(line: string): string | undefined {
+	if (line.startsWith(THINKS)) return `💭 <i>${escapeHtml(line.slice(THINKS.length))}</i>`;
+	if (line.startsWith(SAYS)) return `💬 ${escapeHtml(line.slice(SAYS.length))}`;
+	return undefined;
+}
+
 /**
- * The one Telegram message that shows a worker's progress, as Telegram HTML: a head line, then the phone's last tool
- * lines in a code block. The phone writes the lines (tool and project-relative target, at most 80 characters), so the bot
- * only escapes and cuts them.
+ * The one Telegram message that shows a worker's progress, as Telegram HTML: a head line, the phone's last tool lines
+ * in a code block, and under it the worker's newest thought or short text, so the user can steer it in time. With
+ * `full` every thought and text shows in order between the tool lines. The phone writes the lines (a tool line at most
+ * 80 characters, a thought at most 240), so the bot only escapes and cuts them.
  */
-export function formatProgress(worker: string, view: WorkerView, lines: readonly string[]): string {
+export function formatProgress(worker: string, view: WorkerView, lines: readonly string[], full = false): string {
 	const top = `<b>${escapeHtml(head(worker, view))}</b>`;
-	const shown = lines.map((line) => escapeHtml(line));
-	if (shown.length === 0) return top;
-	let body = shown.join("\n");
-	while (top.length + body.length + 12 > PROGRESS_MAX_CHARS && body.includes("\n")) body = body.slice(body.indexOf("\n") + 1);
-	return `${top}\n<pre>${body.slice(0, PROGRESS_MAX_CHARS - top.length - 12)}</pre>`;
+	const tools = lines.filter((line) => noteOf(line) === undefined).map((line) => escapeHtml(line));
+	const notes = lines.flatMap((line) => noteOf(line) ?? []);
+	if (full) {
+		const parts = lines.map((line) => noteOf(line) ?? `<code>${escapeHtml(line)}</code>`);
+		while (parts.length > 1 && top.length + parts.join("\n").length + 1 > PROGRESS_MAX_CHARS) parts.shift();
+		// Whole lines are dropped, never cut, so no HTML tag is left open.
+		return parts.length === 0 ? top : `${top}\n${parts.join("\n")}`;
+	}
+	const last = notes.at(-1);
+	const tail = last === undefined ? "" : `\n${last}`;
+	if (tools.length === 0) return `${top}${tail}`;
+	let body = tools.join("\n");
+	const room = PROGRESS_MAX_CHARS - top.length - tail.length - 12;
+	while (body.length > room && body.includes("\n")) body = body.slice(body.indexOf("\n") + 1);
+	return `${top}\n<pre>${body.slice(0, room)}</pre>${tail}`;
 }
