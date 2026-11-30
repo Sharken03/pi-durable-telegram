@@ -1,12 +1,13 @@
 import type { Context } from "@earendil-works/chord";
 import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
-import { ChatInfo, ChatSettings, viewOf } from "../../channel/docs.ts";
+import { ChatInfo, ChatSettings, type ChatView, type Verbose, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
 import { DELIVER_TASK, type DeliverTask } from "../../delivery/task.ts";
 import type { Logger } from "../../runtime/log.ts";
 import { classifyTelegramError, telegramErrorSummary } from "../../telegram/errors.ts";
 import type { TelegramPort } from "../../telegram/port.ts";
-import { directAnswer, postAnswer } from "./direct-answer.ts";
+import { postAnswer, trouble, unframe } from "./direct-answer.ts";
+import { directDraft, directFinal } from "./direct-view.ts";
 import { formatProgress, PROGRESS_LINES, turnActive, type WorkerView } from "./progress.ts";
 import type { WorkerClient } from "./rpc.ts";
 
@@ -40,6 +41,9 @@ type State = {
 	message?: number;
 	text?: string;
 	at?: number;
+	/** A direct turn: the last live draft sent, and when "typing" was last shown. */
+	draft?: string;
+	typed?: number;
 };
 type Runtime = TaskRuntime<Input, State, null, object>;
 
@@ -80,6 +84,11 @@ let pollMs = DEFAULT_POLL_MS;
 export function setWorkerPollMs(ms: number): void {
 	pollMs = ms;
 }
+
+/** A direct turn is polled at least this often, so its draft reads as live text. */
+const DIRECT_POLL_MS = 2_000;
+/** Telegram shows "typing" for about 5 seconds. */
+const TYPING_MS = 4_000;
 
 /** Telegram allows about one edit of a message per 5 seconds; the poll is slower by default, this guards faster ones. */
 const MIN_EDIT_MS = 5_000;
@@ -184,27 +193,75 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 		}
 	}
 
-	/** A direct topic's answer: the worker's last turn as a normal bot message, with a short footer. Never throws. */
+	/** This turn's progress lines and the text being written; a phone without the fields gives the newest lines. */
+	async function turnOf(worker: string): Promise<{ lines: string[]; partial: string }> {
+		const first = await client
+			?.json<{ progress?: unknown; turn_events?: unknown; partial?: unknown }>("worker_progress", { worker_id: worker, lines: 200 })
+			.catch(() => undefined);
+		const all = Array.isArray(first?.progress) ? first.progress.filter((line): line is string => typeof line === "string") : [];
+		const count = typeof first?.turn_events === "number" ? first.turn_events : all.length;
+		return { lines: count <= 0 ? [] : all.slice(-count), partial: typeof first?.partial === "string" ? first.partial : "" };
+	}
+
+	/**
+	 * A direct turn that runs: "typing" in the chat, and in a rich chat one live draft with the steps and the text being
+	 * written, as the bot's own runs show. The draft id is this watcher's task id, so its stop button finds the worker.
+	 */
+	async function showDirect(state: State, runtime: Runtime, worker: string, verbose: Verbose): Promise<State> {
+		if (state.chat === undefined) return state;
+		const { chatId, threadId } = state.chat;
+		const now = runtime.now();
+		let next = state;
+		if (state.typed === undefined || now - state.typed >= TYPING_MS) {
+			await deps
+				.port()
+				.sendChatAction(chatId, "typing", undefined, threadId)
+				.catch(() => undefined);
+			next = { ...next, typed: now };
+		}
+		if (deps.rich !== true) return next;
+		const turn = await turnOf(worker);
+		const draft = directDraft(turn.lines, turn.partial, verbose);
+		if (draft === state.draft) return next;
+		try {
+			await deps.port().sendDraft(chatId, Number(runtime.taskId), draft, undefined, threadId);
+			return { ...next, draft };
+		} catch (error) {
+			deps.log.warn("direct_draft_failed", { worker, ...telegramErrorSummary(error) });
+			return next;
+		}
+	}
+
+	/** A direct topic's answer: the turn's last text as the bot's own answers look, with folds and a footer. Never throws. */
 	async function postDirect(
+		state: State,
 		runtime: Runtime,
 		worker: string,
 		entry: Watched,
 		status: WorkerView | undefined,
-		context: Context,
+		view: ChatView,
 	): Promise<void> {
-		const log = client === undefined ? "" : await client.call("agent_result", { worker_id: worker, lines: 200 }).catch(
+		if (state.chat === undefined || state.chat.chatId === 0 || client === undefined) return;
+		const log = await client.call("agent_result", { worker_id: worker, lines: 200, last_only: true }).catch(
 			(error: unknown) => `(the answer could not be read: ${error instanceof Error ? error.message : String(error)})`,
 		);
-		const markdown = directAnswer(log, { ...status, model: status?.model ?? entry.model });
-		let chat: { chatId: number; threadId?: number } | undefined;
-		await runtime.commit(async (tx) => {
-			const info = await tx.doc(ChatInfo, runtime.conversationId);
-			chat = { chatId: info.chatId, ...(info.threadId === undefined ? {} : { threadId: info.threadId }) };
-			return undefined;
-		}, context);
-		if (chat === undefined || chat.chatId === 0) return;
+		const turn = await turnOf(worker);
+		const rich = deps.rich === true;
+		const { markdown, document } = directFinal(
+			{
+				answer: unframe(log),
+				lines: turn.lines,
+				problem: trouble(status?.status),
+				model: status?.model ?? entry.model,
+				effort: status?.effort,
+				ms: runtime.now() - entry.started,
+				context: status?.usage?.used,
+			},
+			view,
+			rich,
+		);
 		try {
-			await postAnswer(deps.port(), deps.rich === true, chat, markdown);
+			await postAnswer(deps.port(), rich, state.chat, markdown, document);
 		} catch (error) {
 			deps.log.warn("direct_answer_failed", { worker, ...telegramErrorSummary(error) });
 		}
@@ -224,7 +281,7 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 					return;
 				}
 				let state = task.state.checkpoint;
-				if (state.chat === undefined && progressOn) {
+				if (state.chat === undefined) {
 					const found: { chat?: NonNullable<State["chat"]> } = {};
 					await runtime.commit(async (tx) => {
 						const info = await tx.doc(ChatInfo, runtime.conversationId);
@@ -235,18 +292,23 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 				}
 				const status = await statusOf(task.input.worker).catch(() => undefined);
 				// Read each poll, so a /verbose change shows from the next poll.
-				const verbose = viewOf(await runtime.snapshot(ChatSettings, runtime.conversationId, context)).verbose;
-				if (status !== undefined && isActive(status)) {
-					state = await showProgress(state, task.input.worker, status, runtime.now(), false, verbose);
-					await runtime.sleepUntil(runtime.now() + pollMs, state, context);
-					return;
-				}
-				if (status !== undefined) await showProgress(state, task.input.worker, status, runtime.now(), true, verbose);
+				const view = viewOf(await runtime.snapshot(ChatSettings, runtime.conversationId, context));
+				const verbose = view.verbose;
 				const watched = (await runtime.snapshot(WorkerWatch, runtime.conversationId, context))?.items ?? {};
 				const entry = Object.hasOwn(watched, task.input.worker) ? watched[task.input.worker] : undefined;
+				// A direct topic in a rich chat shows its turn as a live draft; the HTML progress message is for the rest.
+				const draft = entry?.direct === true && deps.rich === true;
+				if (status !== undefined && isActive(status)) {
+					if (entry?.direct === true) state = await showDirect(state, runtime, task.input.worker, verbose);
+					if (!draft) state = await showProgress(state, task.input.worker, status, runtime.now(), false, verbose);
+					const pace = entry?.direct === true ? Math.min(pollMs, DIRECT_POLL_MS) : pollMs;
+					await runtime.sleepUntil(runtime.now() + pace, state, context);
+					return;
+				}
+				if (status !== undefined && !draft) await showProgress(state, task.input.worker, status, runtime.now(), true, verbose);
 				if (entry?.direct === true) {
 					// A crash between the post and the commit posts the answer again on the rerun: twice, never lost.
-					await postDirect(runtime, task.input.worker, entry, status, context);
+					await postDirect(state, runtime, task.input.worker, entry, status, view);
 					await runtime.commit(async (tx) => {
 						delete (await tx.doc(WorkerWatch, runtime.conversationId)).items[task.input.worker];
 						return { status: "terminal", outcome: { status: "completed", result: null } };

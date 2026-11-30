@@ -35,7 +35,7 @@ import { runHelp } from "./commands/start-help.ts";
 import { runStatus } from "./commands/status.ts";
 import { runStop } from "./commands/stop.ts";
 import { Buttons, ChatSettings, DEFAULT_VOICE, messageKey, type VoiceLanguage } from "./docs.ts";
-import { admitDirect } from "./direct.ts";
+import { admitDirect, directDraftScope } from "./direct.ts";
 import { draftScope } from "./draft-stop.ts";
 import { admit, type DuplicateReason, knownAs } from "./intake.ts";
 import { forwardMarker } from "./provenance.ts";
@@ -180,6 +180,8 @@ async function runCommand(scope: MessageScope, typed: string, args: string): Pro
 async function stopFromDraft(rt: ChannelRuntime, chatId: number, draftId: number, updateId: number): Promise<void> {
 	const draft = await draftScope(rt, chatId, draftId, updateId);
 	if (draft === undefined) {
+		const direct = await directDraftScope(rt, chatId, draftId, updateId);
+		if (direct !== undefined) return detach(direct, "stop", () => runStop(direct));
 		rt.log.info("draft_stop_idle_ignored", { chat: chatId, updateId });
 		return;
 	}

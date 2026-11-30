@@ -2,16 +2,16 @@ import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, posix } from "node:path";
 import type { Context } from "@earendil-works/chord";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
-import { defineTask, type TaskRuntime } from "@earendil-works/pi-durable";
+import { defineTask, type TaskId, type TaskRuntime } from "@earendil-works/pi-durable";
 import type { WorkerClient } from "../plugins/workers/rpc.ts";
 import { PUT_LIMIT_BYTES } from "../plugins/workers/save-to-phone.ts";
-import { phoneClient, watchIn } from "../plugins/workers/task.ts";
+import { phoneClient, WORKER_TASK, watchIn } from "../plugins/workers/task.ts";
 import { errorSummary, type Logger } from "../runtime/log.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
 import type { TelegramPort } from "../telegram/port.ts";
-import { ChatSettings, type DirectMode } from "./docs.ts";
+import { ChatInfo, ChatSettings, type DirectMode } from "./docs.ts";
 import { recordIn } from "./intake.ts";
-import { type CommandScope, type MessageScope, reply } from "./scope.ts";
+import { type ChannelRuntime, type CommandScope, type MessageScope, reply } from "./scope.ts";
 
 /** The folder of a direct topic without a project, inside the phone's projects directory. */
 export const DIRECT_HOME = "chats/telegram-main";
@@ -214,4 +214,31 @@ export async function newDirect(scope: CommandScope): Promise<boolean> {
 	}, BG);
 	await reply(scope, "New Claude Code session: the next message starts it. The old session is kept on the phone.");
 	return true;
+}
+
+/**
+ * The stop button of a direct turn's draft: the draft id is the id of the task that watches the worker. A scope for
+ * /stop when that watcher runs in this chat; undefined otherwise.
+ */
+export async function directDraftScope(
+	rt: ChannelRuntime,
+	chatId: number,
+	draftId: number,
+	updateId: number,
+): Promise<CommandScope | undefined> {
+	if (!Number.isSafeInteger(draftId) || draftId <= 0) return undefined;
+	const task = await rt.harness.getTask(draftId as TaskId, BG);
+	if (task?.kind !== WORKER_TASK || task.state.status === "terminal") return undefined;
+	const info = await rt.harness.snapshot(ChatInfo, task.conversationId, BG);
+	if (info?.chatId !== chatId) return undefined;
+	const conversation = await rt.harness.conversation(task.conversationId, BG);
+	if (conversation === undefined) return undefined;
+	return {
+		rt,
+		conversation,
+		chatId,
+		updateId,
+		key: `tg:${chatId}:stop:${updateId}`,
+		...(info.threadId === undefined ? {} : { threadId: info.threadId }),
+	};
 }
