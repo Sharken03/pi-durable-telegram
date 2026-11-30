@@ -130,3 +130,14 @@ test("/files: a path outside the project is refused, and a missing phone says wh
 	const missing = await waitFor(() => port.created(CHAT).find((m) => m.replyTo === 2), { what: "the phone problem" });
 	assert.match(missing.text, /the phone cannot be reached: the workers plugin is off/);
 });
+
+test("/files: a project folder that is missing on the phone shows the nearest folder above it, with a note", async () => {
+	const { t, port } = await setup();
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/files hub/gone/deeper"));
+	const shown = await waitFor(() => port.created(CHAT).find((m) => m.replyTo === 1), { what: "the files message" });
+	assert.equal(
+		shown.text,
+		"⚠ `projekter/hub/gone/deeper` does not exist on the phone. Showing the nearest folder above it.\n📁 `projekter/hub` · 2 items",
+	);
+	assert.ok(buttonsOf(port, shown.id).includes(`⬆ Up=${FILES_DATA}u`), "Up reaches the projects root");
+});

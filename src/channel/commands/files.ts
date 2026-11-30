@@ -180,17 +180,32 @@ export async function runFiles(scope: MessageScope, args: string): Promise<void>
 	if (target.problem !== undefined || target.path === undefined)
 		return reply(scope, target.problem ?? `Only paths inside ${root} can be shown.`);
 	try {
-		const entries = await list(target.path);
+		const found = await nearest(target.path, scope.rt.phoneProjects);
+		// A missing directory shows the nearest one above it, inside the projects root, so Up reaches the rest.
 		const view: FileView = {
-			root,
-			dir: target.path,
+			root: found.dir === target.path ? root : scope.rt.phoneProjects,
+			dir: found.dir,
 			page: 0,
-			entries: entries.map((each) => ({ n: each.name, d: each.type === "dir" })),
+			entries: found.entries.map((each) => ({ n: each.name, d: each.type === "dir" })),
 		};
-		const id = await send(scope, dirScreen(view));
+		const screen = dirScreen(view);
+		const note = `⚠ ${code(shown(scope.rt.phoneProjects, target.path))} does not exist on the phone. Showing the nearest folder above it.`;
+		const id = await send(scope, found.dir === target.path ? screen : { ...screen, text: `${note}\n${screen.text}` });
 		if (id !== undefined) await keep(scope.conversation, id, view);
 	} catch (error) {
 		await reply(scope, `Could not list ${target.path}: ${reason(error)}`);
+	}
+}
+
+/** `dir` and its entries, or, when it is not there, the nearest directory above it that is, up to `top`. */
+async function nearest(dir: string, top: string): Promise<{ dir: string; entries: Entry[] }> {
+	for (let at = dir; ; at = dirname(at)) {
+		try {
+			return { dir: at, entries: await list(at) };
+		} catch (error) {
+			const missing = /not a directory|no such|does not exist/i.test(reason(error));
+			if (!missing || at === top || relative(top, at).startsWith("..") || dirname(at) === at) throw error;
+		}
 	}
 }
 
