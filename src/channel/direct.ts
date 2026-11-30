@@ -92,11 +92,14 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 			}
 		}
 		await client.json("make_project_dir", { path: cwd });
+		// The phone picks the first Claude account with room, and goes on with the topic's session when it has one.
 		const started = await client.json<Sent & { id: string }>("start_agent", {
 			task: text,
 			cwd,
 			model: direct.model,
+			any_account: true,
 			...(direct.effort === undefined ? {} : { effort: direct.effort }),
+			...(direct.session === undefined ? {} : { resume_session: direct.session }),
 		});
 		return started;
 	}
@@ -147,7 +150,10 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 					if (done !== undefined && direct !== undefined) {
 						const doc = await tx.doc(ChatSettings, runtime.conversationId);
 						// Kept only while the topic still has the same model and effort: /direct with a new choice starts over.
-						if (doc.direct?.model === direct.model && doc.direct.effort === direct.effort) doc.direct.worker = done.id;
+						if (doc.direct?.model === direct.model && doc.direct.effort === direct.effort) {
+							doc.direct.worker = done.id;
+							if (done.model !== undefined) doc.direct.account = done.model.split("/", 1)[0];
+						}
 						await watchIn(tx, runtime.registry, runtime.conversationId, {
 							worker: done.id,
 							task: text,
@@ -210,7 +216,11 @@ export async function newDirect(scope: CommandScope): Promise<boolean> {
 	}
 	await scope.conversation.commit(async (tx) => {
 		const doc = await tx.doc(ChatSettings, scope.conversation.id);
-		if (doc.direct !== undefined) delete doc.direct.worker;
+		if (doc.direct !== undefined) {
+			delete doc.direct.worker;
+			delete doc.direct.session;
+			delete doc.direct.account;
+		}
 	}, BG);
 	await reply(scope, "New Claude Code session: the next message starts it. The old session is kept on the phone.");
 	return true;

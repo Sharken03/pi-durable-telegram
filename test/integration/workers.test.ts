@@ -545,6 +545,7 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 		task: "hvad koster en ovn?",
 		cwd: "/phone/projekter/chats/telegram-main",
 		model: "claude/opus",
+		any_account: true,
 		effort: "high",
 	});
 	assert.deepEqual(fake.calls.find((call) => call.name === "make_project_dir")?.args, {
@@ -704,4 +705,50 @@ test("direct in a rich chat: a live draft with steps and text, its stop button, 
 	assert.match(answer, /Jeg kigger i testen[\s\S]*<\/details>/, "the text between calls is in the steps fold");
 	assert.match(answer, /_claude\/opus · high · \d+s · 45k context_$/);
 	assert.equal(fake.calls.find((call) => call.name === "agent_result")?.args.last_only, true);
+});
+
+test("direct: a used-up Claude account hands the turn to the other account with the same session", async () => {
+	let starts = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: () => {
+				starts += 1;
+				return starts === 1
+					? { id: "w1", cwd: "/c", model: "claude/opus", status: "running" }
+					: { id: "w2", cwd: "/c", model: "claude2/opus", status: "running" };
+			},
+			agent_status: (args) => ({
+				id: args.worker_id,
+				status: "idle",
+				model: args.worker_id === "w1" ? "claude/opus" : "claude2/opus",
+				session: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
+			}),
+			agent_result: (args) =>
+				args.worker_id === "w1"
+					? "<worker_log>\nYou've hit your usage limit · resets 3pm\n</worker_log>"
+					: "<worker_log>\nSvar fra konto 2\n</worker_log>",
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "fortsæt"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Svar fra konto 2")), { what: "the answer from account 2" });
+	const second = fake.calls.filter((call) => call.name === "start_agent")[1];
+	assert.deepEqual(second?.args, {
+		task: "fortsæt",
+		cwd: "/c",
+		model: "claude/opus",
+		any_account: true,
+		avoid: ["claude"],
+		resume_session: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
+	});
+	assert.ok(
+		port.textsIn(CHAT).some((text) => text.startsWith("↪ Claude account 1 is used up") && text.includes("account 2")),
+		"a note says which account takes over",
+	);
+	assert.ok(!port.textsIn(CHAT).some((text) => text.includes("hit your usage limit · resets 3pm\n")), "the refusal is not posted as an answer");
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/direct"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("session w2, account 2")), { what: "/direct names account 2" });
 });

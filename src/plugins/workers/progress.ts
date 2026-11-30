@@ -11,6 +11,7 @@ export type WorkerView = {
 	exit?: number;
 	transport?: string;
 	effort?: string | null;
+	session?: string | null;
 	turn_active?: boolean;
 	usage?: { used?: number; size?: number | null } | null;
 };

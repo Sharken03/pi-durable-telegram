@@ -172,6 +172,10 @@ export type DirectMode = {
 	model: (typeof DIRECT_MODELS)[keyof typeof DIRECT_MODELS];
 	effort?: "low" | "high";
 	worker?: string;
+	/** The Claude session the worker runs; a worker on the other account resumes it when one account is used up. */
+	session?: string;
+	/** The Claude account the worker runs on: `claude` or `claude2`. */
+	account?: string;
 };
 export type ChatView = { verbose: Verbose; reasoning: boolean };
 export const DEFAULT_VIEW: ChatView = { verbose: "on", reasoning: false };

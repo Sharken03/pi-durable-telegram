@@ -85,6 +85,20 @@ export function setWorkerPollMs(ms: number): void {
 	pollMs = ms;
 }
 
+/** The phone's Claude accounts: account 1 and account 2. */
+const CLAUDE_ACCOUNTS = new Set(["claude", "claude2"]);
+
+function accountName(provider: string): string {
+	return provider === "claude2" ? "account 2" : "account 1";
+}
+
+/** Claude Code's words when the account's plan is used up; only a short answer can be that refusal. */
+const USED_UP = /hit your (?:weekly |usage |session )?limit|usage limit|out of (?:usage )?credits/i;
+
+export function usedUp(answer: string): boolean {
+	return answer.length <= 400 && USED_UP.test(answer);
+}
+
 /** A direct turn is polled at least this often, so its draft reads as live text. */
 const DIRECT_POLL_MS = 2_000;
 /** Telegram shows "typing" for about 5 seconds. */
@@ -232,7 +246,45 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 		}
 	}
 
-	/** A direct topic's answer: the turn's last text as the bot's own answers look, with folds and a footer. Never throws. */
+	/**
+	 * A turn refused because its Claude account is used up: the phone starts the same turn on the other account, which
+	 * resumes the session. The new worker, or the reason it could not start.
+	 */
+	async function otherAccount(
+		entry: Watched,
+		status: WorkerView | undefined,
+		answer: string,
+	): Promise<{ id: string; model: string; note: string } | { failed: string } | undefined> {
+		const provider = (status?.model ?? entry.model ?? "").split("/", 1)[0] ?? "";
+		const session = typeof status?.session === "string" ? status.session : undefined;
+		if (client === undefined || !CLAUDE_ACCOUNTS.has(provider) || !usedUp(answer)) return undefined;
+		try {
+			const name = (entry.model ?? "claude/opus").split("/").slice(1).join("/") || "opus";
+			const started = await client.json<{ id: string; model?: string }>("start_agent", {
+				task: entry.task,
+				cwd: entry.cwd,
+				model: `claude/${name}`,
+				any_account: true,
+				avoid: [provider],
+				...(typeof status?.effort === "string" ? { effort: status.effort } : {}),
+				...(session === undefined ? {} : { resume_session: session }),
+			});
+			const model = started.model ?? `claude/${name}`;
+			const why = answer.split("\n")[0]?.trim().slice(0, 160) ?? "";
+			return {
+				id: started.id,
+				model,
+				note: `↪ Claude ${accountName(provider)} is used up (${why}). Going on with ${accountName(model.split("/", 1)[0] ?? "")} in the same conversation.`,
+			};
+		} catch (error) {
+			return { failed: error instanceof Error ? error.message : String(error) };
+		}
+	}
+
+	/**
+	 * A direct topic's answer: the turn's last text as the bot's own answers look, with folds and a footer. When the
+	 * account was used up, the turn goes on with the other account instead. Never throws.
+	 */
 	async function postDirect(
 		state: State,
 		runtime: Runtime,
@@ -240,18 +292,27 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 		entry: Watched,
 		status: WorkerView | undefined,
 		view: ChatView,
-	): Promise<void> {
-		if (state.chat === undefined || state.chat.chatId === 0 || client === undefined) return;
+	): Promise<{ id: string; model: string } | undefined> {
+		if (state.chat === undefined || state.chat.chatId === 0 || client === undefined) return undefined;
 		const log = await client.call("agent_result", { worker_id: worker, lines: 200, last_only: true }).catch(
 			(error: unknown) => `(the answer could not be read: ${error instanceof Error ? error.message : String(error)})`,
 		);
+		const where = state.chat.threadId === undefined ? {} : { threadId: state.chat.threadId };
+		const moved = await otherAccount(entry, status, unframe(log));
+		if (moved !== undefined && "id" in moved) {
+			await deps.port().sendMessage(state.chat.chatId, moved.note, { silent: true, ...where }).catch(() => undefined);
+			return { id: moved.id, model: moved.model };
+		}
 		const turn = await turnOf(worker);
 		const rich = deps.rich === true;
 		const { markdown, document } = directFinal(
 			{
 				answer: unframe(log),
 				lines: turn.lines,
-				problem: trouble(status?.status),
+				problem:
+					moved !== undefined && "failed" in moved
+						? `⚠️ No other Claude account could take over: ${moved.failed.slice(0, 200)}`
+						: trouble(status?.status),
 				model: status?.model ?? entry.model,
 				effort: status?.effort,
 				ms: runtime.now() - entry.started,
@@ -265,6 +326,7 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 		} catch (error) {
 			deps.log.warn("direct_answer_failed", { worker, ...telegramErrorSummary(error) });
 		}
+		return undefined;
 	}
 
 	return defineTask<Input, State, null>({
@@ -308,9 +370,26 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 				if (status !== undefined && !draft) await showProgress(state, task.input.worker, status, runtime.now(), true, verbose);
 				if (entry?.direct === true) {
 					// A crash between the post and the commit posts the answer again on the rerun: twice, never lost.
-					await postDirect(state, runtime, task.input.worker, entry, status, view);
+					const moved = await postDirect(state, runtime, task.input.worker, entry, status, view);
+					const session = typeof status?.session === "string" ? status.session : undefined;
 					await runtime.commit(async (tx) => {
 						delete (await tx.doc(WorkerWatch, runtime.conversationId)).items[task.input.worker];
+						const settings = await tx.doc(ChatSettings, runtime.conversationId);
+						// Only while the topic still talks to this worker: /new or a new /direct choice has moved on.
+						if (settings.direct?.worker === task.input.worker) {
+							if (session !== undefined) settings.direct.session = session;
+							if (moved !== undefined) {
+								settings.direct.worker = moved.id;
+								settings.direct.account = moved.model.split("/", 1)[0] ?? "claude";
+								await watchIn(tx, runtime.registry, runtime.conversationId, {
+									worker: moved.id,
+									task: entry.task,
+									cwd: entry.cwd,
+									model: moved.model,
+									direct: true,
+								});
+							}
+						}
 						return { status: "terminal", outcome: { status: "completed", result: null } };
 					}, context);
 					return;

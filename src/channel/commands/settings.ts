@@ -84,6 +84,7 @@ export function directLine(direct: DirectMode | undefined): string {
 	if (direct === undefined) return "Direct: off (the bot's model answers)";
 	const parts: string[] = [direct.model, `effort ${direct.effort ?? "phone default"}`];
 	if (direct.worker !== undefined) parts.push(`session ${direct.worker}`);
+	if (direct.account !== undefined) parts.push(`account ${direct.account === "claude2" ? 2 : 1}`);
 	return `Direct: ${parts.join(", ")}`;
 }
 
