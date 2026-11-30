@@ -6,7 +6,7 @@ import {
 	type ToolRegistration,
 } from "@earendil-works/pi-durable";
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
-import { ChatInfo, ChatMap, chatKey, type TopicName, TopicNames } from "../channel/docs.ts";
+import { ChatInfo, ChatMap, chatKey, Delivered, type TopicName, TopicNames } from "../channel/docs.ts";
 import { canAutoNameTopic, normalizeTopicName, type TopicNamesMode } from "../channel/topic-names.ts";
 import type { Logger } from "../runtime/log.ts";
 import { isAbort, TelegramApiError, telegramErrorSummary } from "./errors.ts";
@@ -87,7 +87,8 @@ function prepareRename(
 		const names = await tx.doc(TopicNames);
 		const current = names.topics[key];
 		const root = (await tx.doc(ChatMap)).chats[key] === api.conversationId;
-		if (args.automatic === true && !canAutoNameTopic(mode, current, root))
+		const answered = (await tx.doc(Delivered, api.conversationId)).order.length > 0;
+		if (args.automatic === true && !canAutoNameTopic(mode, current, root, answered))
 			return "Automatic naming is not allowed for this topic; preserve its current name.";
 		// Claim before the request: a failed or interrupted automatic edit must not be tried again after restart.
 		if (current !== undefined) current.attempted = true;

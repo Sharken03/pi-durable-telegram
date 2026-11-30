@@ -1,7 +1,7 @@
 import type { Context } from "@earendil-works/chord";
 import { type Harness, type PromptSection, section } from "@earendil-works/pi-durable";
 import type { Message } from "grammy/types";
-import { ChatInfo, ChatMap, chatKey, type TopicName, TopicNames } from "./docs.ts";
+import { ChatInfo, ChatMap, chatKey, Delivered, type TopicName, TopicNames } from "./docs.ts";
 
 export type TopicNamesMode = "auto" | "manual";
 
@@ -18,13 +18,17 @@ export function normalizeTopicName(name: string): string | undefined {
 	return length > 0 && length <= 128 ? trimmed : undefined;
 }
 
-/** Only an observed implicit name, never attempted, may be changed automatically by its own root conversation. */
+/**
+ * Only an observed implicit name, never attempted, may be changed automatically by its own root conversation, and only
+ * before the topic's first answer: a topic already in use keeps its name, even when the user never named it.
+ */
 export function canAutoNameTopic(
 	mode: TopicNamesMode,
 	title: Readonly<TopicName> | undefined,
 	isRoot: boolean,
+	answered = false,
 ): boolean {
-	return mode === "auto" && isRoot && title?.implicit === true && title.attempted !== true;
+	return mode === "auto" && isRoot && !answered && title?.implicit === true && title.attempted !== true;
 }
 
 /** Record lifecycle metadata without creating a conversation or admitting a model request. */
@@ -58,7 +62,9 @@ export function createTopicNameSection(mode: TopicNamesMode): PromptSection {
 		const key = chatKey(chat.chatId, chat.threadId);
 		const map = await input.read.snapshot(ChatMap, context);
 		const names = await input.read.snapshot(TopicNames, context);
-		const eligible = canAutoNameTopic(mode, names?.topics[key], map?.chats[key] === input.conversationId);
+		const delivered = await input.read.snapshot(Delivered, input.conversationId, context);
+		const answered = (delivered?.order.length ?? 0) > 0;
+		const eligible = canAutoNameTopic(mode, names?.topics[key], map?.chats[key] === input.conversationId, answered);
 		return eligible ? `${MANUAL_INSTRUCTIONS}\n${AUTO_INSTRUCTIONS}` : MANUAL_INSTRUCTIONS;
 	});
 }

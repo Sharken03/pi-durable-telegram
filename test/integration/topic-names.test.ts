@@ -132,6 +132,29 @@ for (const scenario of ["explicit title", "user edited title", "unknown old topi
 	});
 }
 
+test("topic names: a topic in use keeps its implicit name; automatic naming is only for the first answer", async () => {
+	const faux = newFaux();
+	const prompts: string[] = [];
+	const errors: boolean[] = [];
+	faux.setResponses([
+		fauxAssistantMessage("first answer"),
+		observe(
+			(messages) => void prompts.push(topicInstructions(messages)),
+			toolCall("telegram_rename_topic", { name: "Skirt price", automatic: true }),
+		),
+		observe((messages) => void errors.push(lastToolResult(messages)?.isError === true), fauxAssistantMessage("kept")),
+	]);
+	const { t, port } = await setup(faux);
+	await created(t, A, "New topic", true);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "hello", { threadId: A }));
+	await answered(port, "first answer");
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "find this skirt cheap", { threadId: A }));
+	await answered(port, "kept");
+	assert.doesNotMatch(prompts[0] ?? "", AUTO_NUDGE, "no naming nudge after the first answer");
+	assert.deepEqual(errors, [true], "an automatic rename is refused");
+	assert.deepEqual(port.renamedTopics, []);
+});
+
 test("topic names: an explicit request renames an unknown old topic and leaves its neighbor alone", async () => {
 	const faux = newFaux();
 	let error = true;
