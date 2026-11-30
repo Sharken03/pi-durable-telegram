@@ -85,14 +85,31 @@ function onLabel(step: Step): string {
 	return toolHint(shortName(step.name), shortArgs(step.args));
 }
 
-/** A `queries` list (web_search sends several in one call) as its first query and how many more: `a +2`. */
+/**
+ * The words or pages of a web call, which sends lists: `queries` (web_search), `urls` (fetch_content, as host and
+ * path) or `findText` (get_search_content). The first one and how many more: `a +2`.
+ */
 function queriesOf(args: Record<string, unknown> | undefined): string | undefined {
-	const list = args?.queries;
-	if (!Array.isArray(list)) return undefined;
-	const words = list.filter((each): each is string => typeof each === "string" && each.trim() !== "");
-	const [first] = words;
-	if (first === undefined) return undefined;
-	return words.length === 1 ? first.split("\n")[0] : `${first.split("\n")[0]} +${words.length - 1}`;
+	for (const key of ["queries", "urls", "findText"]) {
+		const value = args?.[key];
+		const list = Array.isArray(value) ? value : [value];
+		const words = list.filter((each): each is string => typeof each === "string" && each.trim() !== "");
+		const [first] = words;
+		if (first === undefined) continue;
+		const shown = key === "urls" ? shortUrl(first) : (first.split("\n")[0] ?? "");
+		return words.length === 1 ? shown : `${shown} +${words.length - 1}`;
+	}
+	return undefined;
+}
+
+/** `shop.dk/a/b` for `https://www.shop.dk/a/b?x=1`. */
+function shortUrl(url: string): string {
+	try {
+		const { host, pathname } = new URL(url);
+		return `${host.replace(/^www\./, "")}${pathname === "/" ? "" : pathname}`;
+	} catch {
+		return url;
+	}
 }
 
 /** The arguments with their absolute paths cut short, before the hint cuts the line. */
@@ -143,6 +160,7 @@ export function stepLine(step: Step, verbose: Verbose, rich = true): string {
  */
 export function briefResult(step: Step): string | undefined {
 	if (step.status !== "ok") return undefined;
+	if (groupOf(step) === "read" && IMAGE.test(pathOf(step) ?? "")) return "image";
 	const lines = step.created?.lines ?? step.file?.lines;
 	if (lines !== undefined) {
 		const from = step.file?.from ?? 1;
@@ -157,6 +175,9 @@ export function briefResult(step: Step): string | undefined {
 	const blocks = step.file?.blocks;
 	return blocks === undefined ? undefined : counted(blocks, "block");
 }
+
+/** A read of one of these files gives the model the picture, not lines of text. */
+const IMAGE = /\.(jpe?g|png|gif|webp|heic|avif|bmp)$/i;
 
 function counted(count: number, noun: string): string {
 	return `${count} ${count === 1 ? noun : `${noun}s`}`;
@@ -173,11 +194,24 @@ function resultLine(step: Step, full: boolean, rich: boolean): string {
 	if (full) return toolText(text, 200, rich);
 	if (step.status === "ok" && /^\s*[[{]/.test(text)) return jsonCount(text);
 	if (step.status === "ok" && WEB_RESULTS.test(text)) return linkCount(text);
-	return toolText(shortPaths(text.split("\n").find((line) => line.trim() !== "") ?? ""), 60, rich);
+	if (step.status === "ok" && FETCHED.test(text)) return counted(text.match(/^- /gm)?.length ?? 0, "page");
+	const first = text.split("\n").find((line) => line.trim() !== "") ?? "";
+	return toolText(shortPaths(markdownText(first)), 60, rich);
 }
 
 /** web_search's result starts with the providers it used: a line for the model, not for the chat. */
 const WEB_RESULTS = /^\s*(\[[^\n]*\]\s*)?\*\*Providers? used:\*\*|^\s*\*\*Provider:\*\*/;
+
+/** fetch_content with several URLs: a heading, then one `- title (n chars)` line per page. */
+const FETCHED = /^\s*## (Fetched URLs|Page answers)\s*$/m;
+
+/** A Markdown line as its text: no heading marks, an image or a link as its own text (`![Skirt](u)` is `Skirt`). */
+function markdownText(line: string): string {
+	return line
+		.replace(/^\s*#{1,6}\s+/, "")
+		.replace(/!?\[([^\]]*)\]\([^)]*\)?/g, "$1")
+		.replace(/\*\*([^*]+)\*\*/g, "$1");
+}
 
 /** `12 links`: the different web addresses in a search result. */
 function linkCount(text: string): string {

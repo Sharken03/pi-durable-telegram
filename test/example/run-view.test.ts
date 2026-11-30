@@ -49,7 +49,7 @@ test("draft lines: reads in a row are one line; other calls and errors their own
 test("draft lines: full shows arguments and the longer result; markup in results cannot break the line", () => {
 	const s = step("a", "read", { path: "a_b.ts", offset: 2 }, "ok", "*bold* <b>x</b> `code` [link](u)");
 	assert.equal(stepLine(s, "full"), '✅ `read {"path":"a_b.ts","offset":2}` · \\*bold\\* \\<b\\>x\\</b\\> \\`code\\` \\[link\\](u)');
-	assert.equal(stepLine(s, "on", false), "✅ `read: a_b.ts` · bold bx/b code link(u)", "HTML drops markup");
+	assert.equal(stepLine(s, "on", false), "✅ `read: a_b.ts` · bold bx/b code link", "HTML drops markup; a link is its text");
 	assert.equal(stepLine(step("b", "read", { path: "p" }, "pending", "old"), "on"), "⚙ `read: p`", "no result while pending");
 });
 
@@ -302,6 +302,17 @@ test("on: web_search shows its queries and a link count, not the providers line"
 	assert.equal(stepLine(one, "on"), "✅ `web_search: barbour marena nederdel +2` · 2 links");
 	const two = step("w2", "mcp__web__web_search", { queries: ["jupe marena"] }, "ok", "**Provider:** exa\n\nhttps://z.fr/j");
 	assert.equal(draftStatus(traceOf(one, two), undefined, "on"), "✅ Searched 2 times: `barbour marena nederdel +2`, `jupe marena`");
+});
+
+test("on: fetch calls show their pages; Markdown marks and image reads are plain", () => {
+	const many = step("f1", "mcp__web__fetch_content", { urls: ["https://www.champgrand.fr/a?x=1", "https://b.dk/"] }, "ok", "## Fetched URLs\n\n- A (10 chars)\n- B (20 chars)\n");
+	assert.equal(stepLine(many, "on"), "✅ `fetch_content: champgrand.fr/a +1` · 2 pages");
+	const page = step("f2", "mcp__web__fetch_content", { url: "https://cdn.x.fr/p" }, "ok", "![MARENA MIDI SKIRT](https://cdn.x.fr/1-large.jpg)\nrest");
+	assert.match(stepLine(page, "on"), / · MARENA MIDI SKIRT$/);
+	const found = step("f3", "mcp__web__get_search_content", { responseId: "r", findText: ["livraison", "retour"] }, "ok", "# Livraison & Retours\n");
+	assert.equal(stepLine(found, "on", false), "✅ `get_search_content: livraison +1` · Livraison & Retours");
+	const photo = { ...step("f4", "read", { path: "inbox/2026-11-30/521-photo.jpg" }, "ok", "x"), file: { lines: 1 } };
+	assert.equal(stepLine(photo, "on"), "✅ `read: inbox/2026-11-30/521-photo.jpg` · image");
 });
 
 test("on: MCP names and long paths are short; a JSON list is a count, other JSON is left out", () => {
