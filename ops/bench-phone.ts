@@ -81,6 +81,7 @@ const PHONE_TOOLS = [
 	["search_project_files", "Search text in files under a directory.", { path: { type: "string" }, pattern: { type: "string" } }],
 	["edit_project_file", "Overwrite a text file inside an approved project directory. Requires write access to be enabled.", { path: { type: "string" }, content: { type: "string" } }],
 	["replace_in_file", "Replace exact text in a file inside an approved directory. old must occur exactly once unless replace_all is true. Requires write access.", { path: { type: "string" }, old: { type: "string" }, new: { type: "string" }, replace_all: { type: "boolean" } }],
+	["put_project_file", "Write a file of any type from base64.", { path: { type: "string" }, content_base64: { type: "string" }, overwrite: { type: "boolean" } }],
 	["make_project_dir", "Make a directory inside an approved project directory.", { path: { type: "string" } }],
 	["agent_status", "Status of one worker, or of all.", { worker_id: { type: "string" } }],
 ].map(([name, description, properties]) => ({ name, description, inputSchema: { type: "object", properties } }));
@@ -128,6 +129,14 @@ function phoneTool(files: Map<string, string>, name: string, args: Record<string
 			if (count > 1 && args.replace_all !== true) throw new Error(`old text occurs ${count} times; make it unique or set replace_all`);
 			files.set(path, args.replace_all === true ? text.replaceAll(old, String(args.new)) : text.replace(old, String(args.new)));
 			return { path, replacements: args.replace_all === true ? count : 1 };
+		}
+		case "put_project_file": {
+			// Binary bytes kept one char per byte, so a check can compare them.
+			const replaced = files.has(path);
+			if (replaced && args.overwrite !== true) throw new Error(`the file exists; set overwrite to replace it: '${path}'`);
+			const bytes = Buffer.from(String(args.content_base64 ?? ""), "base64");
+			files.set(path, bytes.toString("latin1"));
+			return { path, bytes: bytes.length, replaced };
 		}
 		case "make_project_dir":
 			if (under.length === 0) files.set(`${path}/.keep`, "");
