@@ -65,8 +65,10 @@ export function projectSection(phoneProjects: string) {
 		return [
 			`This chat's project is the directory ${root} on the phone (the 8T), not on this machine.`,
 			"Read and change it with the phone's tools, all prefixed mcp__agent8t__: list_project_files,",
-			"read_project_file, read_project_lines, search_project_files, edit_project_file and make_project_dir,",
-			"with full paths inside that directory. The local read, write and edit tools work in the bot's own",
+			"read_project_file, read_project_lines, search_project_files, replace_in_file, edit_project_file and",
+			"make_project_dir, with full paths inside that directory. To change part of a file use replace_in_file;",
+			"edit_project_file replaces the WHOLE file, so give it the whole content or use it for new files only.",
+			"The local read, write and edit tools work in the bot's own",
 			"directory, not in the project. An agent started with start_worker in that directory does the heavier work there.",
 			...(project === undefined
 				? ["This chat has no project of its own yet. When the user names one, call set_project before other work."]
