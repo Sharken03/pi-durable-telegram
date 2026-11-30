@@ -1,6 +1,6 @@
 # Plan: direct mode (a topic talks straight to Claude Code with Opus)
 
-Status 30/11-2026: F0 and F1 built (2559467, d5d085c), not deployed; F2-F4 not built. First target: the main topic (thread 343, now named "Barbour Marena …").
+Status 30/11-2026: F0-F4 built, not deployed. F5 not built. First target: the main topic (thread 343, now named "Barbour Marena …").
 
 ## Goal
 A topic in direct mode feels like a chat with Claude Code: each message goes to one Claude Code session on the

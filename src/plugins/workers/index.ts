@@ -6,7 +6,7 @@ import type { PluginContext } from "../load.ts";
 import { createWorkerClient, type WorkerClient } from "./rpc.ts";
 import { saveToPhoneTool } from "./save-to-phone.ts";
 import type { WorkerView } from "./progress.ts";
-import { setWorkerClient, setWorkerPollMs, setWorkerProgress, WorkerWatch, WORKER_TASK, type WorkerTask } from "./task.ts";
+import { setWorkerClient, setWorkerPollMs, setWorkerProgress, watchIn } from "./task.ts";
 
 const DEFAULT_URL = "http://127.0.0.1:18901/mcp";
 const DEFAULT_POLL_MS = 15_000;
@@ -64,16 +64,7 @@ async function watch(
 	context: Context,
 	item: { worker: string; task: string; cwd: string; model: string },
 ): Promise<void> {
-	await api.commit(async (tx) => {
-		const doc = await tx.doc(WorkerWatch, api.conversationId);
-		if (Object.hasOwn(doc.items, item.worker)) return;
-		doc.items[item.worker] = { ...item, task: item.task.slice(0, 500), started: Date.now() };
-		await tx.createTask(
-			api.registry.task(WORKER_TASK) as unknown as WorkerTask,
-			{ id: item.worker, worker: item.worker },
-			{ ownership: { kind: "conversation" }, background: true, conversationId: api.conversationId },
-		);
-	}, context);
+	await api.commit((tx) => watchIn(tx, api.registry, api.conversationId, item), context);
 }
 
 /**

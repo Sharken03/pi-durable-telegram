@@ -20,6 +20,7 @@ import type { TelegramPort } from "../telegram/port.ts";
 import { createRetryTransformer } from "../telegram/retry.ts";
 import { updateMenu } from "./commands/model.ts";
 import { ConversationDirectory, type StoredChoice } from "./conversations.ts";
+import { createDirectTask } from "./direct.ts";
 import { createTelegramExtension } from "./extension.ts";
 import { handleUpdate } from "./handlers.ts";
 import type { ChannelRuntime } from "./scope.ts";
@@ -139,9 +140,12 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 	};
 	const deliver = createDeliverTask(deps);
 	const compactReport = createCompactReportTask(deps);
+	const direct = createDirectTask({ port: () => port, log, phoneProjects: options.phoneProjects });
 	const extension = createTelegramExtension({
 		deliver,
 		compactReport,
+		direct,
+		rich: options.rich === true,
 		port: () => port,
 		log,
 		workdir: options.workdir,
@@ -151,7 +155,7 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 		topicNames: options.topicNames ?? "auto",
 		...(options.limits?.uploadBytes === undefined ? {} : { uploadLimit: options.limits.uploadBytes }),
 	});
-	const lifecycle = new Lifecycle({ options, catalog, log, onFatal, bot, port, deliver, compactReport });
+	const lifecycle = new Lifecycle({ options, catalog, log, onFatal, bot, port, deliver, compactReport, direct });
 	return {
 		extension,
 		start: async (opened, context, startOptions) => {
@@ -173,6 +177,7 @@ type LifecycleDeps = {
 	port: TelegramPort;
 	deliver: ChannelRuntime["deliver"];
 	compactReport: ChannelRuntime["compactReport"];
+	direct: ChannelRuntime["direct"];
 };
 
 const DRAIN_MS = 5000;
@@ -245,6 +250,7 @@ class Lifecycle {
 			downloadLimit: options.limits?.downloadBytes ?? DOWNLOAD_LIMIT_BYTES,
 			deliver: this.#d.deliver,
 			compactReport: this.#d.compactReport,
+			direct: this.#d.direct,
 			startedAt: Date.now(),
 			version: packageVersion(),
 			track: (work) => this.#track(work),

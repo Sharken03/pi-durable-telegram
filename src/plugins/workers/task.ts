@@ -1,16 +1,20 @@
 import type { Context } from "@earendil-works/chord";
-import { defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
+import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
 import { ChatInfo, ChatSettings, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
 import { DELIVER_TASK, type DeliverTask } from "../../delivery/task.ts";
 import type { Logger } from "../../runtime/log.ts";
 import { classifyTelegramError, telegramErrorSummary } from "../../telegram/errors.ts";
 import type { TelegramPort } from "../../telegram/port.ts";
+import { directAnswer, postAnswer } from "./direct-answer.ts";
 import { formatProgress, PROGRESS_LINES, turnActive, type WorkerView } from "./progress.ts";
 import type { WorkerClient } from "./rpc.ts";
 
-/** A worker the bot started and is waiting for: what `worker_status` lists and the wake removes. */
-export type Watched = { worker: string; task: string; cwd: string; model: string; started: number };
+/**
+ * A worker the bot started and is waiting for: what `worker_status` lists and the wake removes. `direct`: the worker is
+ * a direct topic's session (`/direct`), so its answer goes to the chat as it is and never to the bot's model.
+ */
+export type Watched = { worker: string; task: string; cwd: string; model: string; started: number; direct?: boolean };
 
 /** The workers this chat watches, by task id. A watcher is a durable task, so a restart keeps waiting. */
 export const WorkerWatch = defineDoc<{ items: Record<string, Watched> }>({
@@ -38,6 +42,26 @@ type State = {
 	at?: number;
 };
 type Runtime = TaskRuntime<Input, State, null, object>;
+
+/**
+ * Start a watcher for the worker inside the caller's commit, unless one runs: the watcher keeps the progress message
+ * and posts the result. A rerun after a restart finds the entry and starts nothing.
+ */
+export async function watchIn(
+	tx: Tx,
+	registry: Runtime["registry"],
+	conversationId: ConversationId,
+	item: Omit<Watched, "started">,
+): Promise<void> {
+	const doc = await tx.doc(WorkerWatch, conversationId);
+	if (Object.hasOwn(doc.items, item.worker)) return;
+	doc.items[item.worker] = { ...item, task: item.task.slice(0, 500), started: Date.now() };
+	await tx.createTask(
+		registry.task(WORKER_TASK) as unknown as WorkerTask,
+		{ id: item.worker, worker: item.worker },
+		{ ownership: { kind: "conversation" }, background: true, conversationId },
+	);
+}
 
 /** The client the plugin loaded; undefined when the plugin is off, and then a watcher only reports and stops. */
 let client: WorkerClient | undefined;
@@ -114,7 +138,7 @@ async function finish(tx: Tx, runtime: Runtime, worker: string): Promise<void> {
  * One background, conversation-owned task per worker. Core registers it whether or not the workers plugin is on, so a
  * watcher left by a restart never blocks startup: without the plugin it reports that and stops.
  */
-export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger }) {
+export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; rich?: boolean }) {
 	/**
 	 * Send or edit the worker's progress message and return the new checkpoint. A phone without `worker_progress` (an
 	 * older home-agent) gives no lines; a Telegram error is logged and the next poll tries again. Never throws.
@@ -160,6 +184,32 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger }
 		}
 	}
 
+	/** A direct topic's answer: the worker's last turn as a normal bot message, with a short footer. Never throws. */
+	async function postDirect(
+		runtime: Runtime,
+		worker: string,
+		entry: Watched,
+		status: WorkerView | undefined,
+		context: Context,
+	): Promise<void> {
+		const log = client === undefined ? "" : await client.call("agent_result", { worker_id: worker, lines: 200 }).catch(
+			(error: unknown) => `(the answer could not be read: ${error instanceof Error ? error.message : String(error)})`,
+		);
+		const markdown = directAnswer(log, { ...status, model: status?.model ?? entry.model });
+		let chat: { chatId: number; threadId?: number } | undefined;
+		await runtime.commit(async (tx) => {
+			const info = await tx.doc(ChatInfo, runtime.conversationId);
+			chat = { chatId: info.chatId, ...(info.threadId === undefined ? {} : { threadId: info.threadId }) };
+			return undefined;
+		}, context);
+		if (chat === undefined || chat.chatId === 0) return;
+		try {
+			await postAnswer(deps.port(), deps.rich === true, chat, markdown);
+		} catch (error) {
+			deps.log.warn("direct_answer_failed", { worker, ...telegramErrorSummary(error) });
+		}
+	}
+
 	return defineTask<Input, State, null>({
 		name: WORKER_TASK,
 		version: 1,
@@ -192,6 +242,17 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger }
 					return;
 				}
 				if (status !== undefined) await showProgress(state, task.input.worker, status, runtime.now(), true, verbose);
+				const watched = (await runtime.snapshot(WorkerWatch, runtime.conversationId, context))?.items ?? {};
+				const entry = Object.hasOwn(watched, task.input.worker) ? watched[task.input.worker] : undefined;
+				if (entry?.direct === true) {
+					// A crash between the post and the commit posts the answer again on the rerun: twice, never lost.
+					await postDirect(runtime, task.input.worker, entry, status, context);
+					await runtime.commit(async (tx) => {
+						delete (await tx.doc(WorkerWatch, runtime.conversationId)).items[task.input.worker];
+						return { status: "terminal", outcome: { status: "completed", result: null } };
+					}, context);
+					return;
+				}
 				await runtime.commit(async (tx) => {
 					await finish(tx, runtime, task.input.worker);
 					return { status: "terminal", outcome: { status: "completed", result: null } };

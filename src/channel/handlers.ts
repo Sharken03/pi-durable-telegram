@@ -35,6 +35,7 @@ import { runHelp } from "./commands/start-help.ts";
 import { runStatus } from "./commands/status.ts";
 import { runStop } from "./commands/stop.ts";
 import { Buttons, ChatSettings, DEFAULT_VOICE, messageKey, type VoiceLanguage } from "./docs.ts";
+import { admitDirect } from "./direct.ts";
 import { draftScope } from "./draft-stop.ts";
 import { admit, type DuplicateReason, knownAs } from "./intake.ts";
 import { forwardMarker } from "./provenance.ts";
@@ -199,6 +200,7 @@ function detach(scope: Pick<MessageScope, "rt">, name: string, work: () => Promi
 async function admitContent(scope: MessageScope, text: string): Promise<boolean> {
 	const marker = forwardMarker(scope.message);
 	const body = (marker === undefined ? text : `${marker}\n${text}`) + (await replyContext(scope));
+	if (await isDirect(scope)) return admitDirect(scope, { text: body });
 	const note = await choiceNote(scope.rt, scope.conversation);
 	const content = withTimeStamp(body, new Date(scope.message.date * 1000), { note });
 	const input = {
@@ -212,6 +214,11 @@ async function admitContent(scope: MessageScope, text: string): Promise<boolean>
 	if (result === "admitted") scope.rt.log.info("message_admitted", { chat: scope.chatId, message: scope.messageId });
 	else logDuplicate(scope, "admitted_concurrently");
 	return result === "admitted";
+}
+
+/** The topic talks straight to Claude Code on the phone (`/direct`). */
+async function isDirect(scope: MessageScope): Promise<boolean> {
+	return (await scope.rt.harness.snapshot(ChatSettings, scope.conversation.id, BG))?.direct !== undefined;
 }
 
 /** A reply carries the selected quote, or the original message using the same snapshot and limit as a tap. */
@@ -253,8 +260,14 @@ async function handleAttachment(scope: MessageScope, note?: string): Promise<voi
 		await admitContent(scope, missingAttachmentNote({ attachment, reason: failure, caption }));
 		return;
 	}
-	const sniffed = attachment.kind === "photo" ? "image" : await sniffFile(path);
 	const kind = attachment.kind;
+	if (await isDirect(scope)) {
+		const marker = forwardMarker(scope.message);
+		const text = [marker, caption?.trim() ? `Caption: ${caption}` : undefined, note].filter(Boolean).join("\n");
+		await admitDirect(scope, { text: text + (await replyContext(scope)), file: { path, kind } });
+		return;
+	}
+	const sniffed = attachment.kind === "photo" ? "image" : await sniffFile(path);
 	await admitContent(
 		scope,
 		attachmentNote({

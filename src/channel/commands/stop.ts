@@ -1,5 +1,6 @@
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { InboxDoc, LiveDoc, UserEntry } from "@earendil-works/pi-durable";
+import { stopDirect } from "../direct.ts";
 import { recordKey } from "../intake.ts";
 import { type CommandScope, reply } from "../scope.ts";
 
@@ -9,6 +10,8 @@ import { type CommandScope, reply } from "../scope.ts";
  */
 export async function runStop(scope: CommandScope, expectedSubmissionId?: number): Promise<void> {
 	if (!(await recordKey(scope.conversation, scope.key, BG, scope.updateId))) return;
+	// A direct topic's run is on the phone; a draft's stop button belongs to a bot run, so it never comes here.
+	if (expectedSubmissionId === undefined && (await stopDirect(scope))) return;
 	const { harness } = scope.rt;
 	const id = scope.conversation.id;
 	const live = async () => (await harness.snapshot(LiveDoc, id, BG))?.run;

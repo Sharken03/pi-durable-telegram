@@ -7,7 +7,7 @@ import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpe
 import { waitFor } from "../helpers/env.ts";
 import { FakeTelegram } from "../helpers/fake-telegram.ts";
 import { lastUserText } from "../helpers/faux-steps.ts";
-import { textUpdate } from "../helpers/updates.ts";
+import { documentUpdate, textUpdate } from "../helpers/updates.ts";
 
 /** A stand-in for the phone's home-agent: the MCP handshake and the tools the workers plugin calls. */
 type Fake = { url: string; calls: { name: string; args: Record<string, unknown> }[]; close(): Promise<void> };
@@ -73,7 +73,14 @@ async function fakeHomeAgent(
 				send({ jsonrpc: "2.0", id: ++nextId, result: { content: [{ type: "text", text: "no such tool" }], isError: true } });
 				return;
 			}
-			const result = answer(args);
+			let result: unknown;
+			try {
+				result = answer(args);
+			} catch (error) {
+				// A tool that throws is an MCP tool error, as home-agent reports a refused call.
+				send({ jsonrpc: "2.0", id: ++nextId, result: { content: [{ type: "text", text: (error as Error).message }], isError: true } });
+				return;
+			}
 			send({
 				jsonrpc: "2.0",
 				id: ++nextId,
@@ -496,4 +503,152 @@ test("start_worker without a cwd works in the chat's project, not in the phone's
 	await waitFor(() => fake.calls.some((call) => call.name === "start_agent"), { what: "the start" });
 	assert.equal(fake.calls.find((call) => call.name === "start_agent")?.args.cwd, project);
 	assert.match(project ?? "", /\/chats\/hus$/);
+});
+
+/** A bot whose model is never asked: in a direct topic every message goes to the phone. */
+async function directSetup(fake: Fake, answers = 0) {
+	const { dir, cleanup } = await tempDir();
+	const port = new FakeTelegram();
+	const faux = newFaux();
+	faux.setResponses(Array.from({ length: answers }, () => fauxAssistantMessage("model answer")));
+	const t = await startTestAgent({
+		dir,
+		faux,
+		port,
+		config: { PI_PLUGINS: "workers", PI_PHONE_PROJECTS: "/phone/projekter" },
+		deps: { pluginEnv: { PI_WORKERS_URL: fake.url, PI_WORKERS_TOKEN: "test-token", PI_WORKERS_POLL_MS: "100" } },
+	});
+	cleanups.push(cleanup, () => t.close());
+	return { t, port, faux };
+}
+
+test("direct: messages go to one Claude Code session on the phone and its answer is posted as it is", async () => {
+	const fake = await fakeHomeAgent({
+		statuses: ["running", "idle"],
+		started: { model: "claude/opus" },
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "claude/opus", seconds: 12 }),
+			agent_result: () => '<worker_log id="w1" status="idle" exit="None" cwd="/x">\n**Hej** fra Opus\n</worker_log>',
+			send_to_agent: () => ({ id: "w1", status: "running", delivery: "next_turn" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port, faux } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus high"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Direct: claude/opus")));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "hvad koster en ovn?"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("fra Opus")), { what: "the first answer" });
+	const start = fake.calls.find((call) => call.name === "start_agent");
+	assert.deepEqual(start?.args, {
+		task: "hvad koster en ovn?",
+		cwd: "/phone/projekter/chats/telegram-main",
+		model: "claude/opus",
+		effort: "high",
+	});
+	assert.deepEqual(fake.calls.find((call) => call.name === "make_project_dir")?.args, {
+		path: "/phone/projekter/chats/telegram-main",
+	});
+	const answer = port.textsIn(CHAT).find((text) => text.includes("fra Opus")) ?? "";
+	assert.match(answer, /<b>Hej<\/b> fra Opus/, "the answer is Markdown, sent as HTML");
+	assert.match(answer, /claude\/opus · 12 s/, "a footer names the model and the time");
+	assert.doesNotMatch(answer, /worker_log/);
+
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "og en brugt?"));
+	await waitFor(() => fake.calls.some((call) => call.name === "send_to_agent"), { what: "the second message" });
+	assert.deepEqual(fake.calls.find((call) => call.name === "send_to_agent")?.args, { worker_id: "w1", text: "og en brugt?" });
+	await waitFor(() => port.textsIn(CHAT).filter((text) => text.includes("fra Opus")).length === 2, { what: "the second answer" });
+	assert.equal(fake.calls.filter((call) => call.name === "start_agent").length, 1, "one session for the topic");
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/status"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Direct: claude/opus, effort high, session w1")));
+	assert.equal(faux.state.callCount, 0, "the bot's model was never asked");
+});
+
+test("direct: a session the phone forgot starts again; a failed start is said in the topic; off gives the model back", async () => {
+	let starts = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: () => {
+				starts += 1;
+				if (starts === 2) throw new Error("unreachable");
+				return { id: `w${starts}`, cwd: "/c", model: "claude/sonnet", status: "running" };
+			},
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", seconds: 1 }),
+			agent_result: () => "<worker_log>\nsvar\n</worker_log>",
+			send_to_agent: () => {
+				throw new Error("unknown worker 'w1'; use agent_status to list them");
+			},
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port, faux } = await directSetup(fake, 1);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct sonnet"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Direct: claude/sonnet")));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "første"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("svar")), { what: "the first answer" });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "anden"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Claude Code on the phone did not get the message")), {
+		what: "the failure",
+	});
+	assert.deepEqual(
+		fake.calls.filter((call) => ["send_to_agent", "start_agent"].includes(call.name)).map((call) => call.name),
+		["start_agent", "send_to_agent", "start_agent"],
+	);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/direct off"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Direct: off.")));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 5, "nu modellen"));
+	await waitFor(() => port.textsIn(CHAT).includes("model answer"), { what: "the model's answer" });
+	assert.equal(faux.state.callCount, 1);
+});
+
+test("direct: a file goes to the phone first, and the session is told where it is", async () => {
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			put_project_file: (args) => ({ path: args.path, bytes: 3, replaced: false }),
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", seconds: 1 }),
+			agent_result: () => "<worker_log>\nlæst\n</worker_log>",
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Direct: claude/opus")));
+	port.files.set("f1", new Uint8Array([1, 2, 3]));
+	await t.agent.channel.handleUpdate(documentUpdate(CHAT, 7, "f1", "tilbud.pdf", 3));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("læst")), { what: "the answer" });
+	const put = fake.calls.find((call) => call.name === "put_project_file");
+	assert.match(String(put?.args.path), /^\/phone\/projekter\/chats\/telegram-main\/inbox\/\d{4}-\d{2}-\d{2}\/7-tilbud\.pdf$/);
+	assert.equal(put?.args.content_base64, "AQID");
+	const task = String(fake.calls.find((call) => call.name === "start_agent")?.args.task);
+	assert.equal(task, `[attachment] document saved on the phone at ${String(put?.args.path)}`);
+});
+
+test("direct: /stop interrupts the turn and keeps the session; /new ends it and the next message starts a new one", async () => {
+	let starts = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: () => ({ id: `w${++starts}`, cwd: "/c", model: "claude/opus", status: "running" }),
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", seconds: 1 }),
+			agent_result: () => "<worker_log>\nsvar\n</worker_log>",
+			worker_interrupt: () => ({ id: "w1", status: "idle", stop_reason: "interrupted", alive: true }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port, faux } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "første"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("svar")), { what: "the first answer" });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/stop"));
+	await waitFor(() => port.textsIn(CHAT).includes("Stopped. The Claude Code session is kept."));
+	assert.deepEqual(fake.calls.find((call) => call.name === "worker_interrupt")?.args, { worker_id: "w1" });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/new"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("New Claude Code session")));
+	assert.deepEqual(fake.calls.find((call) => call.name === "stop_agent")?.args, { worker_id: "w1" });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 5, "anden"));
+	await waitFor(() => starts === 2, { what: "a new session" });
+	assert.equal(fake.calls.filter((call) => call.name === "send_to_agent").length, 0);
+	assert.equal(faux.state.callCount, 0);
 });

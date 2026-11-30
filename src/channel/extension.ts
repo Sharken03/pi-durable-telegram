@@ -1,6 +1,7 @@
 import { defineExtension, type Extension, type Harness, section } from "@earendil-works/pi-durable";
 import type { CompactReportTask } from "../delivery/compact-report.ts";
 import type { DeliverTask } from "../delivery/task.ts";
+import type { DirectTask } from "./direct.ts";
 import { createReminderTask } from "../plugins/reminders/task.ts";
 import { createWorkerTask } from "../plugins/workers/task.ts";
 import type { Logger } from "../runtime/log.ts";
@@ -19,6 +20,10 @@ import { createTopicNameSection, type TopicNamesMode } from "./topic-names.ts";
 export function createTelegramExtension(options: {
 	deliver: DeliverTask;
 	compactReport: CompactReportTask;
+	/** Sends a direct topic's messages to its Claude Code session on the phone. */
+	direct: DirectTask;
+	/** Answers as rich messages; a direct topic's answer uses the same form. */
+	rich?: boolean;
 	port: () => TelegramPort;
 	log: Logger;
 	/** The agent's working directory: `telegram_send_file` sends only files in it. */
@@ -44,8 +49,9 @@ export function createTelegramExtension(options: {
 		tasks: [
 			options.deliver,
 			options.compactReport,
+			options.direct,
 			createReminderTask(options.allowed),
-			createWorkerTask({ port: options.port, log: options.log }),
+			createWorkerTask({ port: options.port, log: options.log, rich: options.rich === true }),
 		],
 		tools: [sendFile, renameTopic, createSetProjectTool({ phoneProjects: options.phoneProjects }),
 			createSearchChatsTool({ harness: options.harness }),

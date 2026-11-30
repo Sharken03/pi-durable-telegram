@@ -39,6 +39,11 @@ function record(intake: { keys: string[] }, key: string, updateId: number | unde
 	return true;
 }
 
+/** Record a message key inside the caller's commit; false when it was recorded before. */
+export async function recordIn(tx: Tx, conversationId: ConversationId, key: string, updateId?: number): Promise<boolean> {
+	return record(await tx.doc(Intake, conversationId), key, updateId);
+}
+
 /**
  * Admit a message atomically: record its key and create its delivery task in one commit, so a redelivered update can
  * neither double-submit nor slip in before the task has submitted.
