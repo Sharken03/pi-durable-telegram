@@ -258,3 +258,37 @@ test("T-mcp-start-retry: an HTTP server that refuses at start is tried once more
 		await cleanup();
 	}
 });
+
+test("T-mcp-hidden: a server's hiddenTools are not given to the model; its other tools are", async () => {
+	const { dir, cleanup } = await tempDir();
+	try {
+		const work = join(dir, "work");
+		await mkdir(work, { recursive: true });
+		await writeFile(join(dir, "server.mjs"), SERVER);
+		const config = {
+			mcpServers: { good: { command: process.execPath, args: [join(dir, "server.mjs"), join(dir, "pid")], hiddenTools: ["env"] } },
+		};
+		await writeFile(join(work, ".mcp.json"), JSON.stringify(config));
+		const port = new FakeTelegram();
+		const faux = newFaux();
+		const results: string[] = [];
+		const record = (messages: readonly Message[]) => results.push(textOf(lastToolResult(messages)));
+		faux.setResponses([
+			toolCall("mcp__good__env", {}),
+			observe(record, toolCall("mcp__good__echo", { text: "hi" })),
+			observe(record, fauxAssistantMessage("done")),
+		]);
+		const env = { PATH: process.env.PATH, HOME: dir, TELEGRAM_BOT_TOKEN: "123:abc" };
+		const t = await startTestAgent({ dir, faux, port, config: { PI_PLUGINS: "mcp" }, deps: { pluginEnv: env } });
+		try {
+			await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "use mcp"));
+			await waitFor(() => port.textsIn(CHAT).includes("done"));
+			assert.doesNotMatch(results[0] ?? "", /SECRET=/, "the hidden tool did not run");
+			assert.equal(results[1], "echo: hi");
+		} finally {
+			await t.close();
+		}
+	} finally {
+		await cleanup();
+	}
+});

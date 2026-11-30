@@ -29,6 +29,7 @@ type Server = {
 	maxOutputChars?: unknown;
 	untrusted?: unknown;
 	keepTurns?: unknown;
+	hiddenTools?: unknown;
 };
 /** How the tools of one server present their results to the model. */
 type Output = { maxChars: number; untrusted: boolean };
@@ -199,6 +200,17 @@ function linkFor(name: string, server: Server, ctx: PluginContext, clients: Set<
 	return link;
 }
 
+/**
+ * A server's `hiddenTools`: its tool names the model does not get, for example the phone's raw worker tools, which a
+ * plugin wraps so the chat gets the worker's answer.
+ */
+function hiddenFor(server: Server): Set<string> {
+	const raw = server.hiddenTools;
+	if (raw === undefined) return new Set();
+	if (!Array.isArray(raw) || !raw.every((each) => typeof each === "string")) throw new Error("hiddenTools must be a list of tool names");
+	return new Set(raw);
+}
+
 function newClient(clients: Set<McpClient>): McpClient {
 	const client = new McpClient({ name: "pi-durable-telegram", version: packageVersion(), requestTimeoutMs: 30_000 });
 	clients.add(client);
@@ -223,11 +235,13 @@ async function connect(name: string, server: unknown, ctx: PluginContext, client
 			const again = client.connect(transportFor(server, ctx)).then(() => client.listTools());
 			return withTimeout(again, Math.max(seconds - 5, 1) * 1000, `did not answer in ${seconds} s`);
 		});
-		ctx.log.info("mcp_server_ready", { server: name, tools: tools.length });
+		const hidden = hiddenFor(server);
+		const shown = tools.filter((tool) => !hidden.has(tool.name));
+		ctx.log.info("mcp_server_ready", { server: name, tools: shown.length, ...(hidden.size === 0 ? {} : { hidden: hidden.size }) });
 		const output = outputFor(server, ctx);
 		const link = linkFor(name, server, ctx, clients, client);
 		return {
-			tools: tools.map((tool) => toTool(name, link, tool, output)),
+			tools: shown.map((tool) => toTool(name, link, tool, output)),
 			instructions: instructionsFor(server, client),
 			keepTurns: keepTurnsFor(server, ctx),
 		};
