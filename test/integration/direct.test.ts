@@ -26,7 +26,7 @@ test("/direct: off by default; opus or sonnet with an effort; a bad choice is re
 	const settings = async () => {
 		const id = (await t.agent.harness.snapshot(ChatMap, BG))?.chats[chatKey(CHAT)];
 		assert.ok(id !== undefined);
-		return (await t.agent.harness.snapshot(ChatSettings, id, BG))?.direct;
+		return (await t.agent.harness.snapshot(ChatSettings, id as never, BG))?.direct;
 	};
 
 	await say("/direct", (text) => text.startsWith("Direct: off (the bot's model answers). Use /direct opus"));
