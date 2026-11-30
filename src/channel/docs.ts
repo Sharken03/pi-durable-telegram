@@ -162,6 +162,17 @@ export const VERBOSE_LEVELS: readonly Verbose[] = ["off", "on", "full"];
 export type VoiceLanguage = "da" | "da-en" | "en";
 export const VOICE_LANGUAGES: readonly VoiceLanguage[] = ["da", "da-en", "en"];
 export const DEFAULT_VOICE: VoiceLanguage = "da";
+/** Claude Code models a direct topic can talk to (`/direct`), as the phone names them. */
+export const DIRECT_MODELS = { opus: "claude/opus", sonnet: "claude/sonnet" } as const;
+/**
+ * A topic in direct mode (`/direct`): its messages go to one Claude Code session on the phone instead of the bot's
+ * model. `worker` is that session's worker id once started; `effort` absent: the phone's default.
+ */
+export type DirectMode = {
+	model: (typeof DIRECT_MODELS)[keyof typeof DIRECT_MODELS];
+	effort?: "low" | "high";
+	worker?: string;
+};
 export type ChatView = { verbose: Verbose; reasoning: boolean };
 export const DEFAULT_VIEW: ChatView = { verbose: "on", reasoning: false };
 
@@ -178,6 +189,8 @@ export type StoredSettings = {
 	project?: string;
 	/** The language of voice messages (`/voice`); absent: DEFAULT_VOICE. */
 	voice?: VoiceLanguage;
+	/** Direct mode (`/direct`); absent: the bot's own model answers. */
+	direct?: DirectMode;
 };
 
 export const ChatSettings = defineDoc<StoredSettings>({

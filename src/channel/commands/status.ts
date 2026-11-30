@@ -7,6 +7,7 @@ import { contextLimit, formatStatus, type UsageTotals } from "../../status/forma
 import { ChatSettings } from "../docs.ts";
 import { recordKey } from "../intake.ts";
 import { type MessageScope, reply } from "../scope.ts";
+import { directLine } from "./settings.ts";
 
 export function totals(state: Readonly<UsageState> | undefined): UsageTotals {
 	const sum: UsageTotals = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0 };
@@ -37,7 +38,8 @@ export async function runStatus(scope: MessageScope): Promise<void> {
 	const agent = await scope.conversation.agent(BG);
 	const model = agent.model ?? scope.rt.model;
 	const live = await harness.snapshot(LiveDoc, id, BG);
-	const project = (await harness.snapshot(ChatSettings, id, BG))?.project;
+	const settings = await harness.snapshot(ChatSettings, id, BG);
+	const project = settings?.project;
 	const view = await scope.conversation.context(BG);
 	const text = formatStatus({
 		version: scope.rt.version,
@@ -46,6 +48,7 @@ export async function runStatus(scope: MessageScope): Promise<void> {
 		preset: presetFor(scope.rt.catalog, { ...model, effort: agent.thinkingLevel })?.name,
 		auth: await authLabel(scope, model.provider),
 		...(project === undefined ? {} : { project }),
+		...(settings?.direct === undefined ? {} : { direct: directLine(settings.direct) }),
 		busy: live?.run !== undefined,
 		tool: live?.tools?.find((slot) => slot.status === "running")?.name,
 		queued: (await harness.snapshot(InboxDoc, id, BG))?.items.length ?? 0,

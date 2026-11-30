@@ -103,6 +103,7 @@ test("T-panel: /model, /m, /think and /t show the same panel; the aliases are no
 		"verbose",
 		"reasoning",
 		"voice",
+		"direct",
 	];
 	assert.deepEqual(menu, [...expectedMenu, "help"]);
 });
@@ -213,7 +214,7 @@ test("T-presets-checked: a preset level the model lacks becomes the nearest lowe
 	assert.match(warnings, /unknown model \\"faux\/none\\"/);
 	assert.deepEqual(
 		port.commands.map((c) => c.command).filter((name) => !["new", "stop", "compact", "status", "project"].includes(name)),
-		["cost", "plugins", "files", "git", "reminders", "model", "think", "mid", "verbose", "reasoning", "voice", "help"],
+		["cost", "plugins", "files", "git", "reminders", "model", "think", "mid", "verbose", "reasoning", "voice", "direct", "help"],
 	);
 	assert.equal((await send(t, port, 1, "/mid")).text, "Model: faux-think · low (mid).");
 });

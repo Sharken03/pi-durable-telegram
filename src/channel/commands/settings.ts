@@ -2,6 +2,8 @@ import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import {
 	ChatSettings,
 	DEFAULT_VOICE,
+	DIRECT_MODELS,
+	type DirectMode,
 	type StoredSettings,
 	VERBOSE_LEVELS,
 	VOICE_LANGUAGES,
@@ -73,6 +75,49 @@ export async function runVoice(scope: MessageScope, args: string): Promise<void>
 		doc.voice = wanted as VoiceLanguage;
 	});
 	await reply(scope, `Voice: ${wanted}.`);
+}
+
+const DIRECT_HELP = "/direct opus|sonnet [low|high], or /direct off";
+
+/** `Direct: claude/opus, effort high, session w…`, or that the bot's model answers. */
+export function directLine(direct: DirectMode | undefined): string {
+	if (direct === undefined) return "Direct: off (the bot's model answers)";
+	const parts: string[] = [direct.model, `effort ${direct.effort ?? "phone default"}`];
+	if (direct.worker !== undefined) parts.push(`session ${direct.worker}`);
+	return `Direct: ${parts.join(", ")}`;
+}
+
+/**
+ * /direct [opus|sonnet [low|high] | off]: this topic's messages go to a Claude Code session on the phone, or back to
+ * the bot's model. A new model or effort drops the session id, so the next message starts a new session.
+ */
+export async function runDirect(scope: MessageScope, args: string): Promise<void> {
+	if (!(await recordKey(scope.conversation, scope.key, BG, scope.updateId))) return;
+	const [name = "", level = "", ...rest] = args.trim().toLowerCase().split(/\s+/).filter(Boolean);
+	if (name === "") {
+		await reply(scope, `${directLine((await stored(scope))?.direct)}. Use ${DIRECT_HELP}.`);
+		return;
+	}
+	if (name === "off") {
+		await save(scope, (doc) => {
+			delete doc.direct;
+		});
+		await reply(scope, "Direct: off. The bot's model answers in this topic again.");
+		return;
+	}
+	const model = Object.hasOwn(DIRECT_MODELS, name) ? DIRECT_MODELS[name as keyof typeof DIRECT_MODELS] : undefined;
+	if (model === undefined || (level !== "" && level !== "low" && level !== "high") || rest.length > 0) {
+		await reply(scope, `Unknown choice "${args.trim().slice(0, 30)}". Use ${DIRECT_HELP}.`);
+		return;
+	}
+	const wanted: DirectMode = { model, ...(level === "" ? {} : { effort: level as "low" | "high" }) };
+	let next = wanted;
+	await save(scope, (doc) => {
+		const kept = doc.direct?.model === wanted.model && doc.direct?.effort === wanted.effort ? doc.direct : undefined;
+		next = kept ?? wanted;
+		doc.direct = next;
+	});
+	await reply(scope, `${directLine(next)}. Messages in this topic go to Claude Code on the phone.`);
 }
 
 function stored(scope: MessageScope) {
