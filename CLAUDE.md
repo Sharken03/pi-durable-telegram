@@ -16,7 +16,7 @@ host with 1 GB RAM, as a systemd user service. The agent has read, write and edi
 ## Tests
 Local test command (skips the packed-asset test, because it runs `npm pack` and so tsc):
 
-    node --test --test-concurrency=1 --test-skip-pattern="packed asset" "test/**/*.test.ts"
+    node --test --test-skip-pattern="packed asset" "test/**/*.test.ts"
 
 CI (`.github/workflows/typecheck.yml`) runs `npm ci`, `npm run typecheck` and the full `npm test`.
 

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { looksLikeAppChat } from "../../src/channel/commands/project.ts";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, test } from "node:test";
@@ -147,6 +148,12 @@ test("/project asks the phone to make a directory that is not there yet", async 
 	await waitFor(() => replyTo(telegram, 1), { what: "the answer to /project" });
 	assert.equal(replyTo(telegram, 1), `Project: ${PHONE}/nyt/projekt`);
 	assert.deepEqual(calls.at(-1), { name: "make_project_dir", args: { path: `${PHONE}/nyt/projekt` } });
+});
+
+test("/project: a chats folder named like an app chat gets a .keep, so the phone's cleanup leaves it", () => {
+	assert.equal(looksLikeAppChat(`${PHONE}/chats/2026-11-29-flyt`), true);
+	assert.equal(looksLikeAppChat(`${PHONE}/chats/strandvaenget39`), false);
+	assert.equal(looksLikeAppChat(`${PHONE}/hub/2026-11-29-flyt`), false, "only folders in chats/");
 });
 
 test("/project survives a restart, and one topic does not see another's project", async () => {

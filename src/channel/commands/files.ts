@@ -132,7 +132,11 @@ async function gitScreen(view: FileView): Promise<Screen & { repo?: string }> {
 	if (found === undefined)
 		return { text: `🔀 ${code(shown(view.root, view.dir))} is not in a git repo.`, buttons: [[back]] };
 	const client = phoneClient();
-	const log = (await client?.json<{ log?: string }>("git_log", { repo: found.repo, limit: LOG_LINES }))?.log ?? "";
+	// The commits are extra: a phone that does not allow git_log still shows the branch and the changes.
+	const log = await client
+		?.json<{ log?: string }>("git_log", { repo: found.repo, limit: LOG_LINES })
+		.then((answer) => (answer.log ?? "").trim() || "(none)")
+		.catch((error: unknown) => `(not shown: ${reason(error)})`);
 	const [branch = "", ...changed] = found.status.split("\n").filter((line) => line.trim() !== "");
 	const changes =
 		changed.length === 0
@@ -146,7 +150,7 @@ async function gitScreen(view: FileView): Promise<Screen & { repo?: string }> {
 		`🔀 ${code(shown(view.root, found.repo))} · ${code(branch.replace(/^## /, ""))}`,
 		changes,
 		"Last commits:",
-		fenced(log.trim() === "" ? "(none)" : log.trim()),
+		fenced(log ?? "(none)"),
 	].join("\n");
 	const buttons = [[...(changed.length > 0 ? [{ text: "📎 Diff", data: `${FILES_DATA}x` }] : []), back]];
 	return { text, buttons, repo: found.repo };

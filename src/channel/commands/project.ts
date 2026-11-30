@@ -1,4 +1,4 @@
-import { isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { phoneClient } from "../../plugins/workers/task.ts";
 import { ChatSettings } from "../docs.ts";
@@ -76,11 +76,21 @@ function inside(root: string, path: string): boolean {
  * The project must exist on the phone before a chat works there, so it is made when it is not there yet. Without the
  * worker plugin the phone cannot be reached: the path is kept, and the first tool call says what is missing.
  */
+/**
+ * The phone's hourly cleanup moves a folder `chats/<yyyy-mm-dd>-<4 letters or digits>` that no Happier chat uses to its
+ * recycle bin: it takes it for the folder of a deleted Happier chat. A project of the bot with such a name gets a
+ * `.keep` file, which the cleanup leaves alone.
+ */
+export function looksLikeAppChat(path: string): boolean {
+	return basename(dirname(path)) === "chats" && /^\d{4}-\d{2}-\d{2}-[0-9a-z]{4}$/.test(basename(path));
+}
+
 export async function makeOnPhone(path: string): Promise<string | undefined> {
 	const client = phoneClient();
 	if (client === undefined) return undefined;
 	try {
 		await client.json("make_project_dir", { path });
+		if (looksLikeAppChat(path)) await client.json("edit_project_file", { path: join(path, ".keep"), content: "" });
 		return undefined;
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : String(error);

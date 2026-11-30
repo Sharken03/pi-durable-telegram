@@ -16,7 +16,7 @@ afterEach(async () => {
 });
 
 /** The phone's file and git tools over a small tree: hub/ is a repo with src/main.ts and README.md. */
-function fakePhone(calls: string[]): WorkerClient {
+function fakePhone(calls: string[], noLog = false): WorkerClient {
 	const tree: Record<string, { name: string; type: string }[]> = {
 		[PHONE]: [
 			{ name: "notes.md", type: "file" },
@@ -42,7 +42,10 @@ function fakePhone(calls: string[]): WorkerClient {
 				throw new Error("not the top of a git repo");
 			return { status: "## mvp...origin/mvp [ahead 1]\n M src/main.ts" };
 		}
-		if (name === "git_log") return { log: "abc1234 2026-11-29 U: Hub: add main" };
+		if (name === "git_log") {
+			if (noLog) throw new Error("Authorization failed for tool 'git_log': not found or not authorized");
+			return { log: "abc1234 2026-11-29 U: Hub: add main" };
+		}
 		if (name === "git_diff") return { diff: "diff --git a/src/main.ts b/src/main.ts\n+console.log(a);\n" };
 		throw new Error(`unknown tool ${name}`);
 	};
@@ -55,13 +58,13 @@ function fakePhone(calls: string[]): WorkerClient {
 	};
 }
 
-async function setup() {
+async function setup(noLog = false) {
 	const { dir, cleanup } = await tempDir();
 	const port = new FakeTelegram();
 	const t = await startTestAgent({ dir, faux: newFaux(), port, config: { PI_PHONE_PROJECTS: PHONE } });
 	cleanups.push(cleanup, () => t.close());
 	const calls: string[] = [];
-	setWorkerClient(fakePhone(calls));
+	setWorkerClient(fakePhone(calls, noLog));
 	return { t, port, calls };
 }
 
@@ -140,4 +143,15 @@ test("/files: a project folder that is missing on the phone shows the nearest fo
 		"⚠ `projekter/hub/gone/deeper` does not exist on the phone. Showing the nearest folder above it.\n📁 `projekter/hub` · 2 items",
 	);
 	assert.ok(buttonsOf(port, shown.id).includes(`⬆ Up=${FILES_DATA}u`), "Up reaches the projects root");
+});
+
+test("/git: without git_log on the phone it still shows the branch and the changes", async () => {
+	const { t, port } = await setup(true);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/files hub"));
+	const shown = await waitFor(() => port.created(CHAT).find((m) => m.replyTo === 1), { what: "the files message" });
+	await t.agent.channel.handleUpdate(callbackUpdate(CHAT, shown.id, `${FILES_DATA}g`));
+	await waitFor(() => messageOf(port, shown.id)?.text.startsWith("🔀"), { what: "the git view" });
+	const text = messageOf(port, shown.id)?.text ?? "";
+	assert.match(text, / M src\/main\.ts/);
+	assert.match(text, /\(not shown: Authorization failed for tool 'git_log'/);
 });
