@@ -523,6 +523,7 @@ async function directSetup(fake: Fake, answers = 0) {
 }
 
 test("direct: messages go to one Claude Code session on the phone and its answer is posted as it is", async () => {
+	let sends = 0;
 	const fake = await fakeHomeAgent({
 		statuses: ["running", "idle"],
 		started: { model: "claude/opus" },
@@ -530,7 +531,7 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 			make_project_dir: (args) => ({ path: args.path }),
 			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "claude/opus", seconds: 12 }),
 			agent_result: () => '<worker_log id="w1" status="idle" exit="None" cwd="/x">\n**Hej** fra Opus\n</worker_log>',
-			send_to_agent: () => ({ id: "w1", status: "running", delivery: "next_turn" }),
+			send_to_agent: () => ({ id: "w1", status: "running", delivery: sends++ === 0 ? "next_turn" : "steer" }),
 		},
 	});
 	cleanups.push(() => fake.close());
@@ -559,6 +560,9 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 	assert.deepEqual(fake.calls.find((call) => call.name === "send_to_agent")?.args, { worker_id: "w1", text: "og en brugt?" });
 	await waitFor(() => port.textsIn(CHAT).filter((text) => text.includes("fra Opus")).length === 2, { what: "the second answer" });
 	assert.equal(fake.calls.filter((call) => call.name === "start_agent").length, 1, "one session for the topic");
+	assert.ok(!port.textsIn(CHAT).includes("↪ Added to the running turn."), "a new turn needs no note");
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 30, "kun dansk"));
+	await waitFor(() => port.textsIn(CHAT).includes("↪ Added to the running turn."), { what: "the steer note" });
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/status"));
 	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Direct: claude/opus, effort high, session w1")));
 	assert.equal(faux.state.callCount, 0, "the bot's model was never asked");

@@ -28,7 +28,14 @@ export type DirectInput = {
 type State = { phase: "send" };
 type Runtime = TaskRuntime<DirectInput, State, null, object>;
 
-type Sent = { id?: string; cwd?: string; model?: string };
+/** `delivery`: what the phone did with a message sent while a session exists (steer, redirect or next_turn). */
+type Sent = { id?: string; cwd?: string; model?: string; delivery?: string };
+
+/** A short, silent reply when a message went into a running turn, as Claude Code shows a message sent mid-turn. */
+export const DELIVERY_NOTES: Record<string, string> = {
+	steer: "↪ Added to the running turn.",
+	redirect: "↪ The running turn was stopped; this message starts a new one.",
+};
 
 /**
  * Admit a direct topic's message: its key and its task in one commit, as a normal message is admitted, so a redelivered
@@ -128,6 +135,8 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 							text = `[attachment] ${input.file.kind} saved on the phone at ${path}\n${text}`.trim();
 						}
 						done = await deliver(client, direct, cwd, text);
+						const note = DELIVERY_NOTES[done.delivery ?? ""];
+						if (note !== undefined) await tell(input, note);
 					} catch (error) {
 						const reason = error instanceof Error ? error.message : errorSummary(error);
 						deps.log.warn("direct_send_failed", { chat: input.chatId, error: reason.slice(0, 300) });
