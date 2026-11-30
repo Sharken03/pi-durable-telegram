@@ -38,8 +38,18 @@ day and the same web pages.
 | C9 | find and compare 3 Danish shops with squirrel socks | several shops with prices and links |
 | C10 | find Antipast Autumn Park socks, then: which sizes and colours | the follow-up without a new long search |
 | S1 to S8 | search cases (`--cases search`): tax office, news today, local shops, a JS page, shops that block bots, a PDF, a new version, today's sunset | the bench checks them itself: `checks` in the JSONL lists what failed |
+| R1 | change one line of a 300-line README | the file keeps 300 lines, only that line changes (replace_in_file) |
+| R2 | was the Spotify data copied to a folder that does not exist | looks, then says no |
+| R3 | start an agent, then: is it done, what did it find | one agent; asks agent_status; says it still runs, invents no result |
+| R4 | copy a 40-line note to another folder | the copy is whole |
+| R5 | add a line at the end of a 20-line list | 21 lines, the new one last |
 
 Judge by the answers, not only by time: read C3, C4, C7 and C9 in the JSONL.
+
+The R cases (`--cases phone`) test the failures of 29-30/11: an edit that overwrote a whole file, and status
+claims that were not checked. The fake home-agent (`ops/bench-phone.ts`) is also the agent8t MCP server, with a
+few files; the bench checks the files after the run and the answer itself (`checks` in the JSONL). Run each
+variant twice: one run can be lucky.
 
 ## Traps
 

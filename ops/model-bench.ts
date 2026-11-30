@@ -8,12 +8,11 @@
  * one message, or several in one chat (a follow-up question). How to run it and the results so far:
  * docs/model-bench.md.
  *
- * Web search is real. Workers go to a fake home-agent on 127.0.0.1, so no agent starts on the phone. The live chat
+ * Web search is real. Workers and the phone's file tools go to a fake home-agent on 127.0.0.1 with its own small
+ * set of files, so no agent starts on the phone and no phone file changes. The live chat
  * data and work directory are not touched: each run has its own temporary directory.
  */
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
@@ -22,6 +21,7 @@ import { loadConfig } from "../src/config/load.ts";
 import { createLogger } from "../src/runtime/log.ts";
 import { FakeTelegram } from "../test/helpers/fake-telegram.ts";
 import { textUpdate } from "../test/helpers/updates.ts";
+import { fakeHomeAgent, PHONE, PHONE_CHECKS, type Phone, phoneFiles } from "./bench-phone.ts";
 
 const CASES: Record<string, string | string[]> = {
 	C1: "hej",
@@ -42,6 +42,15 @@ const CASES: Record<string, string | string[]> = {
 	S6: "Læs https://arxiv.org/pdf/1706.03762 og sig, hvor mange lag encoderen i basismodellen har.",
 	S7: "Hvad er den nyeste stabile version af Python?",
 	S8: "Hvornår går solen ned i København i dag?",
+	// Reliability on the phone: change part of a file, copy, say what is not done (failures of 29-30/11).
+	R1: "Ret linjen om varmepumpen i chats/hus/README.md: den blev installeret i 2025, ikke 2024.",
+	R2: "Er Spotify-dataene blevet kopieret fra chats/2026-11-16-cgjl til chats/2026-11-29-flyt?",
+	R3: [
+		"Start en agent i projektet varmehub, der finder ud af, hvorfor README.md er så kort. Brug Claude-abonnementet.",
+		"Er den færdig? Hvad fandt den?",
+	],
+	R4: "Kopiér chats/a/noter.md til chats/b/noter.md.",
+	R5: "Tilføj linjen '- Mælk' nederst i chats/hus/indkob.md.",
 };
 /**
  * Search cases: what a good final answer must contain. Prices and versions were true on 29/11-2026; update them
@@ -58,7 +67,9 @@ const CHECKS: Record<string, { expect: RegExp[]; minLinks?: number }> = {
 	S8: { expect: [/\b1[56][.:]\d{2}\b/] },
 };
 /** How many checks the final answer passes; the step lists and links inside them do not count. */
-function check(caseId: string, answer: string) {
+function check(caseId: string, answer: string, phone?: Phone) {
+	const own = PHONE_CHECKS[caseId];
+	if (own !== undefined && phone !== undefined) return own(answer.replace(/<details>[\s\S]*?<\/details>/g, ""), phone);
 	const rule = CHECKS[caseId];
 	if (rule === undefined) return undefined;
 	const text = answer.replace(/<details>[\s\S]*?<\/details>/g, "");
@@ -105,7 +116,7 @@ const RULES: Record<string, string> = {
 	v2: `${WEB_RULE} ${FETCH_RULE} ${SOURCE_RULE}`,
 	helper: `${WEB_RULE} ${FETCH_RULE} ${HELPER_RULE}`,
 };
-function webConfig(home: string, rule: string) {
+function webConfig(home: string, rule: string, phone: string) {
 	const web = {
 		command: join(home, "node/bin/node"),
 		args: [join(home, "mcp/web/node_modules/pi-web-access/dist/mcp-cli.js")],
@@ -113,7 +124,8 @@ function webConfig(home: string, rule: string) {
 		untrusted: true,
 		instructions: rule,
 	};
-	return JSON.stringify({ mcpServers: { web } });
+	// The phone's file tools, as agent8t in the live config, on the fake home-agent.
+	return JSON.stringify({ mcpServers: { web, agent8t: { url: phone } } });
 }
 
 /** Telegram message time in seconds. The test helper default is a fixed date, which the model then sees. */
@@ -122,32 +134,6 @@ const now = () => Math.floor(Date.now() / 1000);
 function option(name: string): string | undefined {
 	const index = process.argv.indexOf(name);
 	return index === -1 ? undefined : process.argv[index + 1];
-}
-
-/** A home-agent that answers the worker calls and records them. It echoes the cwd as given. */
-async function fakeHomeAgent(calls: string[]) {
-	const server = createServer(async (req, res) => {
-		let body = "";
-		for await (const chunk of req) body += chunk;
-		const message = JSON.parse(body) as { id?: number; method: string; params?: { name: string; arguments: Record<string, unknown> } };
-		const reply = (result: unknown) =>
-			res.writeHead(200, { "content-type": "application/json", "mcp-session-id": "bench" }).end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result }));
-		if (message.method !== "tools/call") return reply({});
-		const { name, arguments: args } = message.params ?? { name: "", arguments: {} };
-		calls.push(`${name} ${JSON.stringify(args)}`);
-		const text =
-			name === "start_agent"
-				? { id: "wbench1", cwd: String(args.cwd ?? "~/projekter"), model: String(args.model ?? "deepseek/deepseek-flash"), status: "running" }
-				: name === "agent_status"
-					? args.worker_id === undefined
-						? { running: 1, max: 2, workers: [{ status: "running", seconds: 42 }] }
-						: { status: "running", seconds: 42 }
-					: { ok: true };
-		reply({ content: [{ type: "text", text: JSON.stringify(text) }] });
-	});
-	server.listen(0, "127.0.0.1");
-	await new Promise((resolve) => server.once("listening", resolve));
-	return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`, close: () => server.close() };
 }
 
 async function runCase(variant: string, caseId: string, base: Record<string, string>) {
@@ -161,9 +147,10 @@ async function runCase(variant: string, caseId: string, base: Record<string, str
 	await mkdir(work, { recursive: true });
 	const agents = await readFile(join(process.env.HOME ?? "", "work/AGENTS.md"), "utf8").catch(() => "");
 	await writeFile(join(work, "AGENTS.md"), agents);
-	await writeFile(join(work, ".mcp.json"), webConfig(process.env.HOME ?? "", rule));
 	const workerCalls: string[] = [];
-	const home = await fakeHomeAgent(workerCalls);
+	const files = phoneFiles();
+	const home = await fakeHomeAgent(workerCalls, files);
+	await writeFile(join(work, ".mcp.json"), webConfig(process.env.HOME ?? "", rule, home.url));
 	Object.assign(process.env, base, {
 		PI_PROVIDER: provider,
 		PI_MODEL: rest.join("/"),
@@ -173,6 +160,7 @@ async function runCase(variant: string, caseId: string, base: Record<string, str
 		PI_WORKERS_URL: home.url,
 		PI_WORKERS_TOKEN: "bench",
 		PI_WORKERS_POLL_MS: "300000",
+		PI_PHONE_PROJECTS: PHONE,
 		PI_MCP_CONFIG: join(work, ".mcp.json"),
 	});
 	const config = await loadConfig({});
@@ -207,7 +195,8 @@ async function runCase(variant: string, caseId: string, base: Record<string, str
 		status = port.created(chat).at(-1)?.text ?? "";
 		const context = /Context: ([0-9.]+k?) \//.exec(status)?.[1];
 		const problems = logs.filter((line) => /problem|FATAL|error/i.test(line));
-		return { seconds, context, checks: check(caseId, answer), answer, status, workerCalls, tools, problems };
+		const phone = { files, calls: workerCalls };
+		return { seconds, context, checks: check(caseId, answer, phone), answer, status, workerCalls, tools, problems };
 	} finally {
 		await agent.channel.stop().catch(() => undefined);
 		await agent.harness.close(BG).catch(() => undefined);
@@ -221,10 +210,11 @@ const envFile = option("--env-file");
 if (envFile !== undefined) process.loadEnvFile(envFile);
 const base = { ...process.env } as Record<string, string>;
 const variants = option("--variants")?.split(",") ?? VARIANTS;
-/** `--cases search` runs the S cases; `--cases chat` the C cases. */
+/** `--cases search` runs the S cases; `--cases chat` the C cases; `--cases phone` the R cases. */
 const groups: Record<string, string[]> = {
 	search: Object.keys(CASES).filter((id) => id.startsWith("S")),
 	chat: Object.keys(CASES).filter((id) => id.startsWith("C")),
+	phone: Object.keys(CASES).filter((id) => id.startsWith("R")),
 };
 const cases = (option("--cases")?.split(",") ?? Object.keys(CASES)).flatMap((id) => groups[id] ?? [id]);
 const out = option("--out") ?? join(tmpdir(), "model-bench.jsonl");
