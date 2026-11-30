@@ -80,7 +80,19 @@ function onLabel(step: Step): string {
 	const path = args?.path;
 	if (typeof words === "string" && typeof path === "string" && words.trim() !== "")
 		return truncate(`${shortName(step.name)}: ${words.split("\n")[0]} in ${shortPaths(path)}`, 80);
+	const queries = queriesOf(args);
+	if (queries !== undefined) return truncate(`${shortName(step.name)}: ${queries}`, 80);
 	return toolHint(shortName(step.name), shortArgs(step.args));
+}
+
+/** A `queries` list (web_search sends several in one call) as its first query and how many more: `a +2`. */
+function queriesOf(args: Record<string, unknown> | undefined): string | undefined {
+	const list = args?.queries;
+	if (!Array.isArray(list)) return undefined;
+	const words = list.filter((each): each is string => typeof each === "string" && each.trim() !== "");
+	const [first] = words;
+	if (first === undefined) return undefined;
+	return words.length === 1 ? first.split("\n")[0] : `${first.split("\n")[0]} +${words.length - 1}`;
 }
 
 /** The arguments with their absolute paths cut short, before the hint cuts the line. */
@@ -102,7 +114,7 @@ function targetOf(step: Step): string {
 		const value = args?.[key];
 		if (typeof value === "string" && value.trim() !== "") return truncate(shortPaths(value.split("\n")[0] ?? ""), 40);
 	}
-	return "";
+	return truncate(queriesOf(args) ?? "", 40);
 }
 
 function groupIcon(steps: readonly Step[]): string {
@@ -160,7 +172,16 @@ function resultLine(step: Step, full: boolean, rich: boolean): string {
 	const text = unwrapMcp(step.result ?? "");
 	if (full) return toolText(text, 200, rich);
 	if (step.status === "ok" && /^\s*[[{]/.test(text)) return jsonCount(text);
+	if (step.status === "ok" && WEB_RESULTS.test(text)) return linkCount(text);
 	return toolText(shortPaths(text.split("\n").find((line) => line.trim() !== "") ?? ""), 60, rich);
+}
+
+/** web_search's result starts with the providers it used: a line for the model, not for the chat. */
+const WEB_RESULTS = /^\s*(\[[^\n]*\]\s*)?\*\*Providers? used:\*\*|^\s*\*\*Provider:\*\*/;
+
+/** `12 links`: the different web addresses in a search result. */
+function linkCount(text: string): string {
+	return counted(new Set(text.match(/https?:\/\/[^\s)\]>"']+/g) ?? []).size, "link");
 }
 
 /** `4 results` for a JSON list; nothing for an object or JSON cut short. */

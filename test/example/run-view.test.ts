@@ -295,6 +295,15 @@ test("an MCP result shows the server's text, not the wrapper the model reads", (
 	assert.doesNotMatch(stepLine(s, "full", false), /mcp_result/);
 });
 
+test("on: web_search shows its queries and a link count, not the providers line", () => {
+	const result =
+		'<mcp_result server="web">\n**Providers used:** Query 1: exa; Query 2: exa\n\n## Query: "a"\n\n1. https://x.dk/a\n2. https://y.dk/b\n\n## Query: "b"\n\n1. https://x.dk/a\n</mcp_result>';
+	const one = step("w1", "mcp__web__web_search", { queries: ["barbour marena nederdel", "b", "c"] }, "ok", result);
+	assert.equal(stepLine(one, "on"), "✅ `web_search: barbour marena nederdel +2` · 2 links");
+	const two = step("w2", "mcp__web__web_search", { queries: ["jupe marena"] }, "ok", "**Provider:** exa\n\nhttps://z.fr/j");
+	assert.equal(draftStatus(traceOf(one, two), undefined, "on"), "✅ Searched 2 times: `barbour marena nederdel +2`, `jupe marena`");
+});
+
 test("on: MCP names and long paths are short; a JSON list is a count, other JSON is left out", () => {
 	const path = "/data/data/com.termux/files/home/projekter/orkestrator/src/channel/tap.ts";
 	assert.equal(stepLine(step("a", "mcp__agent8t__read_project_file", { path }, "ok", "x"), "on"), "✅ `read_project_file: …/src/channel/tap.ts` · x");
