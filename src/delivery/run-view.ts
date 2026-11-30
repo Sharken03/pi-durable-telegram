@@ -49,7 +49,9 @@ export function draftStatus(trace: Trace, note: string | undefined, verbose: Ver
 	if (note !== undefined && note.trim() !== "") lines.push(textLine(note, rich));
 	const shown = lines.slice(-DRAFT_LINES);
 	const earlier = lines.length - shown.length;
-	return (earlier > 0 ? [`+${earlier} earlier`, ...shown] : shown).join("\n");
+	const out = earlier > 0 ? [`+${earlier} earlier`, ...shown] : shown;
+	// Rich Markdown joins lines with a single line break into one paragraph; a list keeps one line each.
+	return rich ? out.map((line) => `- ${line}`).join("\n") : out.join("\n");
 }
 
 /** A text the agent wrote between calls, as one line. */

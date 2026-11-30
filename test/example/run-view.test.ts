@@ -18,6 +18,9 @@ import { emptyTrace, type Step, type Trace } from "../../src/delivery/trace.ts";
 import { contextLine, flattenFolds, hasCallbackButtons, markChosen } from "../../src/format/rich.ts";
 import { SEND_FILE_TOOL } from "../../src/telegram/send-file.ts";
 
+/** A rich draft line without its list mark. */
+const unlist = (line: string) => line.replace(/^- /, "");
+
 function step(id: string, name: string, args: Step["args"], status: Step["status"], result?: string, patch?: string): Step {
 	return { id, name, args, status, ...(result === undefined ? {} : { result }), ...(patch === undefined ? {} : { patch }) };
 }
@@ -33,7 +36,7 @@ test("draft lines: reads in a row are one line; other calls and errors their own
 	const steps = Array.from({ length: 8 }, (_, i) => step(`c${i}`, "read", { path: `f${i}.ts` }, "ok", `line ${i}\nmore`));
 	steps[7] = step("c7", "edit", { path: "f7.ts" }, "running");
 	steps[6] = step("c6", "write", { path: "f6.ts" }, "error", "EACCES: permission denied");
-	const lines = draftStatus(traceOf(...steps), "Now the tests.", "on").split("\n");
+	const lines = draftStatus(traceOf(...steps), "Now the tests.", "on").split("\n").map(unlist);
 	assert.deepEqual(lines, [
 		"✅ Read 6 files: `f0.ts`, `f1.ts`, `f2.ts` +3",
 		"❌ `write: f6.ts` · EACCES: permission denied",
@@ -41,9 +44,10 @@ test("draft lines: reads in a row are one line; other calls and errors their own
 		"💬 _Now the tests._",
 	]);
 	const many = Array.from({ length: 10 }, (_, i) => step(`w${i}`, "write", { path: `w${i}.ts` }, "ok"));
-	assert.equal(draftStatus(traceOf(...many), undefined, "on").split("\n")[0], "+2 earlier", "at most eight lines");
+	assert.equal(draftStatus(traceOf(...many), undefined, "on").split("\n")[0], "- +2 earlier", "at most eight lines");
 	assert.equal(draftStatus(traceOf(...steps), "note", "off"), "", "verbose off shows no lines");
-	assert.equal(draftStatus(traceOf(step("a", "read", { path: "x" }, "ok"), "Reading next."), undefined, "on").split("\n")[1], "💬 _Reading next._", "the agent's text between calls");
+	assert.equal(draftStatus(traceOf(step("a", "read", { path: "x" }, "ok"), "Reading next."), undefined, "on").split("\n")[1], "- 💬 _Reading next._", "the agent's text between calls, one list item each");
+	assert.equal(draftStatus(traceOf(step("a", "read", { path: "x" }, "ok"), "Reading next."), undefined, "on", false), "✅ `read: x`\n💬 _Reading next._", "HTML keeps plain lines");
 });
 
 test("draft lines: full shows arguments and the longer result; markup in results cannot break the line", () => {
@@ -301,7 +305,7 @@ test("on: web_search shows its queries and a link count, not the providers line"
 	const one = step("w1", "mcp__web__web_search", { queries: ["barbour marena nederdel", "b", "c"] }, "ok", result);
 	assert.equal(stepLine(one, "on"), "✅ `web_search: barbour marena nederdel +2` · 2 links");
 	const two = step("w2", "mcp__web__web_search", { queries: ["jupe marena"] }, "ok", "**Provider:** exa\n\nhttps://z.fr/j");
-	assert.equal(draftStatus(traceOf(one, two), undefined, "on"), "✅ Searched 2 times: `barbour marena nederdel +2`, `jupe marena`");
+	assert.equal(draftStatus(traceOf(one, two), undefined, "on"), "- ✅ Searched 2 times: `barbour marena nederdel +2`, `jupe marena`");
 });
 
 test("on: fetch calls show their pages; Markdown marks and image reads are plain", () => {
@@ -322,6 +326,6 @@ test("on: MCP names and long paths are short; a JSON list is a count, other JSON
 	assert.equal(stepLine(list, "on"), "✅ `search_project_files: remind in …/src/channel/tap.ts` · 2 results");
 	assert.equal(stepLine(step("c", "mcp__agent8t__git_status", { repo: path }, "ok", '{"branch":"mvp"}'), "on"), "✅ `git_status`");
 	const searches = traceOf(list, step("d", "grep", { pattern: "harness" }, "ok", "x"));
-	assert.equal(draftStatus(searches, undefined, "on"), "✅ Searched 2 times: `remind`, `harness`");
+	assert.equal(draftStatus(searches, undefined, "on"), "- ✅ Searched 2 times: `remind`, `harness`");
 	assert.match(stepLine(list, "full"), /^✅ `mcp__agent8t__search_project_files \{/, "full keeps the real name and arguments");
 });

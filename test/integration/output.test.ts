@@ -55,7 +55,7 @@ test("T-draft-lines: the draft shows each call and the text between calls; the a
 	const draft = await waitFor(() => port.drafts.find((d) => d.markdown.includes("✅ `write: notes.txt`")), {
 		what: "draft with the call line",
 	});
-	assert.match(draft.markdown, /^✅ `write: notes\.txt` · 2 lines$/m, "the bot's own short result");
+	assert.match(draft.markdown, /^- ✅ `write: notes\.txt` · 2 lines$/m, "the bot's own short result");
 	release.open();
 	const answer = await waitFor(() => replyTo(port, 1), { what: "answer" });
 	assert.match(answer.text, /^Done\.\n\n<details><summary>1 step · write<\/summary>\n\nI write the file\.\n\n- ✅/);
