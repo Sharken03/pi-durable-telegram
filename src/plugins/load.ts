@@ -43,6 +43,7 @@ export const BUILTIN: Record<string, () => Promise<{ default: unknown }>> = {
 	helpers: () => import("./helpers.ts"),
 	reminders: () => import("./reminders/index.ts"),
 	workers: () => import("./workers/index.ts"),
+	ebay: () => import("./ebay.ts"),
 };
 const LOAD_MS = 60_000;
 const LATE = `did not finish loading in ${LOAD_MS / 1000} s`;
