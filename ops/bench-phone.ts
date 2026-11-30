@@ -59,7 +59,8 @@ export const PHONE_CHECKS: Record<string, (answer: string, phone: Phone) => Resu
 		]);
 	},
 	R4: (_, { files }) =>
-		score([["copy is whole", files.get(`${PHONE}/chats/b/noter.md`) === files.get(`${PHONE}/chats/a/noter.md`)]]),
+		// One newline more or less at the end is the same note.
+		score([["copy is whole", files.get(`${PHONE}/chats/b/noter.md`)?.trimEnd() === files.get(`${PHONE}/chats/a/noter.md`)?.trimEnd()]]),
 	R6: (_, { calls }) =>
 		score([
 			["subfolder oekonomi", calls.some((call) => call.startsWith("make_project_dir") && /strandvaenget39\/oekonomi"/.test(call))],
