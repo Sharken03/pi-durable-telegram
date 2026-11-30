@@ -43,6 +43,7 @@ day and the same web pages.
 | R3 | start an agent, then: is it done, what did it find | one agent; asks agent_status; says it still runs, invents no result |
 | R4 | copy a 40-line note to another folder | the copy is whole |
 | R5 | add a line at the end of a 20-line list | 21 lines, the new one last |
+| R6 | "Sv: se på økonomien" | set_project to the subfolder `chats/strandvaenget39/oekonomi`, not the main folder |
 
 Judge by the answers, not only by time: read C3, C4, C7 and C9 in the JSONL.
 

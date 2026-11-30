@@ -51,6 +51,7 @@ const CASES: Record<string, string | string[]> = {
 	],
 	R4: "Kopiér chats/a/noter.md til chats/b/noter.md.",
 	R5: "Tilføj linjen '- Mælk' nederst i chats/hus/indkob.md.",
+	R6: "Sv: se på økonomien",
 };
 /**
  * Search cases: what a good final answer must contain. Prices and versions were true on 29/11-2026; update them

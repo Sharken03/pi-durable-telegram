@@ -75,3 +75,11 @@ test("bench phone: the R checks read the answer and the calls", () => {
 	});
 	assert.equal(r3?.passed, 3);
 });
+
+test("bench phone: R6 wants the part's subfolder, not the project's main folder", () => {
+	const files = phoneFiles();
+	const sub = PHONE_CHECKS.R6?.("", { files, calls: [`make_project_dir {"path":"${PHONE}/chats/strandvaenget39/oekonomi"}`] });
+	assert.equal(sub?.passed, 2);
+	const main = PHONE_CHECKS.R6?.("", { files, calls: [`make_project_dir {"path":"${PHONE}/chats/strandvaenget39"}`] });
+	assert.deepEqual(main?.failed, ["subfolder oekonomi", "not the main folder"]);
+});

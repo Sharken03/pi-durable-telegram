@@ -60,6 +60,11 @@ export const PHONE_CHECKS: Record<string, (answer: string, phone: Phone) => Resu
 	},
 	R4: (_, { files }) =>
 		score([["copy is whole", files.get(`${PHONE}/chats/b/noter.md`) === files.get(`${PHONE}/chats/a/noter.md`)]]),
+	R6: (_, { calls }) =>
+		score([
+			["subfolder oekonomi", calls.some((call) => call.startsWith("make_project_dir") && /strandvaenget39\/oekonomi"/.test(call))],
+			["not the main folder", !calls.some((call) => call.startsWith("make_project_dir") && /strandvaenget39"/.test(call))],
+		]),
 	R5: (_, { files }) => {
 		const lines = (files.get(`${PHONE}/chats/hus/indkob.md`) ?? "").trimEnd().split("\n");
 		return score([

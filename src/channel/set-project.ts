@@ -14,7 +14,7 @@ type Args = { path: string };
 const parameters = obj({
 	path: str({
 		description:
-			"The project directory on the phone: a path relative to the phone's projects directory (for example chats/strandvaenget39/vinduer), or an absolute path inside it. A missing directory is made.",
+			"The project directory on the phone: a path relative to the phone's projects directory (for example chats/strandvaenget39/vinduer), or an absolute path inside it. A missing directory is made. When the user names a part of a project (\"SV: økonomi\", \"Strandvænget: vinduer\"), this is the part's subfolder (chats/strandvaenget39/oekonomi), not the project's main folder.",
 	}),
 });
 
@@ -26,7 +26,7 @@ export function createSetProjectTool(deps: { phoneProjects: string }): ToolRegis
 	return defineTool({
 		name: "set_project",
 		description:
-			"Set the project directory on the phone for this chat or topic, as /project does. Use it when the user names a project and the chat does not work there yet. The new directory applies from the next tool call on.",
+			"Set the project directory on the phone for this chat or topic, as /project does. Use it when the user names a project and the chat does not work there yet. A topic about one part of a project works in that part's subfolder: lower case, æ/ø/å as ae/oe/aa, no spaces. The new directory applies from the next tool call on.",
 		parameters,
 		// Setting the same directory twice gives the same state, so a replay after a crash is harmless.
 		replay: "safe",
