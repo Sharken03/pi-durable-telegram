@@ -8,7 +8,7 @@ import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpe
 import { sleep, waitFor } from "../helpers/env.ts";
 import { FakeTelegram } from "../helpers/fake-telegram.ts";
 import { lastToolResult, lastUserText, textOf, toolCall } from "../helpers/faux-steps.ts";
-import { callbackUpdate, textUpdate } from "../helpers/updates.ts";
+import { callbackUpdate, textUpdate, topicUpdate } from "../helpers/updates.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
@@ -150,4 +150,15 @@ test("T-approval-foreign: a gate button of another chat's task is ignored", asyn
 	await sleep(100);
 	assert.equal(seen.length, 0, "an unknown task id does not wake anything");
 	assert.equal((await t.agent.harness.getTask(taskId as never, BG))?.state.status, "sleeping");
+});
+
+test("T-approval-topic: a gate asked in a topic puts its question in that topic", async () => {
+	const faux = newFaux();
+	faux.setResponses(gateThenEcho([]));
+	const { t, port } = await setup(faux);
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 1, "clean up"), 77));
+	const asked = await waitFor(() => port.created(CHAT).find((m) => m.text.includes("Delete the build folder?")), {
+		what: "the question",
+	});
+	assert.equal(asked.threadId, 77);
 });

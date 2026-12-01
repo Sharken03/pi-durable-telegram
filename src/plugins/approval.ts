@@ -56,12 +56,14 @@ function text(value: string) {
 	return { output: [{ type: "text" as const, text: value }] };
 }
 
-async function chatOf(api: ToolExecutionApi, context: Context): Promise<number> {
-	let chatId = 0;
+/** The conversation's chat and topic, so the question goes where the request was made. */
+async function chatOf(api: ToolExecutionApi, context: Context): Promise<{ chatId: number; threadId?: number }> {
+	let chat: { chatId: number; threadId?: number } = { chatId: 0 };
 	await api.commit(async (tx) => {
-		chatId = (await tx.doc(ChatInfo, api.conversationId)).chatId;
+		const info = await tx.doc(ChatInfo, api.conversationId);
+		chat = { chatId: info.chatId, ...(info.threadId === undefined ? {} : { threadId: info.threadId }) };
 	}, context);
-	return chatId;
+	return chat;
 }
 
 /** Drop the gate from the conversation's pending list and say how it ended under the question; never throws. */
@@ -77,7 +79,7 @@ async function close(api: ToolExecutionApi, settings: Settings, context: Context
 	if (pending?.messageId === undefined || pending.markdown === undefined) return;
 	const question = pending.markdown.split("\n\n")[0] ?? "";
 	const body = settings.rich ? `${question}\n\n_${note}_` : `${question}\n\n<i>${escapeHtml(note)}</i>`;
-	const chatId = await chatOf(api, context);
+	const { chatId } = await chatOf(api, context);
 	await settings
 		.port()
 		.editMessageText(chatId, pending.messageId, body, settings.rich ? { rich: true } : { html: true })
@@ -147,9 +149,10 @@ async function send(
 	context: Context,
 ): Promise<boolean> {
 	const markdown = approvalMessage(question, Number(api.taskId), labels, settings.rich);
-	const chatId = await chatOf(api, context);
+	const { chatId, threadId } = await chatOf(api, context);
 	try {
-		const options = settings.rich ? { rich: true } : { html: true };
+		const where = threadId === undefined ? {} : { threadId };
+		const options = settings.rich ? { rich: true, ...where } : { html: true, ...where };
 		const messageId = await settings.port().sendMessage(chatId, markdown, options);
 		await api.commit(async (tx) => {
 			(await tx.doc(ApprovalPending, api.conversationId)).items[String(api.taskId)] = { until, messageId, markdown };
