@@ -752,3 +752,40 @@ test("direct: a used-up Claude account hands the turn to the other account with 
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/direct"));
 	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("session w2, account 2")), { what: "/direct names account 2" });
 });
+
+test("direct rc: after an answer the session moves to the Claude app, and the next message brings it back", async () => {
+	const SESSION = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+	let starts = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: () => {
+				starts += 1;
+				return { id: `w${starts}`, cwd: "/c", model: "claude/opus", status: "running" };
+			},
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "claude/opus", session: SESSION }),
+			agent_result: () => "<worker_log>\nSvar\n</worker_log>",
+			open_in_app: () => ({ session: SESSION, url: "https://claude.ai/code/session_abc", account: "claude2" }),
+			close_in_app: () => ({ session: SESSION, closed: true }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus rc"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Remote Control: also in the Claude app")));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "hej"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Svar")), { what: "the first answer" });
+	await waitFor(() => port.textsIn(CHAT).some((text) => text === "📱 Also in the Claude app: https://claude.ai/code/session_abc"), {
+		what: "the app link",
+	});
+	assert.deepEqual(fake.calls.find((call) => call.name === "open_in_app")?.args, { worker_id: "w1", name: "Telegram: main" });
+
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "tilbage"));
+	await waitFor(() => fake.calls.filter((call) => call.name === "start_agent").length === 2, { what: "the session back here" });
+	assert.deepEqual(fake.calls.find((call) => call.name === "close_in_app")?.args, { session: SESSION });
+	const back = fake.calls.filter((call) => call.name === "start_agent")[1];
+	assert.equal(back?.args.resume_session, SESSION);
+	assert.equal(back?.args.task, "tilbage");
+	await waitFor(() => fake.calls.filter((call) => call.name === "open_in_app").length === 2, { what: "the app again" });
+	assert.equal(port.textsIn(CHAT).filter((text) => text.startsWith("📱")).length, 1, "the link is told once");
+});
