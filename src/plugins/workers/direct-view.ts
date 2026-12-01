@@ -96,7 +96,7 @@ export function directFooter(turn: DirectTurn, tool?: string): string | undefine
 
 /**
  * The final message of a direct turn, as the bot's own answers: the reasoning fold (with /reasoning on), the answer,
- * the steps fold and the footer; a long answer is cut and goes out whole as answer.md. HTML gets the answer and the
+ * the footer and the steps fold; a long answer is cut and goes out whole as answer.md. HTML gets the answer and the
  * footer only: it has no folds.
  */
 export function directFinal(turn: DirectTurn, view: ChatView, rich: boolean): { markdown: string; document?: OutDocument } {
@@ -109,8 +109,9 @@ export function directFinal(turn: DirectTurn, view: ChatView, rich: boolean): { 
 		turn.problem,
 		rich && view.reasoning ? reasoningFold(trace) : undefined,
 		long.text,
-		rich ? stepsFold(trace, view.verbose) : undefined,
 		directFooter(turn, rich ? loneStep(trace, view.verbose) : undefined),
+		// Last, so an open list ends the message and needs no scroll back past it.
+		rich ? stepsFold(trace, view.verbose) : undefined,
 	];
 	const markdown = parts.filter((part): part is string => part !== undefined && part.trim() !== "").join("\n\n");
 	return { markdown, ...(long.document === undefined ? {} : { document: long.document }) };

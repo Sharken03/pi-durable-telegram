@@ -739,9 +739,9 @@ test("direct in a rich chat: a live draft with steps and text, its stop button, 
 	await waitFor(() => fake.calls.some((call) => call.name === "worker_interrupt"), { what: "the stop button stops the turn" });
 	const answer = await waitFor(() => port.textsIn(CHAT).find((text) => text.includes("Svaret er 42")), { what: "the answer" });
 	assert.match(answer, /^<details><summary>Reasoning<\/summary>[\s\S]*plan the check/);
-	assert.match(answer, /<\/details>\n\nSvaret er 42\n\n<details><summary>2 steps · read, bash<\/summary>/);
+	assert.match(answer, /<\/details>\n\nSvaret er 42\n\n_claude\/opus[^\n]*_\n\n<details><summary>2 steps · read, bash<\/summary>/);
 	assert.match(answer, /Jeg kigger i testen[\s\S]*<\/details>/, "the text between calls is in the steps fold");
-	assert.match(answer, /_claude\/opus · high · \d+s · 45k context_$/);
+	assert.match(answer, /_claude\/opus · high · \d+s · 45k context_\n\n<details>/, "the steps fold comes last");
 	assert.equal(fake.calls.find((call) => call.name === "agent_result")?.args.last_only, true);
 });
 

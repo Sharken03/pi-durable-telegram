@@ -235,7 +235,7 @@ test("reasoning fold: hidden by default; shown above the answer with /reasoning 
 	assert.match(shown.markdown, /^<details><summary>Reasoning<\/summary>[\s\S]*<\/details>\n\nDone\.$/);
 });
 
-test("final answer: answer, steps, changes and footer in this order; HTML gets the answer only", () => {
+test("final answer: answer, changes, footer and steps in this order; HTML gets the answer only", () => {
 	const patch = linePatch("a.ts", "x\n", "y\n");
 	const trace: Trace = {
 		...traceOf(step("a", "write", { path: "a.ts" }, "ok", "Wrote", patch)),
@@ -263,7 +263,7 @@ test("final answer: answer, steps, changes and footer in this order; HTML gets t
 	const withRow = composeAnswer({ answer: "Done.", trace: long, view: DEFAULT_VIEW, limit: 1000, rich: true });
 	assert.match(withRow.markdown, /<\/details>\n\n<tg-button-row><tg-button [^>]*data="ork:diff:0">Full diff<\/tg-button><\/tg-button-row>\n\n_m1 · /);
 	const full = composeAnswer({ answer: "All done.", trace, view: { ...DEFAULT_VIEW, verbose: "full" }, limit: 1000, rich: true });
-	assert.match(full.markdown, /<summary>1 step · write<\/summary>[\s\S]*_m1 · 5% · 4s_$/, "full keeps the fold for one call");
+	assert.match(full.markdown, /_m1 · 5% · 4s_\n\n<details><summary>1 step · write<\/summary>[\s\S]*<\/details>$/, "full keeps the fold for one call, last");
 	assert.deepEqual(withRow.diffs, [{ name: "b.ts.diff", text: big }]);
 	assert.deepEqual(withRow.documents, [], "no .diff document goes out by itself");
 });

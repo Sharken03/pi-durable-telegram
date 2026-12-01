@@ -624,7 +624,7 @@ export type ComposeInput = {
 };
 
 /**
- * The final message: reasoning fold (when shown), answer, steps fold, changes fold, Full diff buttons and footer; plus
+ * The final message: reasoning fold (when shown), answer, changes fold, Full diff buttons, footer and steps fold; plus
  * answer.md for a long answer.
  */
 export function composeAnswer(input: ComposeInput): Composed {
@@ -637,10 +637,11 @@ export function composeAnswer(input: ComposeInput): Composed {
 	const parts = [
 		view.reasoning ? reasoningFold(trace) : undefined,
 		long?.text,
-		stepsFold(trace, view.verbose),
 		changes.markdown,
 		changes.row,
 		footerLine(trace, input.limit, loneStep(trace, view.verbose)),
+		// Last, so an open list ends the message and needs no scroll back past it.
+		stepsFold(trace, view.verbose),
 	];
 	return { markdown: join(parts), documents, diffs: changes.diffs };
 }
