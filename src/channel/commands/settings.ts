@@ -77,7 +77,7 @@ export async function runVoice(scope: MessageScope, args: string): Promise<void>
 	await reply(scope, `Voice: ${wanted}.`);
 }
 
-const DIRECT_HELP = "/direct opus|sonnet [low|high], or /direct off";
+const DIRECT_HELP = "/direct opus|sonnet [low|high] [rc], or /direct off (rc: also in the Claude app)";
 
 /** `Direct: claude/opus, effort high, session w…`, or that the bot's model answers. */
 export function directLine(direct: DirectMode | undefined): string {
@@ -85,6 +85,7 @@ export function directLine(direct: DirectMode | undefined): string {
 	const parts: string[] = [direct.model, `effort ${direct.effort ?? "phone default"}`];
 	if (direct.worker !== undefined) parts.push(`session ${direct.worker}`);
 	if (direct.account !== undefined) parts.push(`account ${direct.account === "claude2" ? 2 : 1}`);
+	if (direct.rc === true) parts.push("Remote Control: also in the Claude app between answers");
 	return `Direct: ${parts.join(", ")}`;
 }
 
@@ -94,7 +95,11 @@ export function directLine(direct: DirectMode | undefined): string {
  */
 export async function runDirect(scope: MessageScope, args: string): Promise<void> {
 	if (!(await recordKey(scope.conversation, scope.key, BG, scope.updateId))) return;
-	const [name = "", level = "", ...rest] = args.trim().toLowerCase().split(/\s+/).filter(Boolean);
+	const [name = "", ...options] = args.trim().toLowerCase().split(/\s+/).filter(Boolean);
+	const levels = options.filter((each) => each === "low" || each === "high");
+	const level = levels[0] ?? "";
+	const rc = options.includes("rc");
+	const rest = options.filter((each) => each !== "rc" && each !== "low" && each !== "high");
 	if (name === "") {
 		await reply(scope, `${directLine((await stored(scope))?.direct)}. Use ${DIRECT_HELP}.`);
 		return;
@@ -107,15 +112,18 @@ export async function runDirect(scope: MessageScope, args: string): Promise<void
 		return;
 	}
 	const model = Object.hasOwn(DIRECT_MODELS, name) ? DIRECT_MODELS[name as keyof typeof DIRECT_MODELS] : undefined;
-	if (model === undefined || (level !== "" && level !== "low" && level !== "high") || rest.length > 0) {
+	if (model === undefined || levels.length > 1 || rest.length > 0) {
 		await reply(scope, `Unknown choice "${args.trim().slice(0, 30)}". Use ${DIRECT_HELP}.`);
 		return;
 	}
-	const wanted: DirectMode = { model, ...(level === "" ? {} : { effort: level as "low" | "high" }) };
+	const wanted: DirectMode = { model, ...(level === "" ? {} : { effort: level as "low" | "high" }), ...(rc ? { rc } : {}) };
 	let next = wanted;
 	await save(scope, (doc) => {
+		// The same model and effort keep the session; rc only changes where it is between answers.
 		const kept = doc.direct?.model === wanted.model && doc.direct?.effort === wanted.effort ? doc.direct : undefined;
-		next = kept ?? wanted;
+		next = kept === undefined ? wanted : { ...kept };
+		if (rc) next.rc = true;
+		else delete next.rc;
 		doc.direct = next;
 	});
 	await reply(scope, `${directLine(next)}. Messages in this topic go to Claude Code on the phone.`);

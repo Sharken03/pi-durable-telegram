@@ -1,6 +1,6 @@
 import type { Context } from "@earendil-works/chord";
 import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
-import { ChatInfo, ChatSettings, type ChatView, type Verbose, viewOf } from "../../channel/docs.ts";
+import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, type Verbose, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
 import { DELIVER_TASK, type DeliverTask } from "../../delivery/task.ts";
 import type { Logger } from "../../runtime/log.ts";
@@ -282,6 +282,42 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 	}
 
 	/**
+	 * `/direct … rc`: after a turn that ended normally, the session moves to the Claude app, where the user can go on.
+	 * The link is told once per session. The next message in the topic brings the session back. Never throws.
+	 */
+	async function toApp(
+		state: State,
+		runtime: Runtime,
+		worker: string,
+		status: WorkerView | undefined,
+		context: Context,
+	): Promise<{ session: string; url?: string } | undefined> {
+		const direct = (await runtime.snapshot(ChatSettings, runtime.conversationId, context))?.direct;
+		if (direct?.rc !== true || direct.worker !== worker || client === undefined || trouble(status?.status) !== undefined)
+			return undefined;
+		const names = (await runtime.snapshot(TopicNames, context))?.topics ?? {};
+		const title = state.chat === undefined ? undefined : names[chatKey(state.chat.chatId, state.chat.threadId)]?.name;
+		try {
+			const opened = await client.json<{ session: string; url?: string | null }>("open_in_app", {
+				worker_id: worker,
+				name: `Telegram: ${title ?? "main"}`.slice(0, 60),
+			});
+			const url = opened.url ?? undefined;
+			if (url !== undefined && url !== direct.appUrl && state.chat !== undefined) {
+				const where = state.chat.threadId === undefined ? {} : { threadId: state.chat.threadId };
+				await deps
+					.port()
+					.sendMessage(state.chat.chatId, `📱 Also in the Claude app: ${url}`, { silent: true, ...where })
+					.catch(() => undefined);
+			}
+			return { session: opened.session, ...(url === undefined ? {} : { url }) };
+		} catch (error) {
+			deps.log.warn("direct_app_failed", { worker, error: error instanceof Error ? error.message.slice(0, 200) : String(error) });
+			return undefined;
+		}
+	}
+
+	/**
 	 * A direct topic's answer: the turn's last text as the bot's own answers look, with folds and a footer. When the
 	 * account was used up, the turn goes on with the other account instead. Never throws.
 	 */
@@ -372,12 +408,20 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 					// A crash between the post and the commit posts the answer again on the rerun: twice, never lost.
 					const moved = await postDirect(state, runtime, task.input.worker, entry, status, view);
 					const session = typeof status?.session === "string" ? status.session : undefined;
+					const app = moved === undefined ? await toApp(state, runtime, task.input.worker, status, context) : undefined;
 					await runtime.commit(async (tx) => {
 						delete (await tx.doc(WorkerWatch, runtime.conversationId)).items[task.input.worker];
 						const settings = await tx.doc(ChatSettings, runtime.conversationId);
 						// Only while the topic still talks to this worker: /new or a new /direct choice has moved on.
 						if (settings.direct?.worker === task.input.worker) {
 							if (session !== undefined) settings.direct.session = session;
+							if (app !== undefined) {
+								delete settings.direct.worker;
+								settings.direct.session = app.session;
+								settings.direct.account = "claude2";
+								settings.direct.app = true;
+								if (app.url !== undefined) settings.direct.appUrl = app.url;
+							}
 							if (moved !== undefined) {
 								settings.direct.worker = moved.id;
 								settings.direct.account = moved.model.split("/", 1)[0] ?? "claude";
