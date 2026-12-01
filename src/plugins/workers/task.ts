@@ -68,6 +68,7 @@ export async function watchIn(
 	if (known !== undefined) {
 		// A watcher that waits for the worker's background jobs follows the new turn too.
 		known.task = item.task.slice(0, 500);
+		known.started = Date.now();
 		return;
 	}
 	doc.items[item.worker] = { ...item, task: item.task.slice(0, 500), started: Date.now() };
@@ -104,7 +105,7 @@ function accountName(provider: string): string {
 }
 
 /** Claude Code's words when the account's plan is used up; only a short answer can be that refusal. */
-const USED_UP = /hit your (?:weekly |usage |session )?limit|usage limit|out of (?:usage )?credits/i;
+const USED_UP = /hit your (?:[\w-]+ )?limit|usage limit|out of (?:usage )?credits/i;
 
 export function usedUp(answer: string): boolean {
 	return answer.length <= 400 && USED_UP.test(answer);
@@ -112,6 +113,23 @@ export function usedUp(answer: string): boolean {
 
 /** The task a direct turn has when the worker started it itself, after a background job ended. */
 const BACKGROUND_TASK = "[A background job ended]";
+
+/** What the other account gets for a turn the worker started itself, when the first account ran out in it. */
+const CONTINUE_TASK =
+	"Your Claude account ran out of usage in the middle of your turn. You now run on the other account, in the same " +
+	"conversation. Go on with the task from where you stopped.";
+
+/**
+ * The phone moved the worker to the other Claude account during this watch, because its own was used up: one line
+ * above the answer.
+ */
+export function switchNote(status: WorkerView | undefined, entry: Watched): string | undefined {
+	const at = status?.switched_at;
+	if (typeof at !== "number" || at * 1000 < entry.started || typeof status?.switched !== "string") return undefined;
+	const [from, to] = status.switched.split(":", 1)[0]?.split(" → ") ?? [];
+	const name = (model: string | undefined) => accountName((model ?? "").split("/", 1)[0] ?? "");
+	return `↪ Claude ${name(from)} was used up; ${name(to)} went on in the same conversation.`;
+}
 
 /** Every turn of a worker: the ones a message started and the ones it started itself. */
 function turnsOf(status: WorkerView | undefined): number {
@@ -280,7 +298,8 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 		try {
 			const name = (entry.model ?? "claude/opus").split("/").slice(1).join("/") || "opus";
 			const started = await client.json<{ id: string; model?: string }>("start_agent", {
-				task: entry.task,
+				// A turn the worker started itself has no message to send again.
+				task: entry.task === BACKGROUND_TASK ? CONTINUE_TASK : entry.task,
 				cwd: entry.cwd,
 				model: `claude/${name}`,
 				any_account: true,
@@ -367,7 +386,7 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 				problem:
 					moved !== undefined && "failed" in moved
 						? `⚠️ No other Claude account could take over: ${moved.failed.slice(0, 200)}`
-						: trouble(status?.status),
+						: (trouble(status?.status) ?? switchNote(status, entry)),
 				model: status?.model ?? entry.model,
 				effort: status?.effort,
 				ms: runtime.now() - entry.started,
@@ -454,12 +473,18 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 					await runtime.commit(async (tx) => {
 						const items = (await tx.doc(WorkerWatch, runtime.conversationId)).items;
 						const kept = waits ? items[task.input.worker] : undefined;
-						if (kept !== undefined) kept.task = BACKGROUND_TASK;
+						if (kept !== undefined) {
+							kept.task = BACKGROUND_TASK;
+							kept.started = Date.now();
+						}
 						else delete items[task.input.worker];
 						const settings = await tx.doc(ChatSettings, runtime.conversationId);
 						// Only while the topic still talks to this worker: /new or a new /direct choice has moved on.
 						if (settings.direct?.worker === task.input.worker) {
 							if (session !== undefined) settings.direct.session = session;
+							// The phone may have moved the worker to the other account.
+							const account = status?.model?.split("/", 1)[0];
+							if (account !== undefined && CLAUDE_ACCOUNTS.has(account)) settings.direct.account = account;
 							// The bot's model reads these turns after /direct off.
 							if (answer !== undefined && trouble(status?.status) === undefined)
 								settings.direct.log = pushTurn(settings.direct.log, entry.task, answer);

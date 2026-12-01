@@ -607,6 +607,35 @@ test("direct: a background job keeps the watch, and the turn the worker starts i
 	assert.equal(port.textsIn(CHAT).filter((text) => text.includes("Kørslerne er færdige")).length, 1, "posted once");
 });
 
+test("direct: when the phone moved the worker to the other account, the answer says so and the topic follows", async () => {
+	const fake = await fakeHomeAgent({
+		started: { model: "claude2/opus" },
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			agent_status: (args) => ({
+				id: args.worker_id,
+				status: "idle",
+				model: "claude/opus",
+				turns: 1,
+				switched: "claude2/opus → claude/opus: You've hit your 5-hour limit",
+				switched_at: Date.now() / 1000,
+			}),
+			agent_result: () => '<worker_log id="w1" status="idle" exit="None" cwd="/x">\nFærdig på konto 1\n</worker_log>',
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Direct: claude")));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "kør simuleringen"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Færdig på konto 1")), { what: "the answer" });
+	const answer = port.textsIn(CHAT).find((text) => text.includes("Færdig på konto 1")) ?? "";
+	assert.match(answer, /Claude account 2 was used up; account 1 went on in the same conversation/);
+	assert.equal(fake.calls.filter((call) => call.name === "start_agent").length, 1, "the bot started no second worker");
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/status"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => /Direct: .*account 1/.test(text)), { what: "the topic follows account 1" });
+});
+
 test("direct: a session the phone forgot starts again; a failed start is said in the topic; off gives the model back", async () => {
 	let starts = 0;
 	const fake = await fakeHomeAgent({

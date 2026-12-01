@@ -16,6 +16,9 @@ export type WorkerView = {
 	/** Background jobs the agent still runs, and the turns it started itself when one ended. */
 	background?: number;
 	wakes?: number;
+	/** The last move to the other Claude account, "claude2/opus → claude/opus: <why>", and when (seconds). */
+	switched?: string | null;
+	switched_at?: number | null;
 	usage?: { used?: number; size?: number | null } | null;
 };
 
