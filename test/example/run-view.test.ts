@@ -12,6 +12,7 @@ import {
 	longAnswer,
 	reasoningFold,
 	stepLine,
+	loneStep,
 	stepsFold,
 } from "../../src/delivery/run-view.ts";
 import { emptyTrace, type Step, type Trace } from "../../src/delivery/trace.ts";
@@ -98,7 +99,12 @@ test("steps fold: summary with count and names; calls in a row are one list, tex
 	assert.equal(stepsFold(trace, "off"), undefined);
 	assert.equal(stepsFold(traceOf("only text"), "on"), undefined, "no fold without calls");
 	assert.match(stepsFold(trace, "full") ?? "", /- ✅ `write \{"path":"a.ts"\}`\n {2}- Wrote `a\.ts`/);
-	const folded = stepsFold(traceOf(step("a", "read", {}, "ok", "x"), "text with </details> and <tg-button-row>"), "on") ?? "";
+	const one = traceOf(step("a", "read", {}, "ok", "x"), "text with </details> and <tg-button-row>");
+	assert.equal(stepsFold(one, "on"), undefined, "one call with on: no fold, the footer names it");
+	assert.equal(loneStep(one, "on"), "read");
+	assert.equal(loneStep(one, "full"), undefined);
+	assert.equal(loneStep(trace, "on"), undefined);
+	const folded = stepsFold(one, "full") ?? "";
 	assert.equal(folded.match(/<\/details>/g)?.length, 1, "model text cannot close the fold");
 });
 
@@ -241,7 +247,7 @@ test("final answer: answer, steps, changes and footer in this order; HTML gets t
 	const rich = composeAnswer({ answer: "All done.", trace, view: DEFAULT_VIEW, limit: 1000, rich: true });
 	const parts = rich.markdown.split("\n\n");
 	assert.equal(parts[0], "All done.");
-	assert.match(rich.markdown, /All done\.\n\n<details><summary>1 step · write<\/summary>[\s\S]*<\/details>\n\n<details><summary>Changes · 1 file \+1 −1<\/summary>[\s\S]*<\/details>\n\n_m1 · 5% · 4s_$/);
+	assert.match(rich.markdown, /All done\.\n\n<details><summary>Changes · 1 file \+1 −1<\/summary>[\s\S]*<\/details>\n\n_m1 · 5% · 4s · write_$/);
 	assert.deepEqual(composeAnswer({ answer: "All done.", trace, view: DEFAULT_VIEW, limit: 1000, rich: false }), {
 		markdown: "All done.",
 		documents: [],
@@ -256,6 +262,8 @@ test("final answer: answer, steps, changes and footer in this order; HTML gets t
 	const long = { ...trace, items: traceOf(step("b", "edit", { path: "b.ts" }, "ok", "ok", big)).items };
 	const withRow = composeAnswer({ answer: "Done.", trace: long, view: DEFAULT_VIEW, limit: 1000, rich: true });
 	assert.match(withRow.markdown, /<\/details>\n\n<tg-button-row><tg-button [^>]*data="ork:diff:0">Full diff<\/tg-button><\/tg-button-row>\n\n_m1 · /);
+	const full = composeAnswer({ answer: "All done.", trace, view: { ...DEFAULT_VIEW, verbose: "full" }, limit: 1000, rich: true });
+	assert.match(full.markdown, /<summary>1 step · write<\/summary>[\s\S]*_m1 · 5% · 4s_$/, "full keeps the fold for one call");
 	assert.deepEqual(withRow.diffs, [{ name: "b.ts.diff", text: big }]);
 	assert.deepEqual(withRow.documents, [], "no .diff document goes out by itself");
 });

@@ -287,10 +287,20 @@ export function reasoningFold(trace: Trace): string | undefined {
 	return fold("Reasoning", closeOpenFence(cutText(text, REASONING_MAX)));
 }
 
-/** All calls of the run and the full text between them; undefined without calls. */
+/**
+ * With verbose `on`, a run with one call has no steps fold: the footer names the call instead. The call's short name,
+ * or undefined when the fold shows the calls.
+ */
+export function loneStep(trace: Trace, verbose: Verbose): string | undefined {
+	const steps = stepsOf(trace);
+	const only = steps[0];
+	return verbose === "on" && steps.length === 1 && only !== undefined ? plain(shortName(only.name), 40) : undefined;
+}
+
+/** All calls of the run and the full text between them; undefined without calls, or for one call with verbose `on`. */
 export function stepsFold(trace: Trace, verbose: Verbose): string | undefined {
 	const steps = stepsOf(trace);
-	if (verbose === "off" || steps.length === 0) return undefined;
+	if (verbose === "off" || steps.length === 0 || loneStep(trace, verbose) !== undefined) return undefined;
 	const names = [...new Set(steps.map((step) => shortName(step.name)))];
 	const summary = `${steps.length} ${steps.length === 1 ? "step" : "steps"} · ${plain(names.join(", "), 80)}`;
 	if (verbose === "on") return fold(summary, compactBody(trace, steps.length));
@@ -523,8 +533,11 @@ function uniqueName(name: string, taken: Set<string>): string {
 	return candidate;
 }
 
-/** `model · effort (preset) · context % · time`; parts that are not known are left out, and the effort "off". */
-export function footerLine(trace: Trace, limit: number | undefined): string | undefined {
+/**
+ * `model · effort (preset) · context % · time · tool`; parts that are not known are left out, and the effort "off".
+ * `tool` is the run's one call when it has no steps fold (see loneStep).
+ */
+export function footerLine(trace: Trace, limit: number | undefined, tool?: string): string | undefined {
 	const parts: string[] = [];
 	const effort = trace.effort === undefined || trace.effort === "off" ? "" : ` · ${plain(trace.effort, 10)}`;
 	const preset = trace.preset === undefined ? "" : ` (${plain(trace.preset, 32)})`;
@@ -533,6 +546,7 @@ export function footerLine(trace: Trace, limit: number | undefined): string | un
 		parts.push(`${Math.round((trace.contextTokens / limit) * 100)}%`);
 	if (trace.startedAt !== undefined && trace.endedAt !== undefined && trace.endedAt >= trace.startedAt)
 		parts.push(elapsed(trace.endedAt - trace.startedAt));
+	if (tool !== undefined) parts.push(tool);
 	return parts.length === 0 ? undefined : `_${parts.join(" · ")}_`;
 }
 
@@ -626,7 +640,7 @@ export function composeAnswer(input: ComposeInput): Composed {
 		stepsFold(trace, view.verbose),
 		changes.markdown,
 		changes.row,
-		footerLine(trace, input.limit),
+		footerLine(trace, input.limit, loneStep(trace, view.verbose)),
 	];
 	return { markdown: join(parts), documents, diffs: changes.diffs };
 }

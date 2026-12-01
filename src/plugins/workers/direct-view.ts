@@ -1,6 +1,13 @@
 import type { ChatView, Verbose } from "../../channel/docs.ts";
 import { draftMarkdown } from "../../format/rich.ts";
-import { draftStatus, longAnswer, type OutDocument, reasoningFold, stepsFold } from "../../delivery/run-view.ts";
+import {
+	draftStatus,
+	longAnswer,
+	loneStep,
+	type OutDocument,
+	reasoningFold,
+	stepsFold,
+} from "../../delivery/run-view.ts";
 import type { Step, Trace, TraceItem } from "../../delivery/trace.ts";
 
 /** The phone's prefixes for a worker's thought and its short text; every other line is a tool call. */
@@ -72,8 +79,8 @@ export type DirectTurn = {
 	context?: number | undefined;
 };
 
-/** `claude/opus · high · 34s · 45k context`, with what is known. */
-export function directFooter(turn: DirectTurn): string | undefined {
+/** `claude/opus · high · 34s · 45k context · tool`, with what is known; `tool` as in footerLine. */
+export function directFooter(turn: DirectTurn, tool?: string): string | undefined {
 	const seconds = turn.ms === undefined ? undefined : Math.round(turn.ms / 1000);
 	const time = seconds === undefined ? undefined : seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 	const parts = [
@@ -82,6 +89,7 @@ export function directFooter(turn: DirectTurn): string | undefined {
 		time,
 		// The phone gives 0 while it has no reading yet: then nothing is said.
 		turn.context === undefined || turn.context <= 0 ? undefined : `${Math.max(1, Math.round(turn.context / 1000))}k context`,
+		tool,
 	].filter((part): part is string => part !== undefined && part !== "");
 	return parts.length === 0 ? undefined : `_${parts.join(" · ")}_`;
 }
@@ -102,7 +110,7 @@ export function directFinal(turn: DirectTurn, view: ChatView, rich: boolean): { 
 		rich && view.reasoning ? reasoningFold(trace) : undefined,
 		long.text,
 		rich ? stepsFold(trace, view.verbose) : undefined,
-		directFooter(turn),
+		directFooter(turn, rich ? loneStep(trace, view.verbose) : undefined),
 	];
 	const markdown = parts.filter((part): part is string => part !== undefined && part.trim() !== "").join("\n\n");
 	return { markdown, ...(long.document === undefined ? {} : { document: long.document }) };

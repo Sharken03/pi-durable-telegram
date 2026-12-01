@@ -58,13 +58,13 @@ test("T-draft-lines: the draft shows each call and the text between calls; the a
 	assert.match(draft.markdown, /^- ✅ `write: notes\.txt` · 2 lines$/m, "the bot's own short result");
 	release.open();
 	const answer = await waitFor(() => replyTo(port, 1), { what: "answer" });
-	assert.match(answer.text, /^Done\.\n\n<details><summary>1 step · write<\/summary>\n\nI write the file\.\n\n- ✅/);
+	assert.match(answer.text, /^Done\.\n\n<details><summary>Changes · /, "one call with verbose on: no steps fold");
 	assert.match(
 		answer.text,
 		/<details><summary>Changes · 1 file \+2 −0<\/summary>\n\n\*\*`notes\.txt`\*\* · new file, 2 lines\n\n<\/details>/,
 		"a new file is one line, with no diff",
 	);
-	assert.match(answer.text, /\n\n_faux-1 · \d+% · \d+s_$/, "the footer ends the answer");
+	assert.match(answer.text, /\n\n_faux-1 · \d+% · \d+s · write_$/, "the footer ends the answer and names the one call");
 	assert.equal(answer.silent, undefined, "an answer rings");
 	assert.ok(
 		port.drafts.some((d) => d.markdown.includes("_I write the file._")),
