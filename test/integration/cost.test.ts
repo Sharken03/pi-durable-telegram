@@ -139,9 +139,13 @@ test("/cost shows both Claude accounts and marks the one in use and the app's", 
 		"agy: Gemini 58%",
 	]);
 	assert.deepEqual(lines("Claude: 5h 10% (14:00) · 7d 20% (Fri 09:00)", "Claude 2: 5h 28% · 7d 14%").slice(1, 3), [
-		"Claude 1 (active): 5h 10% (14:00) · 7d 20% (Fri 09:00)",
-		"Claude 2 (app): 5h 28% · 7d 14%",
-	], "a spare account with room is shown too");
+		"Claude 1: 5h 10% (14:00) · 7d 20% (Fri 09:00)",
+		"Claude 2 (active, app): 5h 28% · 7d 14%",
+	], "account 2 goes first while it has room");
+	assert.deepEqual(lines("Claude: 5h 10% (14:00) · 7d 20%", "Claude 2: 5h 3% · 7d 97% (Sun 00:00)").slice(1, 3), [
+		"Claude 1 (active): 5h 10% (14:00) · 7d 20%",
+		"Claude 2 (app): 5h 3% · 7d 97% (Sun 00:00)",
+	], "account 1 when account 2 is used up");
 	assert.deepEqual(lines("Claude: 5h 96% (13:10) · 7d 50%", "Claude 2: 5h 100% (16:39) · 7d 14%").slice(1, 3), [
 		"Claude 1: 5h 96% (13:10) · 7d 50%",
 		"Claude 2 (app): 5h 100% (16:39) · 7d 14%",

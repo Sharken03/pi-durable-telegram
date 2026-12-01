@@ -43,6 +43,8 @@ export async function runCost(scope: MessageScope): Promise<void> {
 /** The phone skips a Claude account from this share of a plan window on (its priority_plan_floor of 5 %). */
 const PLAN_FULL = 95;
 const CLAUDE_ACCOUNTS = ["claude", "claude_2"] as const;
+/** The order the phone tries the accounts in: its priority setting names account 2 first. */
+const CLAUDE_PICK_ORDER = ["claude_2", "claude"] as const;
 
 /** A Claude line's two windows: `Claude 2: 5h 28% (16:39) · 7d 14% (Sat 23:59)`; undefined when it has no numbers. */
 function windows(line: string): { percent: number; reset?: string }[] | undefined {
@@ -55,11 +57,14 @@ function windows(line: string): { percent: number; reset?: string }[] | undefine
 
 /**
  * The Claude part of /cost: both accounts, as the phone wrote them. "active" marks the account the phone's agents use
- * now (the first with room, as the phone picks it); "app" marks account 2, which the Claude app is signed in to.
+ * now (the first with room in CLAUDE_PICK_ORDER, as the phone picks it); "app" marks account 2, which the Claude app
+ * is signed in to.
  */
 function claudeLines(byAccount: Readonly<Map<string, string>>): string[] {
 	const lines = CLAUDE_ACCOUNTS.map((account) => ({ account, text: byAccount.get(account) ?? MISSING[account] ?? account }));
-	const active = lines.find((line) => windows(line.text)?.every((window) => window.percent < PLAN_FULL));
+	const active = CLAUDE_PICK_ORDER.map((account) => lines.find((line) => line.account === account)).find(
+		(line) => line !== undefined && windows(line.text)?.every((window) => window.percent < PLAN_FULL),
+	);
 	return lines.map((line) => {
 		const marks = [...(line === active ? ["active"] : []), ...(line.account === "claude_2" ? ["app"] : [])];
 		const body = line.text.replace(/^Claude(?: 2)?:\s*/, "");
