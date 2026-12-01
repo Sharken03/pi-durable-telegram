@@ -151,3 +151,26 @@ Two runs per variant (R6: three runs of Flash low, two of Flash high, after the 
 Result: Flash low is as reliable as the larger models on these cases and among the fastest. It stays the default.
 Before cabc0c7 every model failed R6: the rule for a part's subfolder must be in the tool text, not only in AGENTS.md.
 
+
+## Direct mode: Opus high against Flash low, 1/12-2026
+
+Eight real chat messages from 29-30/11, run again through Claude Code (`claude -p`, Opus, effort high, account 2,
+read-only) in the topic's folder, and compared with the answers Flash low gave in the chat.
+
+| Case | Flash low | Opus high | Better |
+|---|---|---|---|
+| K65 price, Proshop + Pricerunner | 23 s, matched the user's switch type from the chat | 58 s, found a cheaper US layout | equal |
+| Wolford near Hørsholm | 119 s, "Wunderwear has Wolford" without a source | 65 s, found the Wolford shop in Lyngby, marks what is unconfirmed | Opus |
+| hide the chat list on a tablet | 12 s, named Forkgram Split (the user took it) | 24 s, no fork | Flash |
+| Christmas markets 22-23/12 | 11 s | 95 s, same answer, more sources checked | equal |
+| Airthings update stops at 32 % | 15 s | 27 s, splits the vendor's words from its guesses | equal |
+| dryer F66 | 27 s, Miele, the filter bought in September | 105 s, the exact model and the earlier warning from the house files | Opus |
+| joint account to April 2027 | 27 s | 58 s, flags the oven payment that may come from this account | Opus (data had changed) |
+| boiler offset, new radiators | 45 s, sent the work to an Opus worker | 118 s, the full analysis itself | equal (Flash hands off) |
+
+- Opus high is more careful: it says what it checked and what it guesses, and it reads the project files deeper.
+- Flash low is 2 to 9 times faster and as good on plain searches; it knows the chat's earlier turns, while direct
+  mode starts from the Claude session only.
+- Cost: Flash about $0.01 per answer. Opus about $0.43 per answer at API prices; on the plan the 8 runs used about
+  20 % of account 2's 5-hour window and 2 % of its week.
+- Recommendation: Flash low stays the default; `/direct opus high` in topics that need analysis of files or data.
