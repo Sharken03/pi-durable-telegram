@@ -9,7 +9,7 @@ import { ChatMap, StopResume } from "../../src/channel/docs.ts";
 import { CHAT, newFaux, startTestAgent, tempDir } from "../helpers/agent.ts";
 import { waitFor } from "../helpers/env.ts";
 import { FakeTelegram } from "../helpers/fake-telegram.ts";
-import { lastUserText, toolCall, untilAborted } from "../helpers/faux-steps.ts";
+import { gate, gated, lastUserText, toolCall, untilAborted } from "../helpers/faux-steps.ts";
 import { textUpdate } from "../helpers/updates.ts";
 
 const cleanups: (() => Promise<void>)[] = [];
@@ -31,7 +31,10 @@ const replyTo = (port: FakeTelegram, messageId: number) =>
 test("T-stop-steered: a message steered into the run that /stop ends is submitted again and answered", async () => {
 	const faux = newFaux();
 	const { t, port, dir } = await setup(faux);
-	const flag = join(dir, "work", "go");
+	const note = join(dir, "work", "note.txt");
+	writeFileSync(note, "ok\n");
+	// This bot has no shell: the first step waits on a gate, so the second message arrives while the run is busy.
+	const release = gate();
 	let answeredText = "";
 	// After the tool, the run streams until /stop; once the stop is in the transcript, the next request answers.
 	const afterTool: FauxResponseFactory = (context, options, state, model) => {
@@ -41,7 +44,7 @@ test("T-stop-steered: a message steered into the run that /stop ends is submitte
 		return fauxAssistantMessage("answer for next");
 	};
 	faux.setResponses([
-		toolCall("bash", { command: `while [ ! -f ${flag} ]; do sleep 0.05; done; echo ok` }),
+		gated(release.promise, () => toolCall("read", { path: note })),
 		afterTool,
 		afterTool,
 		afterTool,
@@ -52,7 +55,7 @@ test("T-stop-steered: a message steered into the run that /stop ends is submitte
 	await waitFor(run, { what: "run" });
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "next"));
 	await waitFor(async () => ((await t.agent.harness.snapshot(LiveDoc, id as never, BG))?.run ? true : undefined));
-	writeFileSync(flag, "1");
+	release.open();
 	await waitFor(async () => ((await run())?.inputs.length ?? 0) >= 2, { what: "steered into the run" });
 
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/stop"));
