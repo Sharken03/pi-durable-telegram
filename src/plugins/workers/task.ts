@@ -1,5 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
+import { pushTurn } from "../../channel/direct-carry.ts";
 import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, type Verbose, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
 import { DELIVER_TASK, type DeliverTask } from "../../delivery/task.ts";
@@ -328,8 +329,8 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 		entry: Watched,
 		status: WorkerView | undefined,
 		view: ChatView,
-	): Promise<{ id: string; model: string } | undefined> {
-		if (state.chat === undefined || state.chat.chatId === 0 || client === undefined) return undefined;
+	): Promise<{ moved?: { id: string; model: string }; answer?: string }> {
+		if (state.chat === undefined || state.chat.chatId === 0 || client === undefined) return {};
 		const log = await client.call("agent_result", { worker_id: worker, lines: 200, last_only: true }).catch(
 			(error: unknown) => `(the answer could not be read: ${error instanceof Error ? error.message : String(error)})`,
 		);
@@ -337,7 +338,7 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 		const moved = await otherAccount(entry, status, unframe(log));
 		if (moved !== undefined && "id" in moved) {
 			await deps.port().sendMessage(state.chat.chatId, moved.note, { silent: true, ...where }).catch(() => undefined);
-			return { id: moved.id, model: moved.model };
+			return { moved: { id: moved.id, model: moved.model } };
 		}
 		const turn = await turnOf(worker);
 		const rich = deps.rich === true;
@@ -362,7 +363,7 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 		} catch (error) {
 			deps.log.warn("direct_answer_failed", { worker, ...telegramErrorSummary(error) });
 		}
-		return undefined;
+		return { answer: unframe(log) };
 	}
 
 	return defineTask<Input, State, null>({
@@ -406,7 +407,7 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 				if (status !== undefined && !draft) await showProgress(state, task.input.worker, status, runtime.now(), true, verbose);
 				if (entry?.direct === true) {
 					// A crash between the post and the commit posts the answer again on the rerun: twice, never lost.
-					const moved = await postDirect(state, runtime, task.input.worker, entry, status, view);
+					const { moved, answer } = await postDirect(state, runtime, task.input.worker, entry, status, view);
 					const session = typeof status?.session === "string" ? status.session : undefined;
 					const app = moved === undefined ? await toApp(state, runtime, task.input.worker, status, context) : undefined;
 					await runtime.commit(async (tx) => {
@@ -415,6 +416,9 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 						// Only while the topic still talks to this worker: /new or a new /direct choice has moved on.
 						if (settings.direct?.worker === task.input.worker) {
 							if (session !== undefined) settings.direct.session = session;
+							// The bot's model reads these turns after /direct off.
+							if (answer !== undefined && trouble(status?.status) === undefined)
+								settings.direct.log = pushTurn(settings.direct.log, entry.task, answer);
 							if (app !== undefined) {
 								delete settings.direct.worker;
 								settings.direct.session = app.session;

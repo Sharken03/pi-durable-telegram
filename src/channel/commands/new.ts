@@ -2,6 +2,7 @@ import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { InboxDoc, LiveDoc } from "@earendil-works/pi-durable";
 import { truncate } from "../../format/escape.ts";
 import { newDirect } from "../direct.ts";
+import { ChatSettings } from "../docs.ts";
 import { recordKey } from "../intake.ts";
 import { type MessageScope, reply } from "../scope.ts";
 import { withoutTimeStamp } from "../time-stamp.ts";
@@ -25,6 +26,10 @@ export async function runNew(scope: MessageScope): Promise<void> {
 	const dropped = await pending(scope);
 	await scope.conversation.abort(BG);
 	await scope.conversation.reset(undefined, BG);
+	// A fresh context starts without the turns of a paused direct session.
+	await scope.conversation.commit(async (tx) => {
+		delete (await tx.doc(ChatSettings, scope.conversation.id)).pausedDirect;
+	}, BG);
 	await reply(scope, newReply(dropped));
 }
 

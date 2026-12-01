@@ -9,6 +9,7 @@ import { phoneClient, WORKER_TASK, watchIn } from "../plugins/workers/task.ts";
 import { errorSummary, type Logger } from "../runtime/log.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
 import type { TelegramPort } from "../telegram/port.ts";
+import { talkSince, withCarry } from "./direct-carry.ts";
 import { ChatInfo, ChatSettings, type DirectMode } from "./docs.ts";
 import { recordIn } from "./intake.ts";
 import { type ChannelRuntime, type CommandScope, type MessageScope, reply } from "./scope.ts";
@@ -142,6 +143,9 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 							const path = await upload(client, cwd, input.file);
 							text = `[attachment] ${input.file.kind} saved on the phone at ${path}\n${text}`.trim();
 						}
+						// The first message after /direct again also tells what was said with the bot's model meanwhile.
+						if (direct.carryFrom !== undefined)
+							text = withCarry(await talkSince(runtime, direct.carryFrom, context), text);
 						done = await deliver(client, direct, cwd, text);
 						const note = DELIVERY_NOTES[done.delivery ?? ""];
 						if (note !== undefined) await tell(input, note);
@@ -158,6 +162,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 						if (doc.direct?.model === direct.model && doc.direct.effort === direct.effort) {
 							doc.direct.worker = done.id;
 							delete doc.direct.app;
+							delete doc.direct.carryFrom;
 							if (done.model !== undefined) doc.direct.account = done.model.split("/", 1)[0];
 						}
 						await watchIn(tx, runtime.registry, runtime.conversationId, {
@@ -235,7 +240,10 @@ export async function newDirect(scope: CommandScope): Promise<boolean> {
 			delete doc.direct.account;
 			delete doc.direct.app;
 			delete doc.direct.appUrl;
+			delete doc.direct.log;
+			delete doc.direct.carryFrom;
 		}
+		delete doc.pausedDirect;
 	}, BG);
 	await reply(scope, "New Claude Code session: the next message starts it. The old session is kept on the phone.");
 	return true;
@@ -266,4 +274,36 @@ export async function directDraftScope(
 		key: `tg:${chatId}:stop:${updateId}`,
 		...(info.threadId === undefined ? {} : { threadId: info.threadId }),
 	};
+}
+
+/**
+ * /direct off: stop the topic's Claude Code worker, close its Claude app session, and keep the session as paused, so
+ * `/direct` again goes on with it and the bot's model can read its last turns. True when there was a session to keep.
+ */
+export async function pauseDirect(scope: CommandScope): Promise<boolean> {
+	const direct = (await scope.rt.harness.snapshot(ChatSettings, scope.conversation.id, BG))?.direct;
+	const client = phoneClient();
+	if (direct?.worker !== undefined && client !== undefined) {
+		await client.json("stop_agent", { worker_id: direct.worker }).catch((error: unknown) => {
+			scope.rt.log.warn("direct_stop_failed", { worker: direct.worker, error: errorSummary(error) });
+		});
+	}
+	if (direct?.app === true && direct.session !== undefined && client !== undefined) {
+		await client.json("close_in_app", { session: direct.session }).catch((error: unknown) => {
+			scope.rt.log.warn("direct_app_close_failed", { error: errorSummary(error) });
+		});
+	}
+	const last = (await scope.conversation.entries({ order: "descending" }, 1, undefined, BG)).items[0];
+	let kept = false;
+	await scope.conversation.commit(async (tx) => {
+		const doc = await tx.doc(ChatSettings, scope.conversation.id);
+		const now = doc.direct;
+		delete doc.direct;
+		if (now?.session === undefined) return;
+		const { worker: _worker, app: _app, appUrl: _url, carryFrom: _carry, ...paused } = now;
+		// No entry yet: the talk after it starts at the first entry.
+		doc.pausedDirect = { ...paused, afterEntry: last === undefined ? 0 : Number(last.id) };
+		kept = true;
+	}, BG);
+	return kept;
 }

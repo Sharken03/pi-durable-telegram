@@ -35,6 +35,7 @@ import { runHelp } from "./commands/start-help.ts";
 import { runStatus } from "./commands/status.ts";
 import { runStop } from "./commands/stop.ts";
 import { Buttons, ChatSettings, DEFAULT_VOICE, messageKey, type VoiceLanguage } from "./docs.ts";
+import { handbackText } from "./direct-carry.ts";
 import { admitDirect, directDraftScope } from "./direct.ts";
 import { draftScope } from "./draft-stop.ts";
 import { admit, type DuplicateReason, knownAs } from "./intake.ts";
@@ -198,13 +199,23 @@ function detach(scope: Pick<MessageScope, "rt">, name: string, work: () => Promi
 	);
 }
 
+/** The last direct turns for the bot's model, once after `/direct off`; undefined when there are none to hand back. */
+async function handbackOf(scope: MessageScope): Promise<string | undefined> {
+	const paused = (await scope.rt.harness.snapshot(ChatSettings, scope.conversation.id, BG))?.pausedDirect;
+	if (paused === undefined || paused.handedBack === true || (paused.log?.length ?? 0) === 0) return undefined;
+	return handbackText(paused.model, paused.log ?? []);
+}
+
 /** Admit the message for a model run, with its send time first; true when this call admitted it (false: a duplicate). */
 async function admitContent(scope: MessageScope, text: string): Promise<boolean> {
 	const marker = forwardMarker(scope.message);
 	const body = (marker === undefined ? text : `${marker}\n${text}`) + (await replyContext(scope));
 	if (await isDirect(scope)) return admitDirect(scope, { text: body });
 	const note = await choiceNote(scope.rt, scope.conversation);
-	const content = withTimeStamp(body, new Date(scope.message.date * 1000), { note });
+	const handback = await handbackOf(scope);
+	const content = withTimeStamp(handback === undefined ? body : `${handback}\n\n${body}`, new Date(scope.message.date * 1000), {
+		note,
+	});
 	const input = {
 		chatId: scope.chatId,
 		messageId: scope.messageId,
@@ -213,6 +224,12 @@ async function admitContent(scope: MessageScope, text: string): Promise<boolean>
 		...(scope.threadId === undefined ? {} : { threadId: scope.threadId }),
 	};
 	const result = await admit(scope.conversation, scope.rt.deliver, input, BG, scope.updateId);
+	if (handback !== undefined && result === "admitted") {
+		await scope.conversation.commit(async (tx) => {
+			const paused = (await tx.doc(ChatSettings, scope.conversation.id)).pausedDirect;
+			if (paused !== undefined) paused.handedBack = true;
+		}, BG);
+	}
 	if (result === "admitted") scope.rt.log.info("message_admitted", { chat: scope.chatId, message: scope.messageId });
 	else logDuplicate(scope, "admitted_concurrently");
 	return result === "admitted";

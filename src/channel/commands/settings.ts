@@ -4,6 +4,7 @@ import {
 	DEFAULT_VOICE,
 	DIRECT_MODELS,
 	type DirectMode,
+	type PausedDirect,
 	type StoredSettings,
 	VERBOSE_LEVELS,
 	VOICE_LANGUAGES,
@@ -11,6 +12,7 @@ import {
 	type VoiceLanguage,
 	viewOf,
 } from "../docs.ts";
+import { pauseDirect } from "../direct.ts";
 import { recordKey } from "../intake.ts";
 import { type MessageScope, reply } from "../scope.ts";
 
@@ -105,10 +107,13 @@ export async function runDirect(scope: MessageScope, args: string): Promise<void
 		return;
 	}
 	if (name === "off") {
-		await save(scope, (doc) => {
-			delete doc.direct;
-		});
-		await reply(scope, "Direct: off. The bot's model answers in this topic again.");
+		const paused = await pauseDirect(scope);
+		await reply(
+			scope,
+			paused
+				? "Direct: off. The bot's model answers in this topic again and reads Claude Code's last turns. /direct opus goes on with the same Claude Code session."
+				: "Direct: off. The bot's model answers in this topic again.",
+		);
 		return;
 	}
 	const model = Object.hasOwn(DIRECT_MODELS, name) ? DIRECT_MODELS[name as keyof typeof DIRECT_MODELS] : undefined;
@@ -121,7 +126,8 @@ export async function runDirect(scope: MessageScope, args: string): Promise<void
 	await save(scope, (doc) => {
 		// The same model and effort keep the session; rc only changes where it is between answers.
 		const kept = doc.direct?.model === wanted.model && doc.direct?.effort === wanted.effort ? doc.direct : undefined;
-		next = kept === undefined ? wanted : { ...kept };
+		next = kept === undefined ? (doc.direct === undefined ? resumed(wanted, doc.pausedDirect) : wanted) : { ...kept };
+		delete doc.pausedDirect;
 		if (rc) next.rc = true;
 		else delete next.rc;
 		doc.direct = next;
@@ -131,6 +137,21 @@ export async function runDirect(scope: MessageScope, args: string): Promise<void
 
 function stored(scope: MessageScope) {
 	return scope.rt.harness.snapshot(ChatSettings, scope.conversation.id, BG);
+}
+
+/**
+ * Direct mode again after `/direct off`: the paused session goes on, also with another model or effort, and its first
+ * message carries what was said with the bot's model since.
+ */
+function resumed(wanted: DirectMode, paused: PausedDirect | undefined): DirectMode {
+	if (paused?.session === undefined) return wanted;
+	return {
+		...wanted,
+		session: paused.session,
+		...(paused.account === undefined ? {} : { account: paused.account }),
+		...(paused.log === undefined ? {} : { log: paused.log }),
+		...(paused.afterEntry === undefined ? {} : { carryFrom: paused.afterEntry }),
+	};
 }
 
 async function save(scope: MessageScope, change: (doc: StoredSettings) => void) {

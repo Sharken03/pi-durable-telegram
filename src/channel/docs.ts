@@ -1,5 +1,6 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import type { DirectTurn } from "./direct-carry.ts";
 import { defineDoc } from "@earendil-works/pi-durable";
 
 /** Telegram chat/topic key → durable conversation id; old chat-only keys keep their original history. */
@@ -182,6 +183,17 @@ export type DirectMode = {
 	app?: boolean;
 	/** The app link last told in the topic, so it is told once per session. */
 	appUrl?: string;
+	/** The last turns, newest last: the bot's model reads them after `/direct off`. */
+	log?: DirectTurn[];
+	/** The bot's entry id at `/direct off`: the first message after `/direct` again carries the talk after it. */
+	carryFrom?: number;
+};
+/** Direct mode that `/direct off` paused: `/direct` again goes on with its session. */
+export type PausedDirect = DirectMode & {
+	/** The bot's last entry id when direct mode went off. */
+	afterEntry?: number;
+	/** The bot's model has read the last direct turns. */
+	handedBack?: boolean;
 };
 export type ChatView = { verbose: Verbose; reasoning: boolean };
 export const DEFAULT_VIEW: ChatView = { verbose: "on", reasoning: false };
@@ -201,6 +213,8 @@ export type StoredSettings = {
 	voice?: VoiceLanguage;
 	/** Direct mode (`/direct`); absent: the bot's own model answers. */
 	direct?: DirectMode;
+	/** Direct mode that `/direct off` paused; `/new` drops it. */
+	pausedDirect?: PausedDirect;
 };
 
 export const ChatSettings = defineDoc<StoredSettings>({

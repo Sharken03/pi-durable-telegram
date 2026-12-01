@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, test } from "node:test";
+import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
 import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpers/agent.ts";
 import { waitFor } from "../helpers/env.ts";
@@ -788,4 +789,57 @@ test("direct rc: after an answer the session moves to the Claude app, and the ne
 	assert.equal(back?.args.task, "tilbage");
 	await waitFor(() => fake.calls.filter((call) => call.name === "open_in_app").length === 2, { what: "the app again" });
 	assert.equal(port.textsIn(CHAT).filter((text) => text.startsWith("📱")).length, 1, "the link is told once");
+});
+
+test("direct off and on: the bot's model reads the last direct turns, and Claude Code goes on with its session and reads the talk between", async () => {
+	const SESSION = "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d";
+	let starts = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: () => {
+				starts += 1;
+				return { id: `w${starts}`, cwd: "/c", model: "claude/opus", status: "running" };
+			},
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "claude/opus", session: SESSION }),
+			agent_result: () => "<worker_log>\nOpus siger 42\n</worker_log>",
+			stop_agent: (args) => ({ id: args.worker_id, status: "stopped" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port, faux } = await directSetup(fake);
+	const flashSaw: string[] = [];
+	faux.setResponses([
+		(context) => {
+			flashSaw.push(lastUserText(context.messages));
+			return fauxAssistantMessage("Flash svarer 7");
+		},
+	]);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "hvad er svaret?"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Opus siger 42")), { what: "Opus' answer" });
+	// The log is stored in the same commit that ends the watch; wait for the worker's watch to end.
+	await waitFor(async () => (await t.agent.harness.inspect(BG)).tasks.every((task) => task.record.kind !== "tg.worker"), {
+		what: "the watch to end",
+	});
+
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/direct off"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("same Claude Code session")), { what: "off reply" });
+	assert.ok(fake.calls.some((call) => call.name === "stop_agent" && call.args.worker_id === "w1"));
+
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "og hvad mener du?"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Flash svarer 7")), { what: "Flash's answer" });
+	assert.match(flashSaw[0] ?? "", /User: hvad er svaret\?\nClaude Code: Opus siger 42/);
+	assert.match(flashSaw[0] ?? "", /og hvad mener du\?$/);
+
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 5, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 6, "videre"));
+	await waitFor(() => fake.calls.filter((call) => call.name === "start_agent").length === 2, { what: "the second start" });
+	const again = fake.calls.filter((call) => call.name === "start_agent")[1];
+	assert.equal(again?.args.resume_session, SESSION);
+	const task = String(again?.args.task);
+	assert.match(task, /User: og hvad mener du\?/);
+	assert.match(task, /Bot: Flash svarer 7/);
+	assert.doesNotMatch(task, /hvad er svaret/, "only the talk after /direct off");
+	assert.match(task, /\nvidere$/);
 });
