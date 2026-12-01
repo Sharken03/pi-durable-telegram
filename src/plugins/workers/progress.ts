@@ -13,6 +13,9 @@ export type WorkerView = {
 	effort?: string | null;
 	session?: string | null;
 	turn_active?: boolean;
+	/** Background jobs the agent still runs, and the turns it started itself when one ended. */
+	background?: number;
+	wakes?: number;
 	usage?: { used?: number; size?: number | null } | null;
 };
 

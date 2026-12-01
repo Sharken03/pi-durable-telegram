@@ -571,6 +571,42 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 	assert.equal(faux.state.callCount, 0, "the bot's model was never asked");
 });
 
+test("direct: a background job keeps the watch, and the turn the worker starts itself when it ends is posted", async () => {
+	// The first turn ends with one background job; later the job ends and the worker answers by itself.
+	let phase = 0;
+	let polls = 0;
+	const fake = await fakeHomeAgent({
+		started: { model: "claude/opus" },
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			agent_status: (args) => {
+				polls++;
+				if (phase === 0) return { id: args.worker_id, status: "idle", model: "claude/opus", turns: 1, wakes: 0, background: 1 };
+				if (phase === 1) return { id: args.worker_id, status: "idle", model: "claude/opus", turns: 1, wakes: 0, background: 1 };
+				return { id: args.worker_id, status: "idle", model: "claude/opus", turns: 1, wakes: 1, background: 0 };
+			},
+			agent_result: () =>
+				`<worker_log id="w1" status="idle" exit="None" cwd="/x">\n${phase === 0 ? "Jeg venter på kørslerne" : "Kørslerne er færdige"}\n</worker_log>`,
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Direct: claude/opus")));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "kør simuleringen"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Jeg venter på kørslerne")), { what: "the first answer" });
+	phase = 1;
+	const before = polls;
+	await waitFor(() => polls > before + 2, { what: "the watch goes on while the job runs" });
+	assert.ok(!port.textsIn(CHAT).some((text) => text.includes("færdige")), "nothing new while the job runs");
+	phase = 2;
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Kørslerne er færdige")), { what: "the woken answer" });
+	const after = polls;
+	await new Promise((resolve) => setTimeout(resolve, 600));
+	assert.ok(polls <= after + 1, "the watch ends when no job is left");
+	assert.equal(port.textsIn(CHAT).filter((text) => text.includes("Kørslerne er færdige")).length, 1, "posted once");
+});
+
 test("direct: a session the phone forgot starts again; a failed start is said in the topic; off gives the model back", async () => {
 	let starts = 0;
 	const fake = await fakeHomeAgent({

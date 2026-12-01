@@ -45,6 +45,11 @@ type State = {
 	/** A direct turn: the last live draft sent, and when "typing" was last shown. */
 	draft?: string;
 	typed?: number;
+	/**
+	 * A direct turn ended while the worker still ran background jobs: its turns plus wakes then. The watcher stays and
+	 * posts the next turn, which the worker starts itself when a job ends, or the user starts with a message.
+	 */
+	seen?: number;
 };
 type Runtime = TaskRuntime<Input, State, null, object>;
 
@@ -59,7 +64,12 @@ export async function watchIn(
 	item: Omit<Watched, "started">,
 ): Promise<void> {
 	const doc = await tx.doc(WorkerWatch, conversationId);
-	if (Object.hasOwn(doc.items, item.worker)) return;
+	const known = Object.hasOwn(doc.items, item.worker) ? doc.items[item.worker] : undefined;
+	if (known !== undefined) {
+		// A watcher that waits for the worker's background jobs follows the new turn too.
+		known.task = item.task.slice(0, 500);
+		return;
+	}
 	doc.items[item.worker] = { ...item, task: item.task.slice(0, 500), started: Date.now() };
 	await tx.createTask(
 		registry.task(WORKER_TASK) as unknown as WorkerTask,
@@ -98,6 +108,14 @@ const USED_UP = /hit your (?:weekly |usage |session )?limit|usage limit|out of (
 
 export function usedUp(answer: string): boolean {
 	return answer.length <= 400 && USED_UP.test(answer);
+}
+
+/** The task a direct turn has when the worker started it itself, after a background job ended. */
+const BACKGROUND_TASK = "[A background job ended]";
+
+/** Every turn of a worker: the ones a message started and the ones it started itself. */
+function turnsOf(status: WorkerView | undefined): number {
+	return (status?.turns ?? 0) + (status?.wakes ?? 0);
 }
 
 /** A direct turn is polled at least this often, so its draft reads as live text. */
@@ -397,6 +415,27 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 				const entry = Object.hasOwn(watched, task.input.worker) ? watched[task.input.worker] : undefined;
 				// A direct topic in a rich chat shows its turn as a live draft; the HTML progress message is for the rest.
 				const draft = entry?.direct === true && deps.rich === true;
+				if (state.seen !== undefined && entry?.direct === true && status === undefined) {
+					// The phone did not answer: ask again later rather than end or post.
+					await runtime.sleepUntil(runtime.now() + pollMs, state, context);
+					return;
+				}
+				if (state.seen !== undefined && entry?.direct === true && status !== undefined && !isActive(status)) {
+					const settings = await runtime.snapshot(ChatSettings, runtime.conversationId, context);
+					const left = settings?.direct?.worker === task.input.worker && (status?.background ?? 0) > 0;
+					if (turnsOf(status) === state.seen) {
+						if (left) {
+							await runtime.sleepUntil(runtime.now() + pollMs, state, context);
+							return;
+						}
+						// The jobs ended without a new turn, or the topic moved on: nothing more comes.
+						await runtime.commit(async (tx) => {
+							delete (await tx.doc(WorkerWatch, runtime.conversationId)).items[task.input.worker];
+							return { status: "terminal", outcome: { status: "completed", result: null } };
+						}, context);
+						return;
+					}
+				}
 				if (status !== undefined && isActive(status)) {
 					if (entry?.direct === true) state = await showDirect(state, runtime, task.input.worker, verbose);
 					if (!draft) state = await showProgress(state, task.input.worker, status, runtime.now(), false, verbose);
@@ -410,8 +449,13 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 					const { moved, answer } = await postDirect(state, runtime, task.input.worker, entry, status, view);
 					const session = typeof status?.session === "string" ? status.session : undefined;
 					const app = moved === undefined ? await toApp(state, runtime, task.input.worker, status, context) : undefined;
+					// Background jobs that will wake the worker: keep watching for the answer they bring.
+					const waits = moved === undefined && app === undefined && (status?.background ?? 0) > 0;
 					await runtime.commit(async (tx) => {
-						delete (await tx.doc(WorkerWatch, runtime.conversationId)).items[task.input.worker];
+						const items = (await tx.doc(WorkerWatch, runtime.conversationId)).items;
+						const kept = waits ? items[task.input.worker] : undefined;
+						if (kept !== undefined) kept.task = BACKGROUND_TASK;
+						else delete items[task.input.worker];
 						const settings = await tx.doc(ChatSettings, runtime.conversationId);
 						// Only while the topic still talks to this worker: /new or a new /direct choice has moved on.
 						if (settings.direct?.worker === task.input.worker) {
@@ -438,8 +482,13 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 								});
 							}
 						}
+						if (kept !== undefined) return undefined;
 						return { status: "terminal", outcome: { status: "completed", result: null } };
 					}, context);
+					if (waits && Object.hasOwn((await runtime.snapshot(WorkerWatch, runtime.conversationId, context))?.items ?? {}, task.input.worker)) {
+						const next: State = { phase: "poll", due: 0, seen: turnsOf(status), ...(state.chat === undefined ? {} : { chat: state.chat }) };
+						await runtime.sleepUntil(runtime.now() + pollMs, next, context);
+					}
 					return;
 				}
 				await runtime.commit(async (tx) => {
