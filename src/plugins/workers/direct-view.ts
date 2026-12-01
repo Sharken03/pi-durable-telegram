@@ -21,6 +21,9 @@ const NAMES: Record<string, { name: string; key?: string }> = {
 	websearch: { name: "web_search" },
 };
 
+/** Claude Code's own bookkeeping calls: not steps the user needs to see. */
+const HIDDEN = new Set(["toolsearch", "todowrite", "exitplanmode"]);
+
 /** One phone line (`Read: src/a.ts`) as a settled call. */
 function stepOf(line: string, index: number): Step {
 	const cut = line.indexOf(":");
@@ -42,7 +45,7 @@ export function traceOfLines(lines: readonly string[]): Trace {
 	lines.forEach((line, index) => {
 		if (line.startsWith(THINKS)) reasoning.push(line.slice(THINKS.length));
 		else if (line.startsWith(SAYS)) items.push({ kind: "text", text: line.slice(SAYS.length) });
-		else items.push({ kind: "call", step: stepOf(line, index) });
+		else if (!HIDDEN.has((line.split(":", 1)[0] ?? "").trim().toLowerCase())) items.push({ kind: "call", step: stepOf(line, index) });
 	});
 	return { items, reasoning };
 }
@@ -77,7 +80,8 @@ export function directFooter(turn: DirectTurn): string | undefined {
 		turn.model,
 		turn.effort ?? undefined,
 		time,
-		turn.context === undefined ? undefined : `${Math.round(turn.context / 1000)}k context`,
+		// The phone gives 0 while it has no reading yet: then nothing is said.
+		turn.context === undefined || turn.context <= 0 ? undefined : `${Math.max(1, Math.round(turn.context / 1000))}k context`,
 	].filter((part): part is string => part !== undefined && part !== "");
 	return parts.length === 0 ? undefined : `_${parts.join(" · ")}_`;
 }

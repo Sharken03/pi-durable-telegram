@@ -101,7 +101,9 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 			...(direct.effort === undefined ? {} : { effort: direct.effort }),
 			...(direct.session === undefined ? {} : { resume_session: direct.session }),
 		});
-		return started;
+		// A new session's first turn: the phone may call it "steer" while it starts, but nothing ran before it.
+		const { delivery: _first, ...fresh } = started;
+		return fresh;
 	}
 
 	async function tell(input: DirectInput, text: string): Promise<void> {
