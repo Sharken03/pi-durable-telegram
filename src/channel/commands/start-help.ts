@@ -13,7 +13,7 @@ export function helpText(voice: boolean, presets: readonly Preset[] = []): strin
 		"/m is short for /model and /t for /think. /model provider/model and /think <level> choose directly.",
 		"Photos and documents are saved to inbox/ and I can look at them. I can send files back.",
 		voice ? "Voice messages are transcribed." : "Voice messages are off (no DEEPGRAM_API_KEY).",
-		"Messages sent while I work are queued and answered in order.",
+		"Messages sent while I work join the running turn at its next step; one sent while I write the answer comes next.",
 		"An error has Retry and Stop buttons. A long answer also comes as answer.md; a long diff has a Full diff button.",
 	].join("\n");
 }
