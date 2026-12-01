@@ -1,14 +1,25 @@
 import { type Stt, SttError, type SttErrorKind, type SttLanguage, type Transcript } from "./stt.ts";
 
-const ENDPOINT = "https://api.deepgram.com/v1/listen?model=nova-3&smart_format=true";
+export const DEFAULT_DEEPGRAM_MODEL = "nova-3";
+
+/**
+ * The prerecorded endpoint for `model` (`DEEPGRAM_MODEL`; nova-2 keeps profanity, nova-3 masks some). The language
+ * part is added per request (`languageQuery`).
+ */
+export function deepgramEndpoint(model: string = DEFAULT_DEEPGRAM_MODEL): string {
+	return `https://api.deepgram.com/v1/listen?model=${encodeURIComponent(model)}&smart_format=true`;
+}
 const TIMEOUT_MS = 60_000;
 
 type DeepgramResponse = {
 	results?: { channels?: { detected_language?: string; alternatives?: { transcript?: string }[] }[] };
 };
 
-/** Deepgram prerecorded transcription (nova-3, smart formatting): a fixed language, or detection from a list or from all. */
-export function createDeepgramStt(apiKey: string, fetchImpl: typeof fetch = fetch, endpoint = ENDPOINT): Stt {
+/**
+ * Deepgram prerecorded transcription (nova-3 by default, smart formatting): a fixed language, or detection from a list
+ * or from all.
+ */
+export function createDeepgramStt(apiKey: string, fetchImpl: typeof fetch = fetch, endpoint = deepgramEndpoint()): Stt {
 	return {
 		async transcribe(bytes, mime, signal, language): Promise<Transcript> {
 			const combined = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]);

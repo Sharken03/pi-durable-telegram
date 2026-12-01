@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
-import { type FauxProviderHandle, fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
+import { type FauxProviderHandle, type FauxResponseFactory, fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
 import { ChatMap, chatKey, TopicNames } from "../../src/channel/docs.ts";
 import { TelegramUnknown } from "../../src/telegram/errors.ts";
 import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpers/agent.ts";
 import { waitFor } from "../helpers/env.ts";
 import { FakeTelegram } from "../helpers/fake-telegram.ts";
-import { gate, lastToolResult, observe, textOf, toolCall } from "../helpers/faux-steps.ts";
+import { gate, lastToolResult, lastUserText, observe, textOf, toolCall } from "../helpers/faux-steps.ts";
 import { mediaUpdate, textUpdate, topicUpdate } from "../helpers/updates.ts";
 
 const A = 41;
@@ -24,6 +24,17 @@ async function setup(faux: FauxProviderHandle, config: Record<string, string> = 
 	const t = await startTestAgent({ dir, faux, port, config });
 	cleanups.push(cleanup, () => t.close());
 	return { t, port };
+}
+
+/** Whether the request offers the `helper` tool: the parent does, a helper does not. */
+function offersHelper(messages: readonly Message[]): boolean {
+	const tools = new Set<string>();
+	for (const message of messages) {
+		if (message.role !== "system") continue;
+		for (const tool of message.toolsAdded ?? []) tools.add(tool.name);
+		for (const tool of message.toolsRemoved ?? []) tools.delete(tool.name);
+	}
+	return tools.has("helper");
 }
 
 function topicInstructions(messages: readonly Message[]): string {
@@ -297,23 +308,29 @@ test("topic names: helpers have no automatic naming nudge and cannot consume the
 	const faux = newFaux();
 	let helperInstructions = "";
 	let helperError = false;
-	faux.setResponses([
-		toolCall("helper", { task: "try to name this topic automatically" }),
-		observe(
-			(messages) => {
-				helperInstructions = topicInstructions(messages);
-			},
-			toolCall("telegram_rename_topic", { name: "Helper's unwanted title", automatic: true }),
-		),
-		observe((messages) => {
-			helperError = lastToolResult(messages)?.isError === true;
-		}, fauxAssistantMessage("helper declined")),
-		fauxAssistantMessage("parent finished"),
-	]);
+	// The parent and its helper run at the same time: each step routes by whether the request offers `helper`.
+	const step: FauxResponseFactory = (context) => {
+		const { messages } = context;
+		const result = lastToolResult(messages);
+		const last = messages.at(-1);
+		if (offersHelper(messages)) {
+			if (last?.role === "toolResult") return fauxAssistantMessage("parent finished");
+			if (lastUserText(messages).startsWith("[helper ")) return fauxAssistantMessage("noted");
+			return toolCall("helper", { task: "try to name this topic automatically" });
+		}
+		if (last?.role === "toolResult") {
+			helperError = result?.isError === true;
+			return fauxAssistantMessage("helper declined");
+		}
+		helperInstructions = topicInstructions(messages);
+		return toolCall("telegram_rename_topic", { name: "Helper's unwanted title", automatic: true });
+	};
+	faux.setResponses(Array.from({ length: 8 }, () => step));
 	const { t, port } = await setup(faux, { PI_PLUGINS: "helpers" });
 	await created(t, A, "New topic", true);
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "delegate this task", { threadId: A }));
 	await answered(port, "parent finished");
+	await waitFor(() => helperError, { what: "the helper's refused rename" });
 	assert.doesNotMatch(helperInstructions, AUTO_NUDGE);
 	assert.equal(helperError, true);
 	assert.equal(port.count("renameTopic"), 0);

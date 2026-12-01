@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
 	AssistantEntry,
@@ -27,6 +27,7 @@ import { flattenFolds, hasCallbackButtons, shortenButtonsData, splitRich, stripB
 import { errorSummary } from "../runtime/log.ts";
 import { classifyTelegramError, isBadRequest, telegramErrorSummary } from "../telegram/errors.ts";
 import type { InlineButton, TelegramPort } from "../telegram/port.ts";
+import { checkAnswer, quietAnswer } from "./answer-check.ts";
 import { finalReplyText } from "./final-text.ts";
 import { stallsQueue, unansweredText } from "./outcome.ts";
 import { withPlainFallback } from "./preview.ts";
@@ -86,7 +87,14 @@ type Job = {
  */
 export async function sendPhase(task: Task, runtime: Runtime, context: Context, deps: DeliveryDeps): Promise<void> {
 	const job: Job = { task, runtime, context, deps, port: deps.port() };
-	let state = task.state.checkpoint;
+	let state: SendState | undefined = task.state.checkpoint;
+	state = await checkAnswer(
+		job,
+		state,
+		(id) => answerText(job, id),
+		(next) => save(job, next),
+	);
+	if (state === undefined) return;
 	let chunks = await renderOutcome(job, state);
 	while (state.sent < chunks.length) {
 		const next = await deliverChunk(job, state.sent, chunks[state.sent] as Piece, state);
@@ -107,14 +115,22 @@ async function renderOutcome(job: Job, state: SendState): Promise<Piece[]> {
 	return outcome.reason === "aborted" && preview !== undefined ? [{ ...plainChunk(STOPPED_TEXT), silent: true }] : [];
 }
 
-/** The answer with its folds and footer as messages, then answer.md for a long answer. */
-async function renderAnswer(job: Job, state: SendState, outcome: Extract<Outcome, { kind: "answer" }>) {
+/**
+ * The answer with its folds and footer as messages, then answer.md for a long answer. None when a `keepQuiet` hook
+ * keeps it unsent; rich mode applies `prepareAnswer` hooks to the answer text.
+ */
+async function renderAnswer(job: Job, state: SendState, outcome: Extract<Outcome, { kind: "answer" }>): Promise<Piece[]> {
 	const entry = await job.runtime.entry(AssistantEntry, outcome.entryId as never, job.context);
+	const text = finalReplyText(entry?.model?.[0]);
+	if (await quietAnswer(job, state, text ?? EMPTY_TEXT)) {
+		job.deps.log.info("quiet_answer_kept", { chat: job.task.input.chatId, entry: outcome.entryId });
+		return [];
+	}
 	const rich = job.deps.rich === true;
 	// HTML shows the answer only, so it needs no trace.
 	const trace = rich ? { ...(await traceOf(job, outcome)) } : emptyTrace();
 	if (state.endedAt !== undefined) trace.endedAt = state.endedAt;
-	const answer = finalReplyText(entry?.model?.[0]);
+	const answer = text === undefined || !rich || job.deps.hooks === undefined ? text : job.deps.hooks.prepareAnswer(text);
 	const empty = answer === undefined && (!rich || stepsOf(trace).length === 0);
 	const { provider, model } = trace;
 	const known = provider !== undefined && model !== undefined;
@@ -153,10 +169,16 @@ async function traceOf(job: Job, outcome: Extract<Outcome, { kind: "answer" }>):
 	return trace;
 }
 
+async function answerText(job: Job, entryId: number): Promise<string> {
+	const entry = await job.runtime.entry(AssistantEntry, entryId as never, job.context);
+	return finalReplyText(entry?.model?.[0]) ?? EMPTY_TEXT;
+}
+
 /** Rich messages up to `htmlFrom`, Telegram HTML from there on (buttons as labels); HTML only without rich mode. */
 function answerChunks(text: string, rich: boolean, htmlFrom: number | undefined): Chunk[] {
 	if (!rich) return splitForTelegram(text);
-	const parts = splitRich(shortenButtonsData(text));
+	// A line `===PART===` (from a `prepareAnswer` hook or the agent) starts a new message.
+	const parts = text.split(/\n*^===PART===$\n*/m).flatMap((piece) => splitRich(shortenButtonsData(piece)));
 	const from = Math.min(htmlFrom ?? parts.length, parts.length);
 	const html = splitForTelegram(flattenFolds(stripButtons(parts.slice(from).join("\n\n"))));
 	return [...parts.slice(0, from).map((markdown) => ({ rich: markdown, html: "", plain: markdown })), ...html];

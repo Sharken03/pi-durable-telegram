@@ -75,6 +75,8 @@ test("a helper inherits the originating topic when sending a file", async () => 
 	const step: FauxResponseFactory = (context) => {
 		const last = context.messages.at(-1);
 		if (last?.role === "toolResult") return fauxAssistantMessage("File sent");
+		// The helper runs on its own and wakes the parent with its report when done.
+		if (lastUserText(context.messages).startsWith("[helper ")) return fauxAssistantMessage("Helper done");
 		return hasHelper(context.messages)
 			? toolCall("helper", { task: "send artifact.txt" })
 			: toolCall("telegram_send_file", { path: join(dir, "work", "artifact.txt") });
@@ -84,7 +86,7 @@ test("a helper inherits the originating topic when sending a file", async () => 
 	cleanups.push(() => t.close());
 	await writeFile(join(dir, "work", "artifact.txt"), "example artifact\n");
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "delegate", { threadId: 41 }));
-	await waitFor(() => port.textsIn(CHAT).includes("File sent"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Helper done")), { what: "the helper's report" });
 	const sent = port.created(CHAT).filter((m) => m.kind === "document");
 	assert.equal(sent.length, 1);
 	assert.equal(sent[0]?.threadId, 41);

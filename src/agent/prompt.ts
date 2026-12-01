@@ -6,23 +6,28 @@ const MAX_INSTRUCTIONS_BYTES = 64 * 1024;
 const HTML_ANSWERS =
 	"Answers are shown in Telegram: keep them compact, use simple Markdown (bold, italic, code, code blocks, links), no tables.";
 
-/** Rich mode: what Telegram renders, and how to offer a choice as buttons. */
-export const RICH_ANSWERS = `Answers are shown in Telegram as rich messages: Markdown with headings, tables, task lists (- [ ]), code blocks and <details><summary>…</summary>…</details> folds. Keep them compact.
-When the user has to choose (yes or no, a few options), end the answer with one short question line, then buttons:
+const RICH_INTRO =
+	"Answers are shown in Telegram as rich messages: Markdown with headings, tables, task lists (- [ ]), code blocks and <details><summary>…</summary>…</details> folds. Keep them compact.";
+
+/** Rich mode: how to offer a choice as buttons; an owner's `choicesGuide` hook replaces it. */
+export const DEFAULT_CHOICES_GUIDE = `When the user has to choose (yes or no, a few options, the next step), end the answer with one short question line, then buttons:
 <tg-button-row><tg-button type="callback_data" data="Yes, update it">Yes</tg-button><tg-button type="callback_data" data="No, not now">No</tg-button></tg-button-row>
 - A tap arrives as the user's next message with exactly the data text: write data in the user's words and language, as a reply that makes sense on its own, never a code.
 - data is at most 64 bytes (about 60 Latin or 30 Cyrillic letters); labels are one or two words; 1-4 buttons, one row per decision. Rows are independent: a tap disables only its own row, so one message may ask several questions.
 - url and copy_text buttons also exist: <tg-button type="url" url="https://…">Open</tg-button>, <tg-button type="copy_text" text="…">Copy</tg-button>.
 - The user may type an answer instead of tapping; treat both the same. No buttons on answers that ask nothing.`;
 
-export function preambleText(workdir: string | undefined, rich = false): string {
+/** Rich mode: what Telegram renders, and how to offer a choice as buttons. */
+export const RICH_ANSWERS = `${RICH_INTRO}\n${DEFAULT_CHOICES_GUIDE}`;
+
+export function preambleText(workdir: string | undefined, rich = false, choicesGuide?: string): string {
 	return [
 		"You are a personal coding agent. The user talks to you through a private Telegram chat.",
 		`Your working directory is ${workdir ?? "the service's working directory"}. You have read, write and edit tools for the files in it; paths outside it are refused. You have no shell and cannot run commands.`,
 		"Each user message starts with a line such as [2026-11-26 17:50 CET · effort high · preset fast]: the local date, time and zone when the user sent it, then your effort level and preset at that time, when there are any.",
 		"Files the user sends are saved under inbox/ in the working directory; the message tells you the path. Read images, PDF files and Office files (docx, xlsx, pptx) with the read tool.",
 		"Use the telegram_send_file tool to send a file from the workspace to the user.",
-		rich ? RICH_ANSWERS : HTML_ANSWERS,
+		rich ? (choicesGuide === undefined ? RICH_ANSWERS : `${RICH_INTRO}\n${choicesGuide.trim()}`) : HTML_ANSWERS,
 		"A tool call interrupted by a restart may already have taken effect: check the current state before repeating it.",
 	].join("\n");
 }
@@ -67,12 +72,21 @@ function wrap(path: string, body: string): string {
  * appearing or disappearing. A model switch changes only the model section: pi-durable appends the new text as a
  * system message, and the prompt before it stays the same. The effort level is in the user message's stamp instead.
  */
-export function createPromptExtension(options: { instructionsPath: string; rich?: boolean }): Extension {
+export function createPromptExtension(options: {
+	instructionsPath: string;
+	rich?: boolean;
+	/** Read per request: the owner's choices guide (`ChannelHooks.choicesGuide`), or undefined for the default. */
+	choicesGuide?: () => string | undefined;
+}): Extension {
 	const instructions = createInstructionsReader(options.instructionsPath);
 	return defineExtension({
 		name: "prompt",
 		sections: [
-			section("preamble", (input) => preambleText(input.agent.cwd ?? input.env?.cwd, options.rich), { tag: false }),
+			section(
+				"preamble",
+				(input) => preambleText(input.agent.cwd ?? input.env?.cwd, options.rich, options.choicesGuide?.()),
+				{ tag: false },
+			),
 			section("agents_md", () => instructions(), { tag: false }),
 			section("model", (input) => modelText(input.agent.model)),
 		],

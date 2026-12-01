@@ -1,6 +1,7 @@
 import { defineExtension, type Extension, type Harness, section } from "@earendil-works/pi-durable";
 import type { CompactReportTask } from "../delivery/compact-report.ts";
 import type { DeliverTask } from "../delivery/task.ts";
+import { createHelperTask } from "../plugins/helper-task.ts";
 import type { DirectTask } from "./direct.ts";
 import { createReminderTask } from "../plugins/reminders/task.ts";
 import { createWorkerTask } from "../plugins/workers/task.ts";
@@ -14,8 +15,8 @@ import { createSetProjectTool } from "./set-project.ts";
 import { createTopicNameSection, type TopicNamesMode } from "./topic-names.ts";
 
 /**
- * The durable part of the channel: its task definitions and Telegram file/topic tools. The reminder and worker tasks
- * are here, not in their plugins, so tasks left behind by a plugin that is now off never block startup.
+ * The durable part of the channel: its task definitions and Telegram file/topic tools. The reminder, helper and worker
+ * tasks are here, not in their plugins, so tasks left behind by a plugin that is now off never block startup.
  */
 export function createTelegramExtension(options: {
 	deliver: DeliverTask;
@@ -51,6 +52,7 @@ export function createTelegramExtension(options: {
 			options.compactReport,
 			options.direct,
 			createReminderTask(options.allowed),
+			createHelperTask(options.allowed),
 			createWorkerTask({ port: options.port, log: options.log, rich: options.rich === true }),
 		],
 		tools: [sendFile, renameTopic, createSetProjectTool({ phoneProjects: options.phoneProjects }),

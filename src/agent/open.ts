@@ -1,5 +1,6 @@
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import type { AuthContext, MutableModels } from "@earendil-works/pi-ai";
 import { type ConversationId, createRegistry, Harness } from "@earendil-works/pi-durable";
@@ -8,8 +9,10 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { FileCredentialStore } from "../auth/credential-store.ts";
 import { RESERVED } from "../channel/commands/list.ts";
 import { createTelegramChannel, type TelegramChannel } from "../channel/create.ts";
+import { ChannelHookSet } from "../channel/hooks.ts";
 import type { Config } from "../config/schema.ts";
-import { createDeepgramStt } from "../media/deepgram.ts";
+import { createDeepgramStt, deepgramEndpoint } from "../media/deepgram.ts";
+import { createOpenAiStt, withFallback } from "../media/openai-stt.ts";
 import type { Stt } from "../media/stt.ts";
 import { type LoadedPlugins, loadPlugins, type PluginReport } from "../plugins/load.ts";
 import { cancelReminderTask } from "../plugins/reminders/task.ts";
@@ -81,7 +84,9 @@ export async function openAgent(config: Config, deps: OpenAgentDeps = {}): Promi
 		hasAuth: async (provider) => (await models.checkAuth(provider)) !== undefined,
 	});
 	for (const warning of warnings) log.warn("model_choice_skipped", { reason: warning });
+	const hooks = new ChannelHookSet();
 	const channel = createTelegramChannel({
+		hooks,
 		botToken: config.botToken,
 		allowedUserIds: config.allowedUserIds,
 		workdir: config.workdir,
@@ -115,7 +120,11 @@ export async function openAgent(config: Config, deps: OpenAgentDeps = {}): Promi
 	const extra = optional({ programPath: deps.programPath, vision });
 	registry.install(createWorkspaceTools({ workdir: config.workdir, readRoots, cacheDir, ...extra }));
 	registry.install(
-		createPromptExtension({ instructionsPath: config.instructionsPath, rich: config.telegramRich === "auto" }),
+		createPromptExtension({
+			instructionsPath: config.instructionsPath,
+			rich: config.telegramRich === "auto",
+			choicesGuide: () => hooks.choicesGuide(),
+		}),
 	);
 	registry.install(createEmptyAnswerExtension());
 	registry.install(channel.extension);
@@ -133,6 +142,7 @@ export async function openAgent(config: Config, deps: OpenAgentDeps = {}): Promi
 	const taken = new Set([...names, ...snapshot.sections().map((entry) => `section:${entry.section.key}`)]);
 	let harness: Harness;
 	const base = {
+		telegram: { port: () => channel.port, rich: channel.rich },
 		cancelReminder: (conversationId: ConversationId, id: string, context: Context) =>
 			cancelReminderTask(harness, conversationId, id, context),
 		env,
@@ -141,6 +151,7 @@ export async function openAgent(config: Config, deps: OpenAgentDeps = {}): Promi
 		log,
 		models,
 		now: deps.now ?? Date.now,
+		channel: (registered: Parameters<ChannelHookSet["register"]>[0]) => hooks.register(registered),
 	};
 	const plugins = await loadPlugins(pluginList, base, taken, (extension) => registry.install(extension));
 	report = plugins.report;
@@ -185,7 +196,28 @@ async function defaultModels(config: Config, authContext: AuthContext | undefine
 }
 
 function sttFor(config: Config): Stt | undefined {
-	return config.deepgramApiKey === undefined ? undefined : createDeepgramStt(config.deepgramApiKey);
+	const deepgram =
+		config.deepgramApiKey === undefined
+			? undefined
+			: createDeepgramStt(config.deepgramApiKey, fetch, deepgramEndpoint(config.deepgramModel));
+	const openaiKey = config.openaiSttApiKey ?? readKeyFile(config.openaiSttKeyFile);
+	if (openaiKey === undefined) return deepgram;
+	const openai = createOpenAiStt(openaiKey, {
+		...(config.openaiSttModel === undefined ? {} : { model: config.openaiSttModel }),
+		...(config.sttLanguage === undefined ? {} : { language: config.sttLanguage }),
+	});
+	return withFallback(openai, deepgram);
+}
+
+/** A key file's trimmed content, or undefined when it is unset, missing or empty. */
+function readKeyFile(path: string | undefined): string | undefined {
+	if (path === undefined) return undefined;
+	try {
+		const key = readFileSync(path, "utf8").trim();
+		return key === "" ? undefined : key;
+	} catch {
+		return undefined;
+	}
 }
 
 /** Refuse to run when unfinished tasks have no registered definition: they would stay blocked forever. */

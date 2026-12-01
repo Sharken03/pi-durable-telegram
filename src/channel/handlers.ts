@@ -14,7 +14,7 @@ import {
 	otherNote,
 } from "../media/attachments.ts";
 import { heifBrand, isPdf, isZip } from "../media/sniff.ts";
-import { type Stt, SttError, type SttLanguage, sttFailureText } from "../media/stt.ts";
+import { type Stt, SttError, type SttLanguage, sttFailureText, type Transcript } from "../media/stt.ts";
 import { openZip } from "../media/zip.ts";
 import { isFatalHarnessError } from "../runtime/fatal.ts";
 import { errorSummary } from "../runtime/log.ts";
@@ -327,7 +327,10 @@ async function handleVoice(scope: MessageScope): Promise<void> {
 	const voice = attachmentOf(scope.message);
 	const stt = scope.rt.stt;
 	if (voice === undefined || stt === undefined) {
-		return handleAttachment(scope, "No transcript: speech-to-text is not configured (DEEPGRAM_API_KEY).");
+		return handleAttachment(
+			scope,
+			"No transcript: speech-to-text is not configured (OPENAI_STT_API_KEY or DEEPGRAM_API_KEY).",
+		);
 	}
 	if ((voice.fileSize ?? 0) > scope.rt.downloadLimit) return handleAttachment(scope);
 	const result = await transcribe(scope, stt, voice.fileId, voice.mime ?? "audio/ogg");
@@ -338,21 +341,60 @@ async function handleVoice(scope: MessageScope): Promise<void> {
 		await reply(scope, `🎙 ${truncate(result.text, 4000)}`);
 }
 
-/** What Deepgram is asked for, per `/voice`: Danish (the default), Danish or English, or English. */
+/** What the speech service is asked for, per `/voice`: Danish (the default), Danish or English, or English. */
 export function sttLanguage(voice: VoiceLanguage | undefined): SttLanguage {
 	const wanted = voice ?? DEFAULT_VOICE;
 	return wanted === "da-en" ? { detect: ["da", "en"] } : { fixed: wanted };
 }
 
-/** The transcript, or the reason there is none. */
+/** Pause before the second download attempt of a voice message. */
+export const VOICE_RETRY_MS = 3000;
+
+/**
+ * The transcript, or the reason there is none. A failed Bot API download (not one that is too big) is tried once more;
+ * when both fail, or the speech service fails, the `voiceFallback` hooks get the same message.
+ */
 async function transcribe(scope: MessageScope, stt: Stt, fileId: string, mime: string) {
+	let lastError: unknown;
+	for (let attempt = 1; attempt <= 2; attempt++) {
+		const result = await transcribeOnce(scope, stt, fileId, mime, attempt);
+		if (result.ok) return result.value;
+		lastError = result.error;
+		if (!result.retry || attempt === 2) break;
+		await new Promise((resolve) => setTimeout(resolve, VOICE_RETRY_MS));
+	}
+	const fallback = await voiceFallback(scope);
+	if (fallback !== undefined) return fallback;
+	return lastError instanceof SttError ? sttFailureText(lastError.kind) : "the audio could not be downloaded.";
+}
+
+type Attempted = { ok: true; value: Transcript | string } | { ok: false; error: unknown; retry: boolean };
+
+async function transcribeOnce(
+	scope: MessageScope,
+	stt: Stt,
+	fileId: string,
+	mime: string,
+	attempt: number,
+): Promise<Attempted> {
 	try {
 		const bytes = await downloadToMemory({ port: scope.rt.port, fileId, limit: scope.rt.downloadLimit });
 		const settings = await scope.rt.harness.snapshot(ChatSettings, scope.conversation.id, BG);
 		const transcript = await stt.transcribe(bytes, mime, AbortSignal.timeout(90_000), sttLanguage(settings?.voice));
-		return transcript.text === "" ? "no speech was recognized." : transcript;
+		return { ok: true, value: transcript.text === "" ? "no speech was recognized." : transcript };
 	} catch (error) {
-		scope.rt.log.warn("voice_failed", { chat: scope.chatId, error: errorSummary(error) });
-		return error instanceof SttError ? sttFailureText(error.kind) : "the audio could not be downloaded.";
+		scope.rt.log.warn("voice_failed", { chat: scope.chatId, attempt, error: errorSummary(error) });
+		const retry = error instanceof DownloadError && !/too big/.test(error.message);
+		return { ok: false, error, retry };
 	}
+}
+
+async function voiceFallback(scope: MessageScope): Promise<Transcript | undefined> {
+	const message = scope.message;
+	if (message === undefined || scope.rt.hooks.size === 0) return undefined;
+	const voice = { chatId: scope.chatId, messageId: message.message_id, date: message.date };
+	const fallback = await scope.rt.hooks.voiceFallback(voice);
+	if (fallback !== undefined)
+		scope.rt.log.info("voice_fallback_ok", { chat: scope.chatId, message: message.message_id });
+	return fallback;
 }

@@ -12,6 +12,7 @@ import type { Logger } from "../runtime/log.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
 import type { TelegramPort } from "../telegram/port.ts";
 import type { ConversationDirectory } from "./conversations.ts";
+import type { ChannelHookSet } from "./hooks.ts";
 
 /** Everything the update handlers and commands use once the channel has started. */
 export type ChannelRuntime = {
@@ -24,6 +25,8 @@ export type ChannelRuntime = {
 	/** The phone's projects directory: a chat's `/project` is a path inside it. */
 	readonly phoneProjects: string;
 	readonly stt: Stt | undefined;
+	/** The owner's channel hooks (`ctx.channel()` in plugins). */
+	readonly hooks: ChannelHookSet;
 	readonly models: Models | undefined;
 	readonly contextCap: number | undefined;
 	readonly model: ModelRef;

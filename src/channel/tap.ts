@@ -1,5 +1,5 @@
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
-import type { Conversation } from "@earendil-works/pi-durable";
+import type { Conversation, TaskId } from "@earendil-works/pi-durable";
 import type { CallbackQuery } from "grammy/types";
 import { DIFF_DATA, diffFor } from "../delivery/run-view.ts";
 import { RETRY_DATA, STOP_DATA } from "../delivery/send-phase.ts";
@@ -8,11 +8,12 @@ import { contextLine, markChosen } from "../format/rich.ts";
 import { isFatalHarnessError } from "../runtime/fatal.ts";
 import { errorSummary } from "../runtime/log.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
+import { APPROVAL_KEY, ApprovalDecision, parseApprovalData } from "./approval.ts";
 import { choiceNote, handlePanelTap, isPanelData } from "./commands/model.ts";
 import { FILES_DATA, handleFilesTap } from "./commands/files.ts";
 import { handleReminderTap, REMIND_CANCEL_DATA } from "./commands/reminders.ts";
 import { runStop } from "./commands/stop.ts";
-import { Buttons, Diffs, Retries, rememberButtons } from "./docs.ts";
+import { Buttons, ChatInfo, Diffs, Retries, rememberButtons } from "./docs.ts";
 import { admit, admitIn } from "./intake.ts";
 import type { ChannelRuntime } from "./scope.ts";
 import { withoutTimeStamp, withTimeStamp } from "./time-stamp.ts";
@@ -38,6 +39,8 @@ export async function handleTap(rt: ChannelRuntime, query: CallbackQuery): Promi
 	if (query.data === undefined || message === undefined || message.date === 0) return;
 	const chatId = message.chat.id;
 	const messageId = message.message_id;
+	const approval = parseApprovalData(query.data);
+	if (approval !== undefined) return approvalTap(rt, approval, chatId, messageId);
 	const threadId = callbackThread(message);
 	const conversation = await rt.directory.get(chatId, BG, threadId);
 	const tap: ErrorTap = { chatId, messageId, queryId: query.id, ...(threadId === undefined ? {} : { threadId }) };
@@ -87,6 +90,27 @@ export async function handleTap(rt: ChannelRuntime, query: CallbackQuery): Promi
 
 function callbackThread(message: NonNullable<CallbackQuery["message"]>): number | undefined {
 	return "message_thread_id" in message ? message.message_thread_id : undefined;
+}
+
+/**
+ * A gate's button wakes the parked `ask_approval` call; the call itself marks the message, and nothing is admitted.
+ * Only a gate of this chat counts: the call's conversation (the chat's own or a helper's) must belong to it.
+ */
+async function approvalTap(
+	rt: ChannelRuntime,
+	approval: { taskId: TaskId; allow: boolean },
+	chatId: number,
+	messageId: number,
+): Promise<void> {
+	const task = await rt.harness.getTask(approval.taskId, BG);
+	const owner = task === undefined ? undefined : await rt.harness.snapshot(ChatInfo, task.conversationId, BG);
+	if (owner?.chatId !== chatId) {
+		rt.log.warn("approval_tap_foreign", { chat: chatId, message: messageId });
+		return;
+	}
+	const value = { allow: approval.allow };
+	const result = await rt.harness.signal(approval.taskId, ApprovalDecision, APPROVAL_KEY, value, BG);
+	rt.log.info("approval_tap", { chat: chatId, message: messageId, result });
 }
 
 /** Mark the tapped button and disable the other choices of its row; failures are logged, never thrown. */

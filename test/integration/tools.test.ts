@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { type FauxProviderHandle, fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
+import { probeImage } from "../../src/agent/tools/image-probe.ts";
 import { ChatMap } from "../../src/channel/docs.ts";
 import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpers/agent.ts";
 import { waitFor } from "../helpers/env.ts";

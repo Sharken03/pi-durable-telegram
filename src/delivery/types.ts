@@ -1,7 +1,8 @@
-import type { JsonValue } from "@earendil-works/chord";
+import type { JsonValue } from "@earendil-works/chord/json";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { Harness, ModelRef } from "@earendil-works/pi-durable";
 import type { ChatView } from "../channel/docs.ts";
+import type { ChannelHookSet } from "../channel/hooks.ts";
 import type { FatalHandler } from "../runtime/fatal.ts";
 import type { Logger } from "../runtime/log.ts";
 import type { TelegramPort } from "../telegram/port.ts";
@@ -26,7 +27,8 @@ export type Outcome =
 	| { kind: "unanswered"; reason: string; detail?: string }
 	| { kind: "shared"; entryId: number };
 
-export type WaitState = { phase: "wait"; submissionId?: number; preview?: Preview };
+/** `resubmit`: how many times /stop sent this message back after stopping the run it was steered into. */
+export type WaitState = { phase: "wait"; submissionId?: number; preview?: Preview; resubmit?: number };
 
 export type SendState = {
 	phase: "send";
@@ -49,6 +51,8 @@ export type SendState = {
 	view?: ChatView;
 	/** When the run settled (ms): the footer's time ends here. */
 	endedAt?: number;
+	/** The owner's answer check (`checkAnswer` hooks): a pending rewrite request, a rewritten answer, or done. */
+	answerCheck?: { checked?: true; request?: string; retried?: true };
 };
 
 export type DeliverState = WaitState | SendState;
@@ -69,4 +73,6 @@ export type DeliveryDeps = {
 	readonly contextLimit?: (provider: string, modelId: string) => number | undefined;
 	/** The preset of a model and effort level, for the answer's footer. */
 	readonly presetName?: (provider: string, modelId: string, effort: ModelThinkingLevel) => string | undefined;
+	/** The owner's channel hooks: quiet answers, answer checks, answer rewriting, preview text. */
+	readonly hooks?: ChannelHookSet;
 };
