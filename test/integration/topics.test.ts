@@ -369,6 +369,33 @@ test("a new topic takes the chat's /verbose and /reasoning, but not its project"
 	assert.equal(settings?.project, undefined, "each topic picks its own project");
 });
 
+test("a new topic takes the chat's /direct choice, but not its Claude Code session", async () => {
+	const { t, port } = await setup(newFaux());
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/verbose off"));
+	const root = await conversation(t);
+	await root.commit(async (tx) => {
+		const doc = await tx.doc(ChatSettings, root.id);
+		doc.direct = {
+			model: "claude/opus",
+			effort: "high",
+			rc: true,
+			worker: "w1",
+			session: "1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d",
+			account: "claude2",
+			app: true,
+			appUrl: "https://claude.ai/code/session_x",
+			log: [{ q: "q", a: "a" }],
+		};
+		doc.pausedDirect = { model: "claude/opus", session: "x" };
+	}, BG);
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 3, "/verbose on"), A));
+	await waitFor(() => textsIn(port, A).length > 0, { what: "the topic's reply" });
+	const topic = await conversation(t, A);
+	const settings = await t.agent.harness.snapshot(ChatSettings, topic.id, BG);
+	assert.deepEqual(settings?.direct, { model: "claude/opus", effort: "high", rc: true });
+	assert.equal(settings?.pausedDirect, undefined);
+});
+
 test("search_chats: a new topic finds what was said in the chat before topics and in other topics", async () => {
 	const faux = newFaux();
 	let found = "";

@@ -90,8 +90,11 @@ export class ConversationDirectory {
 		const root = (await this.#harness.snapshot(ChatMap, context))?.chats[chatKey(chatId)];
 		if (root === undefined) return {};
 		const settings = await this.#harness.snapshot(ChatSettings, root as ConversationId, context);
-		const { project: _project, ...choices } = settings ?? {};
-		return choices;
+		const { project: _project, direct, pausedDirect: _paused, ...choices } = settings ?? {};
+		// A new topic talks to Claude Code like the chat, but in a session of its own: no worker, session, log or app.
+		if (direct === undefined) return choices;
+		const { model, effort, rc } = direct;
+		return { ...choices, direct: { model, ...(effort === undefined ? {} : { effort }), ...(rc === undefined ? {} : { rc }) } };
 	}
 
 	async #reconfigure(conversation: Conversation, context: Context): Promise<boolean> {
