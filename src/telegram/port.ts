@@ -42,6 +42,8 @@ export interface TelegramPort {
 		options: SendOptions,
 		signal?: AbortSignal,
 	): Promise<void>;
+	/** Delete a message of the chat; optional for transports that cannot. */
+	deleteMessage?(chatId: number, messageId: number, signal?: AbortSignal): Promise<void>;
 	/** Remove the inline keyboard of a message; its text stays. */
 	removeButtons(chatId: number, messageId: number, signal?: AbortSignal): Promise<void>;
 	/** Rename this topic; optional for transports that do not support topic management. */

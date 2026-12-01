@@ -7,6 +7,7 @@ const BEFORE_PRESETS: readonly BotCommandSpec[] = [
 	{ command: "compact", description: "Compact the context, optionally with instructions" },
 	{ command: "status", description: "Model, context, spend and queue" },
 	{ command: "cost", description: "Quota left at the providers" },
+	{ command: "login", description: "Renew a Claude login on the phone: /login 1 or /login 2" },
 	{ command: "plugins", description: "Which plugins are on" },
 	{ command: "files", description: "Browse the project's files" },
 	{ command: "git", description: "Branch, changes and commits of the project" },

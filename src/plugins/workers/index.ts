@@ -4,6 +4,7 @@ import { num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { ChatSettings } from "../../channel/docs.ts";
 import type { PluginContext } from "../load.ts";
 import { createWorkerClient, type WorkerClient } from "./rpc.ts";
+import { startLoginWarnings } from "./login-warning.ts";
 import { saveToPhoneTool } from "./save-to-phone.ts";
 import type { WorkerView } from "./progress.ts";
 import { setWorkerClient, setWorkerPollMs, setWorkerProgress, watchIn } from "./task.ts";
@@ -85,6 +86,7 @@ export default function workersPlugin(ctx: PluginContext): Extension {
 	setWorkerPollMs(pollMs);
 	setWorkerProgress(ctx.env.PI_WORKERS_PROGRESS?.trim().toLowerCase() !== "off");
 	ctx.onClose(() => setWorkerClient(undefined));
+	startLoginWarnings(ctx, client);
 
 	const tools = [
 		saveToPhoneTool(client, ctx.workdir),

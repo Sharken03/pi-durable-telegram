@@ -50,6 +50,7 @@ test("commands are registered; /start and /help reply once with the command list
 			"compact",
 			"status",
 			"cost",
+			"login",
 			"plugins",
 			"files",
 			"git",

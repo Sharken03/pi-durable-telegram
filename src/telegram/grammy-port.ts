@@ -45,6 +45,10 @@ export function createGrammyPort(options: GrammyPortOptions): TelegramPort {
 			guard("editMessageReplyMarkup", async () => {
 				await fast.editMessageReplyMarkup(chatId, messageId, { reply_markup: { inline_keyboard: [] } }, gs(signal));
 			}),
+		deleteMessage: (chatId, messageId, signal) =>
+			guard("deleteMessage", async () => {
+				await api.deleteMessage(chatId, messageId, gs(signal));
+			}),
 		renameTopic: (chatId, threadId, name, signal) =>
 			guard("editForumTopic", async () => {
 				await api.editForumTopic(chatId, threadId, { name }, gs(signal));
