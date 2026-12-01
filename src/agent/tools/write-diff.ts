@@ -28,7 +28,7 @@ export function createDiffWriteTool(): ToolRegistration {
 				: patch === undefined
 					? undefined
 					: { patch };
-			return details === undefined ? result : { ...result, details };
+			return details === undefined ? result : ({ ...result, details } as ToolExecutionResult);
 		},
 	};
 }
