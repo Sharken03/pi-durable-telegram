@@ -55,6 +55,16 @@ test("P-button-data: empty data takes the label, so no callback data is empty", 
 	assert.deepEqual(dataOf(shortenButtonsData(`${button("", "Да")}${button("", " ")}`)), ["Да", "?"]);
 });
 
+test("P-button-data: callback_data becomes data, and a callback button without data takes the label", () => {
+	const written =
+		'<tg-button type="callback_data" data="Ja">Ja</tg-button>' +
+		'<tg-button callback_data="Nej, 10 Pro i Sabro" type="callback_data">Nej</tg-button>' +
+		'<tg-button type="callback_data">Måske</tg-button>';
+	const out = shortenButtonsData(written);
+	assert.deepEqual(dataOf(out), ["Ja", "Nej, 10 Pro i Sabro", "Måske"]);
+	assert.ok(!out.includes("callback_data="), out);
+});
+
 const line = fc.oneof(
 	fc.constantFrom(
 		"",

@@ -116,7 +116,8 @@ function hardCut(line: string, size: number): string[] {
  * boundary; a cut that collides with another button's data in the same text gets a `#2`, `#3`… suffix.
  * Deterministic, so a resend matches.
  */
-export function shortenButtonsData(markdown: string): string {
+export function shortenButtonsData(source: string): string {
+	const markdown = normalizeCallbackData(source);
 	const fitting = [...markdown.matchAll(BUTTON)].map((match) => DATA_ATTR.exec(match[1] ?? "")?.[2] ?? "");
 	const seen = new Set(fitting.filter((data) => data !== "" && Buffer.byteLength(data) <= DATA_MAX_BYTES));
 	return markdown.replace(BUTTON, (button: string, _attrs: string, label: string) =>
@@ -129,6 +130,20 @@ export function shortenButtonsData(markdown: string): string {
 			return `${head}${short}${tail}`;
 		}),
 	);
+}
+
+/**
+ * Models sometimes write `callback_data="…"` (the Bot API field name) instead of `data="…"`, or leave the data out.
+ * Telegram refuses the whole message for such a button, so `callback_data` becomes `data`, and a callback button
+ * without data gets an empty `data`, which the label then fills.
+ */
+function normalizeCallbackData(markdown: string): string {
+	return markdown.replace(BUTTON, (button: string, attrs: string) => {
+		if (!CALLBACK.test(attrs) || DATA_ATTR.test(attrs)) return button;
+		const renamed = attrs.replace(/(\s)callback_data=(")/i, "$1data=$2");
+		const fixed = DATA_ATTR.test(renamed) ? renamed : `${renamed} data=""`;
+		return button.replace(attrs, () => fixed);
+	});
 }
 
 function labelData(label: string): string {
