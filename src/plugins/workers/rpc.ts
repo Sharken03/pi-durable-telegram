@@ -12,6 +12,9 @@ export type WorkerClient = {
 
 const TIMEOUT_MS = 60_000;
 
+/** home-agent answered 404 to the session: it restarted and forgot it, and ran nothing. */
+class SessionGone extends Error {}
+
 export function createWorkerClient(url: string, token: string): WorkerClient {
 	let session: string | undefined;
 	let nextId = 0;
@@ -32,8 +35,10 @@ export function createWorkerClient(url: string, token: string): WorkerClient {
 		if (found !== null) session = found;
 		if (!sent.ok) {
 			// A session the server forgot is not an error: the next call makes a new one.
-			if (sent.status === 404 || sent.status === 400) session = undefined;
-			throw new Error(`home-agent answered ${sent.status}: ${(await sent.text()).slice(0, 200)}`);
+			const forgot = session !== undefined && (sent.status === 404 || sent.status === 400);
+			if (forgot) session = undefined;
+			const error = new Error(`home-agent answered ${sent.status}: ${(await sent.text()).slice(0, 200)}`);
+			throw forgot && sent.status === 404 ? new SessionGone(error.message) : error;
 		}
 		// Streamable HTTP answers either a JSON body or one SSE event with the JSON in `data:`.
 		const text = await sent.text();
@@ -66,10 +71,18 @@ export function createWorkerClient(url: string, token: string): WorkerClient {
 	async function call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
 		for (let attempt = 0; ; attempt++) {
 			if (session === undefined) await initialize(signal);
-			const answer = await post(
-				{ jsonrpc: "2.0", id: ++nextId, method: "tools/call", params: { name, arguments: args } },
-				signal,
-			);
+			let answer: Answer;
+			try {
+				answer = await post(
+					{ jsonrpc: "2.0", id: ++nextId, method: "tools/call", params: { name, arguments: args } },
+					signal,
+				);
+			} catch (error) {
+				// A restarted home-agent answers 404 to the old session before it runs the tool, so the call is
+				// safe to send once more on a new session.
+				if (error instanceof SessionGone && attempt === 0) continue;
+				throw error;
+			}
 			if (answer.error !== undefined) throw new Error(`home-agent: ${answer.error.message ?? "the call failed"}`);
 			const content = answer.result?.content?.[0]?.text ?? "";
 			if (answer.result?.isError === true) throw new Error(content === "" ? `${name} failed` : content);
