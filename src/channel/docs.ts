@@ -188,7 +188,7 @@ export type DirectMode = {
 	/** The bot's entry id at `/direct off`: the first message after `/direct` again carries the talk after it. */
 	carryFrom?: number;
 };
-/** Direct mode that `/direct off` paused: `/direct` again goes on with its session. */
+/** Direct mode that `/direct off` paused: `/direct` again goes on with its session; the panel reuses its choices. */
 export type PausedDirect = DirectMode & {
 	/** The bot's last entry id when direct mode went off. */
 	afterEntry?: number;

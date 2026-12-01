@@ -21,7 +21,15 @@ import {
 import { TelegramApiError, telegramErrorSummary } from "../../telegram/errors.ts";
 import { ChatSettings, DIRECT_MODELS, type DirectMode, ModelUse } from "../docs.ts";
 import { recordKey } from "../intake.ts";
-import { buttonDatas, choiceText, orderByUse, orderOfButtons, renderPanel } from "../model-panel.ts";
+import {
+	buttonDatas,
+	choiceText,
+	DIRECT_BACK,
+	DIRECT_OPEN_BOT,
+	orderByUse,
+	orderOfButtons,
+	renderPanel,
+} from "../model-panel.ts";
 import { type ChannelRuntime, type CommandScope, type MessageScope, reply } from "../scope.ts";
 import { phoneClient } from "../../plugins/workers/task.ts";
 import { chooseDirect, directOff } from "./settings.ts";
@@ -98,7 +106,10 @@ async function sendPanel(scope: MessageScope): Promise<void> {
 	const counts = (await rt.harness.snapshot(ModelUse, BG))?.counts ?? {};
 	const active = await activeOf(rt, scope.conversation);
 	const direct = await directOf(rt, scope.conversation);
-	const panel = renderPanel(rt.catalog, orderByUse(rt.catalog, counts), active.choice, active.model, direct, hasPhone());
+	const panel = renderPanel(rt.catalog, orderByUse(rt.catalog, counts), active.choice, active.model, {
+		phone: hasPhone(),
+		...(direct === undefined ? {} : { direct }),
+	});
 	try {
 		await rt.port.sendMessage(scope.chatId, panel.text, {
 			replyTo: scope.messageId,
@@ -128,8 +139,9 @@ export function isPanelData(data: string): boolean {
 
 /**
  * A tap on the panel: choose the preset, model (the level becomes the nearest the model supports) or level (only one
- * the active model supports; a stale level is refused), once per callback query. Then the same message shows the new
- * state, with its buttons in the same order.
+ * the active model supports; a stale level is refused), or a direct mode button, once per callback query. Then the
+ * same message shows the new state, with its buttons in the same order. The bot model view of direct mode (it has a
+ * Back button) stays open for its own taps.
  */
 export async function handlePanelTap(rt: ChannelRuntime, conversation: Conversation, tap: PanelTap): Promise<void> {
 	const fields = { chat: tap.chatId, message: tap.messageId };
@@ -141,10 +153,17 @@ export async function handlePanelTap(rt: ChannelRuntime, conversation: Conversat
 	else await apply(rt, conversation, next.choice, next.use);
 	const shown = next === undefined ? active : { choice: next.choice, model: modelOf(rt, next.choice) };
 	const direct = await directOf(rt, conversation);
+	const datas = buttonDatas(tap.markup);
+	const bot =
+		tap.data === DIRECT_OPEN_BOT || (!tap.data.startsWith(DIRECT_DATA) && datas.includes(DIRECT_BACK));
 	const order =
-		orderOfButtons(rt.catalog, buttonDatas(tap.markup)) ??
+		orderOfButtons(rt.catalog, datas) ??
 		orderByUse(rt.catalog, (await rt.harness.snapshot(ModelUse, BG))?.counts ?? {});
-	const panel = renderPanel(rt.catalog, order, shown.choice, shown.model, direct, hasPhone());
+	const panel = renderPanel(rt.catalog, order, shown.choice, shown.model, {
+		phone: hasPhone(),
+		...(direct === undefined ? {} : { direct }),
+		bot,
+	});
 	try {
 		await rt.port.editMessageText(tap.chatId, tap.messageId, panel.text, { buttons: panel.buttons });
 	} catch (error) {
@@ -164,8 +183,9 @@ function directOf(rt: ChannelRuntime, conversation: Conversation): Promise<Direc
 }
 
 /**
- * A direct mode button: a Claude Code model (keeping effort and rc), Off, an effort, or rc on or off. It does what the
- * same `/direct` command does; the panel then shows the new state.
+ * A direct mode button: Bot (as `/direct off`), Claude Code (direct mode with the choices it had last), a Claude Code
+ * model (keeping effort and rc), an effort, or rc on or off. It does what the `/direct` command does. "›" and Back
+ * only change the view.
  */
 async function directTap(rt: ChannelRuntime, conversation: Conversation, tap: PanelTap): Promise<void> {
 	const scope: CommandScope = {
@@ -177,8 +197,15 @@ async function directTap(rt: ChannelRuntime, conversation: Conversation, tap: Pa
 	};
 	const now = await directOf(rt, conversation);
 	const what = tap.data.slice(DIRECT_DATA.length);
-	if (what === "off") {
+	// `off` is the button of an older panel.
+	if (what === "bot" || what === "off") {
 		if (now !== undefined) await directOff(scope);
+		return;
+	}
+	if (what === "on") {
+		if (now !== undefined) return;
+		const paused = (await rt.harness.snapshot(ChatSettings, conversation.id, BG))?.pausedDirect;
+		await chooseDirect(scope, paused?.model ?? DIRECT_MODELS.opus, paused?.effort, paused?.rc === true);
 		return;
 	}
 	if (Object.hasOwn(DIRECT_MODELS, what)) {

@@ -60,69 +60,104 @@ export function orderOfButtons(catalog: Catalog, datas: readonly string[]): Pane
 }
 
 /**
- * The model panel: one line with the active model, effort and preset, then the preset buttons, one model per row,
- * and the effort levels of the active model (none for a model without thinking). The active choices have a ✅.
+ * Where the panel stands. With the phone (workers plugin) the panel first says who answers in the topic: the bot's
+ * model or Claude Code on the phone (direct mode). `bot` is the bot model view that direct mode opens with "›".
+ */
+export type PanelView = { readonly phone: boolean; readonly direct?: DirectMode; readonly bot?: boolean };
+
+/** Callback data of the direct mode buttons. */
+export const DIRECT_BOT = `${DIRECT_DATA}bot`;
+export const DIRECT_ON = `${DIRECT_DATA}on`;
+export const DIRECT_OPEN_BOT = `${DIRECT_DATA}bm`;
+export const DIRECT_BACK = `${DIRECT_DATA}back`;
+
+/**
+ * The model panel. Without the phone: one line with the active model, effort and preset, then the preset buttons, one
+ * model per row, and the effort levels of the active model. With the phone: first "Answers here" and a row that
+ * chooses Bot or Claude Code; then the options of the side that answers. In direct mode the bot model is one "›"
+ * away, because it answers again after a switch to Bot. The active choices have a ✅.
  */
 export function renderPanel(
 	catalog: Catalog,
 	order: PanelOrder,
 	active: Choice,
 	model: ModelChoice,
-	direct?: DirectMode,
-	phone = false,
+	view: PanelView = { phone: false },
 ): Panel {
 	const preset = presetFor(catalog, active);
-	const thinking = model.efforts.length > 0;
-	const text =
-		direct === undefined
-			? choiceText(catalog, active, model)
-			: `${directText(direct)}\nThe bot's model, used after Direct off:\n${choiceText(catalog, active, model)}`;
 	const presets = order.presets.flatMap((name) => catalog.presets.find((each) => each.name === name) ?? []);
 	const models = order.models.flatMap((ref) => catalog.models.find((each) => each.ref === ref) ?? []);
 	// A model chosen by text that the panel does not list is shown too, when it fits in a button.
 	if (!models.some((each) => each.ref === model.ref) && fitsButton(model.ref)) models.push(model);
-	const buttons: InlineButton[][] = [
+	const botRows: InlineButton[][] = [
 		...rows(
 			presets.map((each) => presetButton(each, preset)),
 			PRESETS_PER_ROW,
 		),
 		...models.map((each) => [modelButton(each, models, active)]),
-		...(thinking
+		...(model.efforts.length > 0
 			? rows(
 					model.efforts.map((level) => effortButton(level, active.effort)),
 					EFFORTS_PER_ROW,
 				)
 			: []),
-		...(phone || direct !== undefined ? directRows(direct) : []),
 	];
-	return { text, buttons };
+	const { direct } = view;
+	if (!view.phone && direct === undefined) return { text: choiceText(catalog, active, model), buttons: botRows };
+	if (direct === undefined)
+		return { text: `Answers here: ${botLine(catalog, active, model)} (bot)`, buttons: [whoRow(false), ...botRows] };
+	if (view.bot === true)
+		return {
+			text: `Bot model, answers after a switch to Bot\n(Claude Code answers here now)\n\n${choiceText(catalog, active, model)}`,
+			buttons: [...botRows, [{ text: "‹ Back", data: DIRECT_BACK }]],
+		};
+	return {
+		text: `Answers here: ${directLine(direct)}`,
+		buttons: [
+			whoRow(true),
+			...directRows(direct),
+			[{ text: `Bot model after a switch: ${active.modelId} ›`, data: DIRECT_OPEN_BOT }],
+		],
+	};
 }
 
-/** `Direct: claude/opus · high · rc`: messages in the topic go to Claude Code on the phone. */
-function directText(direct: DirectMode): string {
-	const parts = [direct.model, direct.effort ?? "default effort", ...(direct.rc === true ? ["rc"] : [])];
-	return `Direct: ${parts.join(" · ")} (messages go to Claude Code on the phone)`;
+function mark(on: boolean): string {
+	return on ? ACTIVE : "";
 }
 
-/**
- * The direct mode buttons, last: Claude Code models and Off; while direct mode is on, also its effort and rc (also
- * in the Claude app). A tap does what the `/direct` command does.
- */
-function directRows(direct: DirectMode | undefined): InlineButton[][] {
-	const on = (wanted: boolean) => (wanted ? ACTIVE : "");
+/** Who answers in the topic: the bot's model or Claude Code on the phone. */
+function whoRow(direct: boolean): InlineButton[] {
+	return [
+		{ text: `${mark(!direct)}Bot`, data: DIRECT_BOT },
+		{ text: `${mark(direct)}📱 Claude Code`, data: DIRECT_ON },
+	];
+}
+
+/** `deepseek-flash · low · fast`: the bot's model, its effort when it has levels, and the preset. */
+function botLine(catalog: Catalog, active: Choice, model: ModelChoice): string {
+	const preset = presetFor(catalog, active);
+	return [active.modelId, ...(model.efforts.length > 0 ? [active.effort] : []), ...(preset ? [preset.name] : [])].join(
+		" · ",
+	);
+}
+
+/** `📱 Claude Code · opus · high · rc`. */
+function directLine(direct: DirectMode): string {
+	const name = direct.model.split("/").slice(1).join("/") || direct.model;
+	return ["📱 Claude Code", name, direct.effort ?? "default effort", ...(direct.rc === true ? ["rc"] : [])].join(" · ");
+}
+
+/** Direct mode's Claude Code model, effort and rc (also in the Claude app). A tap does what `/direct` does. */
+function directRows(direct: DirectMode): InlineButton[][] {
 	const models = Object.entries(DIRECT_MODELS).map(([name, model]) => ({
-		text: `${on(direct?.model === model)}📱 ${name[0]?.toUpperCase()}${name.slice(1)}`,
+		text: `${mark(direct.model === model)}${name[0]?.toUpperCase()}${name.slice(1)}`,
 		data: DIRECT_DATA + name,
 	}));
-	if (direct === undefined) return [models];
 	const efforts = (["default", "low", "high"] as const).map((level) => ({
-		text: `${on((direct.effort ?? "default") === level)}${level}`,
+		text: `${mark((direct.effort ?? "default") === level)}${level}`,
 		data: `${DIRECT_DATA}e:${level}`,
 	}));
-	return [
-		[...models, { text: "Direct off", data: `${DIRECT_DATA}off` }],
-		[...efforts, { text: `${on(direct.rc === true)}rc`, data: `${DIRECT_DATA}rc` }],
-	];
+	return [models, [...efforts, { text: `${mark(direct.rc === true)}rc`, data: `${DIRECT_DATA}rc` }]];
 }
 
 /** `Model: <id> · <effort> (<preset>)`; a model without thinking gets the line `Effort: not supported` instead. */

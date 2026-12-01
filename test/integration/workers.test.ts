@@ -845,41 +845,55 @@ test("direct off and on: the bot's model reads the last direct turns, and Claude
 	assert.match(task, /\nvidere$/);
 });
 
-test("T-panel-direct: the panel turns direct mode on and off and sets its effort and rc, as /direct does", async () => {
+test("T-panel-direct: the panel says who answers, switches Bot and Claude Code, and keeps the bot model one tap away", async () => {
 	const fake = await fakeHomeAgent({ answers: {} });
 	cleanups.push(() => fake.close());
 	const { t, port } = await directSetup(fake);
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/model"));
 	const panel = await waitFor(() => port.created(CHAT).find((m) => m.replyTo === 1), { what: "the panel" });
-	const flat = (message: { buttons?: readonly (readonly { text: string }[])[] } | undefined) =>
-		(message?.buttons ?? []).flat().map((button) => button.text);
-	const tap = async (_t: unknown, _port: unknown, id: number, data: string) => {
-		await t.agent.channel.handleUpdate(callbackUpdate(CHAT, id, data, { markup: markupOf(port.messages.get(id)) }));
-		return port.messages.get(id);
+	const rows = (message: { buttons?: readonly (readonly { text: string }[])[] } | undefined) =>
+		(message?.buttons ?? []).map((row) => row.map((button) => button.text));
+	const tap = async (data: string) => {
+		await t.agent.channel.handleUpdate(callbackUpdate(CHAT, panel.id, data, { markup: markupOf(port.messages.get(panel.id)) }));
+		return port.messages.get(panel.id);
 	};
-	assert.ok(flat(panel).includes("📱 Opus") && flat(panel).includes("📱 Sonnet"));
-	assert.ok(!flat(panel).includes("rc"), "effort and rc only while direct mode is on");
 	const direct = async () => {
 		const id = (await t.agent.harness.snapshot(ChatMap, BG))?.chats[String(CHAT)];
 		return (await t.agent.harness.snapshot(ChatSettings, id as never, BG))?.direct;
 	};
+	assert.match(panel.text, /^Answers here: faux-1 \(bot\)$/);
+	assert.deepEqual(rows(panel)[0], ["✅ Bot", "📱 Claude Code"]);
+	assert.ok(rows(panel).flat().includes("✅ faux-1"), "the bot's models below");
 
-	let shown = await tap(t, port, panel.id, "ork:d:opus");
+	let shown = await tap("ork:d:on");
 	assert.deepEqual(await direct(), { model: "claude/opus" });
-	assert.match(shown?.text ?? "", /^Direct: claude\/opus · default effort/);
-	assert.ok(flat(shown).includes("✅ 📱 Opus") && flat(shown).includes("✅ default"));
+	assert.equal(shown?.text, "Answers here: 📱 Claude Code · opus · default effort");
+	assert.deepEqual(rows(shown), [
+		["Bot", "✅ 📱 Claude Code"],
+		["✅ Opus", "Sonnet"],
+		["✅ default", "low", "high", "rc"],
+		["Bot model after a switch: faux-1 ›"],
+	]);
 
-	await tap(t, port, panel.id, "ork:d:e:high");
-	shown = await tap(t, port, panel.id, "ork:d:rc");
-	assert.deepEqual(await direct(), { model: "claude/opus", effort: "high", rc: true });
-	assert.ok(flat(shown).includes("✅ high") && flat(shown).includes("✅ rc"));
-
-	await tap(t, port, panel.id, "ork:d:sonnet");
+	await tap("ork:d:e:high");
+	await tap("ork:d:rc");
+	shown = await tap("ork:d:sonnet");
 	assert.deepEqual(await direct(), { model: "claude/sonnet", effort: "high", rc: true }, "a model keeps effort and rc");
+	assert.equal(shown?.text, "Answers here: 📱 Claude Code · sonnet · high · rc");
 
-	shown = await tap(t, port, panel.id, "ork:d:off");
+	shown = await tap("ork:d:bm");
+	assert.match(shown?.text ?? "", /^Bot model, answers after a switch to Bot\n\(Claude Code answers here now\)/);
+	assert.deepEqual(rows(shown).at(-1), ["‹ Back"]);
+	assert.ok(rows(shown).flat().includes("✅ faux-1"));
+	assert.deepEqual(await direct(), { model: "claude/sonnet", effort: "high", rc: true }, "the view changes nothing");
+	shown = await tap("ork:d:back");
+	assert.deepEqual(rows(shown)[0], ["Bot", "✅ 📱 Claude Code"]);
+
+	shown = await tap("ork:d:bot");
 	assert.equal(await direct(), undefined);
-	assert.doesNotMatch(shown?.text ?? "", /^Direct/);
-	await tap(t, port, panel.id, "ork:d:rc");
-	assert.equal(await direct(), undefined, "rc from an old panel does nothing while direct mode is off");
+	assert.deepEqual(rows(shown)[0], ["✅ Bot", "📱 Claude Code"]);
+	await tap("ork:d:rc");
+	assert.equal(await direct(), undefined, "rc from an old panel does nothing while the bot answers");
+	await tap("ork:d:on");
+	assert.deepEqual(await direct(), { model: "claude/sonnet", effort: "high", rc: true }, "Claude Code again with its last choices");
 });

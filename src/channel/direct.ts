@@ -277,8 +277,9 @@ export async function directDraftScope(
 }
 
 /**
- * /direct off: stop the topic's Claude Code worker, close its Claude app session, and keep the session as paused, so
- * `/direct` again goes on with it and the bot's model can read its last turns. True when there was a session to keep.
+ * /direct off: stop the topic's Claude Code worker, close its Claude app session, and keep the mode as paused: its
+ * choices for the panel's Claude Code button, and its session, so `/direct` again goes on with it and the bot's model
+ * can read its last turns. True when there was a session to keep.
  */
 export async function pauseDirect(scope: CommandScope): Promise<boolean> {
 	const direct = (await scope.rt.harness.snapshot(ChatSettings, scope.conversation.id, BG))?.direct;
@@ -299,8 +300,13 @@ export async function pauseDirect(scope: CommandScope): Promise<boolean> {
 		const doc = await tx.doc(ChatSettings, scope.conversation.id);
 		const now = doc.direct;
 		delete doc.direct;
-		if (now?.session === undefined) return;
+		if (now === undefined) return;
 		const { worker: _worker, app: _app, appUrl: _url, carryFrom: _carry, ...paused } = now;
+		// Without a session only the choices are kept, for the panel's Claude Code button.
+		if (now.session === undefined) {
+			doc.pausedDirect = paused;
+			return;
+		}
 		// No entry yet: the talk after it starts at the first entry.
 		doc.pausedDirect = { ...paused, afterEntry: last === undefined ? 0 : Number(last.id) };
 		kept = true;
