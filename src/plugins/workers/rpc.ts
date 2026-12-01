@@ -12,15 +12,44 @@ export type WorkerClient = {
 
 const TIMEOUT_MS = 60_000;
 
+/** How long a refused connection is tried again: home-agent's supervisor starts it again about 15 s after it stops. */
+const DOWN_FOR_MS = 30_000;
+const DOWN_STEP_MS = 3_000;
+
 /** home-agent answered 404 to the session: it restarted and forgot it, and ran nothing. */
 class SessionGone extends Error {}
 
-export function createWorkerClient(url: string, token: string): WorkerClient {
+/** The connection was refused, so the request never reached home-agent and is safe to send again. */
+function refused(error: unknown): boolean {
+	const cause = error instanceof Error ? (error.cause as { code?: unknown } | undefined) : undefined;
+	return cause?.code === "ECONNREFUSED";
+}
+
+export function createWorkerClient(
+	url: string,
+	token: string,
+	options: { downForMs?: number; downStepMs?: number } = {},
+): WorkerClient {
 	let session: string | undefined;
 	let nextId = 0;
+	const downForMs = options.downForMs ?? DOWN_FOR_MS;
+	const downStepMs = options.downStepMs ?? DOWN_STEP_MS;
+
+	/** fetch, sent again while home-agent refuses the connection, for at most `downForMs`. */
+	async function reach(init: RequestInit, signal: AbortSignal | undefined): Promise<Response> {
+		const until = Date.now() + downForMs;
+		for (;;) {
+			try {
+				return await fetch(url, init);
+			} catch (error) {
+				if (!refused(error) || Date.now() + downStepMs > until || signal?.aborted === true) throw error;
+				await new Promise((resolve) => setTimeout(resolve, downStepMs));
+			}
+		}
+	}
 
 	async function post(body: unknown, signal?: AbortSignal): Promise<Answer> {
-		const sent = await fetch(url, {
+		const sent = await reach({
 			method: "POST",
 			headers: {
 				"content-type": "application/json",
@@ -30,7 +59,7 @@ export function createWorkerClient(url: string, token: string): WorkerClient {
 			},
 			body: JSON.stringify(body),
 			signal: signal ?? AbortSignal.timeout(TIMEOUT_MS),
-		});
+		}, signal);
 		const found = sent.headers.get("mcp-session-id");
 		if (found !== null) session = found;
 		if (!sent.ok) {
