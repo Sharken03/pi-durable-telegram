@@ -482,6 +482,11 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 						// Only while the topic still talks to this worker: /new or a new /direct choice has moved on.
 						if (settings.direct?.worker === task.input.worker) {
 							if (session !== undefined) settings.direct.session = session;
+							// The idle reset reads these when the phone no longer knows the worker.
+							settings.direct.lastTurnAt = Date.now();
+							const used = status?.usage?.used;
+							if (typeof used === "number") settings.direct.context = used;
+							else delete settings.direct.context;
 							// The phone may have moved the worker to the other account.
 							const account = status?.model?.split("/", 1)[0];
 							if (account !== undefined && CLAUDE_ACCOUNTS.has(account)) settings.direct.account = account;

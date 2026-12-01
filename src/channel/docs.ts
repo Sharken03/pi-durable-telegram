@@ -187,6 +187,11 @@ export type DirectMode = {
 	log?: DirectTurn[];
 	/** The bot's entry id at `/direct off`: the first message after `/direct` again carries the talk after it. */
 	carryFrom?: number;
+	/** When the session's last turn ended (ms since epoch), and its context then (tokens): the idle reset reads both. */
+	lastTurnAt?: number;
+	context?: number;
+	/** The session the idle reset or `/new` left: `/direct back` goes on with it. */
+	previous?: { session: string; account?: string };
 };
 /** Direct mode that `/direct off` paused: `/direct` again goes on with its session; the panel reuses its choices. */
 export type PausedDirect = DirectMode & {

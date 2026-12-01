@@ -12,7 +12,7 @@ import {
 	type VoiceLanguage,
 	viewOf,
 } from "../docs.ts";
-import { pauseDirect } from "../direct.ts";
+import { backDirect, pauseDirect } from "../direct.ts";
 import { recordKey } from "../intake.ts";
 import { type CommandScope, type MessageScope, reply } from "../scope.ts";
 
@@ -79,7 +79,8 @@ export async function runVoice(scope: MessageScope, args: string): Promise<void>
 	await reply(scope, `Voice: ${wanted}.`);
 }
 
-const DIRECT_HELP = "/direct opus|sonnet [low|high] [rc], or /direct off (rc: also in the Claude app)";
+const DIRECT_HELP =
+	"/direct opus|sonnet [low|high] [rc], /direct off, or /direct back (rc: also in the Claude app; back: the earlier session)";
 
 /** `Direct: claude/opus, effort high, session w…`, or that the bot's model answers. */
 export function directLine(direct: DirectMode | undefined): string {
@@ -108,6 +109,10 @@ export async function runDirect(scope: MessageScope, args: string): Promise<void
 	}
 	if (name === "off") {
 		await reply(scope, await directOff(scope));
+		return;
+	}
+	if (name === "back") {
+		await reply(scope, await backDirect(scope));
 		return;
 	}
 	const model = Object.hasOwn(DIRECT_MODELS, name) ? DIRECT_MODELS[name as keyof typeof DIRECT_MODELS] : undefined;

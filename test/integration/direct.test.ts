@@ -41,3 +41,46 @@ test("/direct: off by default; opus or sonnet with an effort; a bad choice is re
 	assert.equal(await settings(), undefined);
 	assert.equal(faux.state.callCount, 0, "no command reached the model");
 });
+
+test("/direct back: goes on in the session the idle reset or /new left, and back again", async () => {
+	const { dir, cleanup } = await tempDir();
+	const port = new FakeTelegram();
+	const faux = newFaux();
+	const t = await startTestAgent({ dir, faux, port });
+	cleanups.push(cleanup, () => t.close());
+	let update = 1;
+	const say = async (text: string, expect: (reply: string) => boolean) => {
+		await t.agent.channel.handleUpdate(textUpdate(CHAT, update++, text));
+		return waitFor(() => port.textsIn(CHAT).find(expect), { what: text });
+	};
+	const id = async () => {
+		const found = (await t.agent.harness.snapshot(ChatMap, BG))?.chats[chatKey(CHAT)];
+		assert.ok(found !== undefined);
+		return found as never;
+	};
+	const settings = async () => (await t.agent.harness.snapshot(ChatSettings, await id(), BG))?.direct;
+
+	await say("/direct back", (text) => text === "Direct mode is off in this topic.");
+	await say("/direct opus high", (text) => text.startsWith("Direct: claude/opus, effort high."));
+	await say("/direct back", (text) => text === "There is no earlier Claude Code session to go back to.");
+	const conversation = await t.agent.harness.conversation(await id(), BG);
+	assert.ok(conversation !== undefined);
+	await conversation.commit(async (tx) => {
+		const doc = await tx.doc(ChatSettings, conversation.id);
+		assert.ok(doc.direct !== undefined);
+		doc.direct.session = "new-session";
+		doc.direct.account = "claude";
+		doc.direct.lastTurnAt = 1;
+		doc.direct.context = 5000;
+		doc.direct.previous = { session: "old-session-1234", account: "claude2" };
+	}, BG);
+	await say("/direct back", (text) => text.startsWith("The next message goes on in the earlier Claude Code session (old-sess)."));
+	assert.deepEqual(await settings(), {
+		model: "claude/opus",
+		effort: "high",
+		session: "old-session-1234",
+		account: "claude2",
+		previous: { session: "new-session", account: "claude" },
+	});
+	assert.equal(faux.state.callCount, 0, "no command reached the model");
+});

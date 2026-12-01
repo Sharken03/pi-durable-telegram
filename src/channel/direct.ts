@@ -9,7 +9,7 @@ import { phoneClient, WORKER_TASK, watchIn } from "../plugins/workers/task.ts";
 import { errorSummary, type Logger } from "../runtime/log.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
 import type { TelegramPort } from "../telegram/port.ts";
-import { talkSince, withCarry } from "./direct-carry.ts";
+import { talkSince, withCarry, withReset } from "./direct-carry.ts";
 import { ChatInfo, ChatSettings, type DirectMode } from "./docs.ts";
 import { recordIn } from "./intake.ts";
 import { type ChannelRuntime, type CommandScope, type MessageScope, reply } from "./scope.ts";
@@ -67,6 +67,37 @@ export async function admitDirect(scope: MessageScope, input: { text: string; fi
 const UNKNOWN_WORKER = /unknown worker/i;
 
 /**
+ * The idle reset: after this pause the prompt cache has expired, so the next turn writes the whole context again. A
+ * session with more context than RESET_MIN_CONTEXT then costs less as a new session that reads its last turns.
+ */
+export const IDLE_RESET_MS = 60 * 60_000;
+export const RESET_MIN_CONTEXT = 40_000;
+
+/** What the phone says about a worker, as far as the idle reset reads it. */
+type WorkerView = { turn_active?: boolean; background?: number; last_used_s?: number | null; usage?: { used?: number | null } | null };
+
+/**
+ * Whether the topic's session gets an idle reset before this message, and the numbers for the notice. The phone's view
+ * wins over the stored values, which are the fallback when the phone no longer knows the worker. Never while a turn or
+ * a background job runs.
+ */
+export function idleReset(
+	direct: DirectMode,
+	view: WorkerView | undefined,
+	now: number,
+): { idleMin: number; context: number } | undefined {
+	if (direct.session === undefined || direct.app === true) return undefined;
+	if (view?.turn_active === true || (view?.background ?? 0) > 0) return undefined;
+	const usedS = view?.last_used_s;
+	const idleMs = typeof usedS === "number" ? usedS * 1000 : direct.lastTurnAt === undefined ? undefined : now - direct.lastTurnAt;
+	const seen = view?.usage?.used;
+	const context = typeof seen === "number" ? seen : direct.context;
+	if (idleMs === undefined || context === undefined) return undefined;
+	if (idleMs <= IDLE_RESET_MS || context <= RESET_MIN_CONTEXT) return undefined;
+	return { idleMin: Math.round(idleMs / 60_000), context };
+}
+
+/**
  * Send one message to the topic's Claude Code session: `send_to_agent` while a session exists (the phone steers it into
  * a running turn, or starts the next turn), else `start_agent`. A watcher then posts the answer into the topic.
  */
@@ -122,6 +153,54 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 		}
 	}
 
+	/**
+	 * The idle reset (see `idleReset`): the old worker stops, the topic forgets its session and keeps it as `previous`
+	 * for `/direct back`, and the user gets a notice. The claim is one commit that checks the session is still the same,
+	 * so two messages after one pause reset it once. The topic's new setting and the old session's numbers, or
+	 * undefined when there is no reset.
+	 */
+	async function resetIfIdle(
+		client: WorkerClient,
+		direct: DirectMode,
+		input: DirectInput,
+		runtime: Runtime,
+		context: Context,
+	): Promise<{ direct: DirectMode; old: { session: string; idleMin: number; context: number } } | undefined> {
+		const session = direct.session;
+		if (session === undefined) return undefined;
+		let view: WorkerView | undefined;
+		if (direct.worker !== undefined)
+			view = await client.json<WorkerView>("agent_status", { worker_id: direct.worker }).catch(() => undefined);
+		const reset = idleReset(direct, view, Date.now());
+		if (reset === undefined) return undefined;
+		let next: DirectMode | undefined;
+		await runtime.commit(async (tx) => {
+			const doc = await tx.doc(ChatSettings, runtime.conversationId);
+			if (doc.direct === undefined || doc.direct.session !== session) return undefined;
+			doc.direct.previous = { session, ...(doc.direct.account === undefined ? {} : { account: doc.direct.account }) };
+			delete doc.direct.worker;
+			delete doc.direct.session;
+			delete doc.direct.lastTurnAt;
+			delete doc.direct.context;
+			next = structuredClone(doc.direct);
+			return undefined;
+		}, context);
+		if (next === undefined) return undefined;
+		if (direct.worker !== undefined) {
+			const worker = direct.worker;
+			await client.json("stop_agent", { worker_id: worker }).catch((error: unknown) => {
+				deps.log.warn("direct_stop_failed", { worker, error: errorSummary(error) });
+			});
+		}
+		deps.log.info("direct_idle_reset", { chat: input.chatId, session, idle_min: reset.idleMin, context: reset.context });
+		await tell(
+			input,
+			`🔄 New Claude Code session: the old one was idle ${reset.idleMin} min with ${Math.round(reset.context / 1000)}k ` +
+				"tokens of context. It reads the last turns. /direct back goes on in the old session.",
+		);
+		return { direct: next, old: { session, ...reset } };
+	}
+
 	return defineTask<DirectInput, State, null>({
 		name: DIRECT_TASK,
 		version: 1,
@@ -130,7 +209,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 			send: async (task, runtime: Runtime, context: Context) => {
 				const input = task.input;
 				const settings = await runtime.snapshot(ChatSettings, runtime.conversationId, context);
-				const direct = settings?.direct;
+				let direct = settings?.direct;
 				const cwd = settings?.project ?? posix.join(deps.phoneProjects, DIRECT_HOME);
 				const client = phoneClient();
 				let done: (Sent & { id: string }) | undefined;
@@ -146,6 +225,11 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 						// The first message after /direct again also tells what was said with the bot's model meanwhile.
 						if (direct.carryFrom !== undefined)
 							text = withCarry(await talkSince(runtime, direct.carryFrom, context), text);
+						const fresh = await resetIfIdle(client, direct, input, runtime, context);
+						if (fresh !== undefined) {
+							direct = fresh.direct;
+							text = withReset(fresh.old, fresh.direct.log, text);
+						}
 						done = await deliver(client, direct, cwd, text);
 						const note = DELIVERY_NOTES[done.delivery ?? ""];
 						if (note !== undefined) await tell(input, note);
@@ -235,6 +319,11 @@ export async function newDirect(scope: CommandScope): Promise<boolean> {
 	await scope.conversation.commit(async (tx) => {
 		const doc = await tx.doc(ChatSettings, scope.conversation.id);
 		if (doc.direct !== undefined) {
+			// `/direct back` goes on with the session /new left.
+			if (doc.direct.session !== undefined)
+				doc.direct.previous = { session: doc.direct.session, ...(doc.direct.account === undefined ? {} : { account: doc.direct.account }) };
+			delete doc.direct.lastTurnAt;
+			delete doc.direct.context;
 			delete doc.direct.worker;
 			delete doc.direct.session;
 			delete doc.direct.account;
@@ -312,4 +401,42 @@ export async function pauseDirect(scope: CommandScope): Promise<boolean> {
 		kept = true;
 	}, BG);
 	return kept;
+}
+
+/**
+ * /direct back: the topic goes on with the session the idle reset or /new left; the session it has now becomes the one
+ * to go back to. The next message resumes it, and its first turn reads the whole context again. The reply text.
+ */
+export async function backDirect(scope: CommandScope): Promise<string> {
+	const direct = (await scope.rt.harness.snapshot(ChatSettings, scope.conversation.id, BG))?.direct;
+	if (direct === undefined) return "Direct mode is off in this topic.";
+	if (direct.previous === undefined) return "There is no earlier Claude Code session to go back to.";
+	const client = phoneClient();
+	if (direct.worker !== undefined && client !== undefined) {
+		const worker = direct.worker;
+		await client.json("stop_agent", { worker_id: worker }).catch((error: unknown) => {
+			scope.rt.log.warn("direct_stop_failed", { worker, error: errorSummary(error) });
+		});
+	}
+	let back: string | undefined;
+	await scope.conversation.commit(async (tx) => {
+		const doc = await tx.doc(ChatSettings, scope.conversation.id);
+		const now = doc.direct;
+		if (now?.previous === undefined) return;
+		const { previous } = now;
+		if (now.session !== undefined)
+			now.previous = { session: now.session, ...(now.account === undefined ? {} : { account: now.account }) };
+		else delete now.previous;
+		now.session = previous.session;
+		if (previous.account === undefined) delete now.account;
+		else now.account = previous.account;
+		delete now.worker;
+		delete now.lastTurnAt;
+		delete now.context;
+		back = previous.session;
+	}, BG);
+	scope.rt.log.info("direct_back", { chat: scope.chatId, session: back });
+	return back === undefined
+		? "There is no earlier Claude Code session to go back to."
+		: `The next message goes on in the earlier Claude Code session (${back.slice(0, 8)}). Its first turn reads its whole context again.`;
 }

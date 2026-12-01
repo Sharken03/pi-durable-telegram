@@ -31,11 +31,44 @@ export function pushTurn(log: readonly DirectTurn[] | undefined, q: string, a: s
 	return [...(log ?? []), { q: cut(withoutCarry(q)), a: cut(a) }].slice(-LOG_TURNS);
 }
 
-/** A message for Claude Code without the carried-over block in front of it. */
+/** A message for Claude Code without the carried-over blocks (the reset block, the bot's talk) in front of it. */
 export function withoutCarry(text: string): string {
-	if (!text.startsWith(CARRY_START)) return text;
-	const end = text.indexOf(CARRY_END);
-	return end < 0 ? text : text.slice(end + CARRY_END.length).trimStart();
+	let rest = text;
+	for (const [start, end] of [
+		[RESET_START, RESET_END],
+		[CARRY_START, CARRY_END],
+	] as const) {
+		if (!rest.startsWith(start)) continue;
+		const at = rest.indexOf(end);
+		if (at >= 0) rest = rest.slice(at + end.length).trimStart();
+	}
+	return rest;
+}
+
+const RESET_START = "[New Claude Code session.";
+const RESET_END = "[The user's new message:]";
+/** The turns a new session after an idle reset reads: about 3k tokens at most. */
+const RESET_TURNS = 4;
+
+/**
+ * The first message of a session that the idle reset started: who the old session was, how to read it, and its last
+ * turns, then the user's message.
+ */
+export function withReset(
+	old: { session: string; idleMin: number; context: number },
+	log: readonly DirectTurn[] | undefined,
+	text: string,
+): string {
+	const turns = (log ?? []).slice(-RESET_TURNS).map((turn) => `User: ${turn.q}\nYou: ${turn.a}`);
+	return [
+		`${RESET_START} This topic's previous session (${old.session}) was idle for ${old.idleMin} min with ` +
+			`${Math.round(old.context / 1000)}k tokens of context, so the bot started this one to save tokens. Its full ` +
+			`transcript is on the phone: \`turns read ${old.session.slice(0, 8)}\` or \`turns search "<words>"\`. Read it when ` +
+			"the user refers to something you do not have here. Its last turns, oldest first:]",
+		...turns,
+		RESET_END,
+		text,
+	].join("\n");
 }
 
 /** The block the bot's model reads before its next message: the last direct turns, oldest first. */
