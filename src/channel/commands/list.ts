@@ -21,6 +21,7 @@ const AFTER_PRESETS: readonly BotCommandSpec[] = [
 	{ command: "reasoning", description: "Show or hide the model's reasoning" },
 	{ command: "voice", description: "Voice message language: da, da-en or en" },
 	{ command: "direct", description: "Talk straight to Claude Code: opus, sonnet or off" },
+	{ command: "app", description: "Move this direct chat to the Claude app" },
 	{ command: "help", description: "What this bot does" },
 ];
 

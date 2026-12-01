@@ -9,8 +9,8 @@ import { phoneClient, WORKER_TASK, watchIn } from "../plugins/workers/task.ts";
 import { errorSummary, type Logger } from "../runtime/log.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
 import type { TelegramPort } from "../telegram/port.ts";
-import { ChatInfo, ChatSettings, type DirectMode } from "./docs.ts";
-import { recordIn } from "./intake.ts";
+import { ChatInfo, ChatSettings, chatKey, type DirectMode, TopicNames } from "./docs.ts";
+import { recordIn, recordKey } from "./intake.ts";
 import { type ChannelRuntime, type CommandScope, type MessageScope, reply } from "./scope.ts";
 
 /** The folder of a direct topic without a project, inside the phone's projects directory. */
@@ -83,6 +83,9 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 	}
 
 	async function deliver(client: WorkerClient, direct: DirectMode, cwd: string, text: string): Promise<Sent & { id: string }> {
+		// A window that is gone already is fine: the session file is what the start below resumes.
+		if (direct.app === true && direct.session !== undefined)
+			await client.json("close_in_app", { session: direct.session }).catch(() => undefined);
 		if (direct.worker !== undefined) {
 			try {
 				const sent = await client.json<Sent>("send_to_agent", { worker_id: direct.worker, text });
@@ -154,6 +157,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 						// Kept only while the topic still has the same model and effort: /direct with a new choice starts over.
 						if (doc.direct?.model === direct.model && doc.direct.effort === direct.effort) {
 							doc.direct.worker = done.id;
+							delete doc.direct.app;
 							if (done.model !== undefined) doc.direct.account = done.model.split("/", 1)[0];
 						}
 						await watchIn(tx, runtime.registry, runtime.conversationId, {
@@ -216,12 +220,20 @@ export async function newDirect(scope: CommandScope): Promise<boolean> {
 			scope.rt.log.warn("direct_stop_failed", { worker: found.worker, error: errorSummary(error) });
 		});
 	}
+	const settings = (await scope.rt.harness.snapshot(ChatSettings, scope.conversation.id, BG))?.direct;
+	const client = phoneClient();
+	if (settings?.app === true && settings.session !== undefined && client !== undefined) {
+		await client.json("close_in_app", { session: settings.session }).catch((error: unknown) => {
+			scope.rt.log.warn("direct_app_close_failed", { error: errorSummary(error) });
+		});
+	}
 	await scope.conversation.commit(async (tx) => {
 		const doc = await tx.doc(ChatSettings, scope.conversation.id);
 		if (doc.direct !== undefined) {
 			delete doc.direct.worker;
 			delete doc.direct.session;
 			delete doc.direct.account;
+			delete doc.direct.app;
 		}
 	}, BG);
 	await reply(scope, "New Claude Code session: the next message starts it. The old session is kept on the phone.");
@@ -253,4 +265,49 @@ export async function directDraftScope(
 		key: `tg:${chatId}:stop:${updateId}`,
 		...(info.threadId === undefined ? {} : { threadId: info.threadId }),
 	};
+}
+
+/**
+ * /app in a direct topic: the Claude Code session moves to the Claude app. The phone stops the worker and runs the same
+ * session as a Remote Control session on account 2, which the app lists; the reply has its link. The next message in
+ * the topic closes it there and goes on here, with the same conversation.
+ */
+export async function runApp(scope: CommandScope): Promise<void> {
+	if (!(await recordKey(scope.conversation, scope.key, BG, scope.updateId))) return;
+	const settings = await scope.rt.harness.snapshot(ChatSettings, scope.conversation.id, BG);
+	const client = phoneClient();
+	if (settings?.direct === undefined) {
+		await reply(scope, "/app works in a direct topic only. Use /direct opus first.");
+		return;
+	}
+	if (client === undefined || settings.direct.worker === undefined) {
+		await reply(scope, settings.direct.app === true ? "The session is already in the Claude app." : "No Claude Code session yet: send a message first.");
+		return;
+	}
+	const names = (await scope.rt.harness.snapshot(TopicNames, BG))?.topics ?? {};
+	const title = names[chatKey(scope.chatId, scope.threadId)]?.name;
+	let opened: { session: string; url?: string | null };
+	try {
+		opened = await client.json<{ session: string; url?: string | null }>("open_in_app", {
+			worker_id: settings.direct.worker,
+			name: `Telegram: ${title ?? "main"}`.slice(0, 60),
+		});
+	} catch (error) {
+		const reason = error instanceof Error ? error.message : errorSummary(error);
+		await reply(scope, `Could not move the session to the Claude app: ${reason.slice(0, 300)}`);
+		return;
+	}
+	await scope.conversation.commit(async (tx) => {
+		const doc = await tx.doc(ChatSettings, scope.conversation.id);
+		if (doc.direct === undefined) return;
+		delete doc.direct.worker;
+		doc.direct.session = opened.session;
+		doc.direct.account = "claude2";
+		doc.direct.app = true;
+	}, BG);
+	const where = opened.url ? `: ${opened.url}` : " (find it in the Code list of account 2).";
+	await reply(
+		scope,
+		`The conversation is open in the Claude app${where}\nWrite here again to go on in Telegram; that closes it in the app.`,
+	);
 }

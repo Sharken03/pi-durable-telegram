@@ -176,6 +176,8 @@ export type DirectMode = {
 	session?: string;
 	/** The Claude account the worker runs on: `claude` or `claude2`. */
 	account?: string;
+	/** The session runs in the Claude app (`/app`); the next message here closes it there and goes on here. */
+	app?: boolean;
 };
 export type ChatView = { verbose: Verbose; reasoning: boolean };
 export const DEFAULT_VIEW: ChatView = { verbose: "on", reasoning: false };

@@ -35,7 +35,7 @@ import { runHelp } from "./commands/start-help.ts";
 import { runStatus } from "./commands/status.ts";
 import { runStop } from "./commands/stop.ts";
 import { Buttons, ChatSettings, DEFAULT_VOICE, messageKey, type VoiceLanguage } from "./docs.ts";
-import { admitDirect, directDraftScope } from "./direct.ts";
+import { admitDirect, directDraftScope, runApp } from "./direct.ts";
 import { draftScope } from "./draft-stop.ts";
 import { admit, type DuplicateReason, knownAs } from "./intake.ts";
 import { forwardMarker } from "./provenance.ts";
@@ -156,6 +156,8 @@ async function runCommand(scope: MessageScope, typed: string, args: string): Pro
 			return runVoice(scope, args);
 		case "direct":
 			return runDirect(scope, args);
+		case "app":
+			return runApp(scope);
 		case "reasoning":
 			return runReasoning(scope, args);
 		case "model":
