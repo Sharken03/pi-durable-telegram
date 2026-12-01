@@ -100,6 +100,7 @@ async function sendPanel(scope: MessageScope): Promise<void> {
 			replyTo: scope.messageId,
 			silent: true,
 			buttons: panel.buttons,
+			...(scope.threadId === undefined ? {} : { threadId: scope.threadId }),
 		});
 	} catch (error) {
 		rt.log.warn("panel_send_failed", { chat: scope.chatId, ...telegramErrorSummary(error) });

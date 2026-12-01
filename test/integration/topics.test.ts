@@ -396,6 +396,16 @@ test("a new topic takes the chat's /direct choice, but not its Claude Code sessi
 	assert.equal(settings?.pausedDirect, undefined);
 });
 
+test("the /model panel in a topic goes to that topic", async () => {
+	const { t, port } = await setup(newFaux());
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 1, "/model"), A));
+	await waitFor(() => port.created(CHAT).length > 0, { what: "the panel" });
+	assert.deepEqual(
+		port.created(CHAT).map((message) => message.threadId),
+		[A],
+	);
+});
+
 test("search_chats: a new topic finds what was said in the chat before topics and in other topics", async () => {
 	const faux = newFaux();
 	let found = "";
