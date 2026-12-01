@@ -42,6 +42,8 @@ const DATA_MAX_BYTES = 64;
 export const MODEL_DATA = "ork:m:";
 export const PRESET_DATA = "ork:p:";
 export const EFFORT_DATA = "ork:e:";
+/** Direct mode buttons of the model panel: `opus`, `sonnet`, `off`, `e:<low|high|default>`, `rc`. */
+export const DIRECT_DATA = "ork:d:";
 
 /** `provider/modelId`, split at the first slash (OpenRouter ids have slashes of their own). */
 export function parseRef(text: string): { provider: string; modelId: string } | undefined {

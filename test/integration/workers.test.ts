@@ -4,11 +4,12 @@ import type { AddressInfo } from "node:net";
 import { afterEach, test } from "node:test";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
+import { ChatMap, ChatSettings } from "../../src/channel/docs.ts";
 import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpers/agent.ts";
 import { waitFor } from "../helpers/env.ts";
-import { FakeTelegram } from "../helpers/fake-telegram.ts";
+import { FakeTelegram, markupOf } from "../helpers/fake-telegram.ts";
 import { lastUserText } from "../helpers/faux-steps.ts";
-import { documentUpdate, stoppedUpdate, textUpdate } from "../helpers/updates.ts";
+import { callbackUpdate, documentUpdate, stoppedUpdate, textUpdate } from "../helpers/updates.ts";
 
 /** A stand-in for the phone's home-agent: the MCP handshake and the tools the workers plugin calls. */
 type Fake = { url: string; calls: { name: string; args: Record<string, unknown> }[]; close(): Promise<void> };
@@ -842,4 +843,43 @@ test("direct off and on: the bot's model reads the last direct turns, and Claude
 	assert.match(task, /Bot: Flash svarer 7/);
 	assert.doesNotMatch(task, /hvad er svaret/, "only the talk after /direct off");
 	assert.match(task, /\nvidere$/);
+});
+
+test("T-panel-direct: the panel turns direct mode on and off and sets its effort and rc, as /direct does", async () => {
+	const fake = await fakeHomeAgent({ answers: {} });
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/model"));
+	const panel = await waitFor(() => port.created(CHAT).find((m) => m.replyTo === 1), { what: "the panel" });
+	const flat = (message: { buttons?: readonly (readonly { text: string }[])[] } | undefined) =>
+		(message?.buttons ?? []).flat().map((button) => button.text);
+	const tap = async (_t: unknown, _port: unknown, id: number, data: string) => {
+		await t.agent.channel.handleUpdate(callbackUpdate(CHAT, id, data, { markup: markupOf(port.messages.get(id)) }));
+		return port.messages.get(id);
+	};
+	assert.ok(flat(panel).includes("📱 Opus") && flat(panel).includes("📱 Sonnet"));
+	assert.ok(!flat(panel).includes("rc"), "effort and rc only while direct mode is on");
+	const direct = async () => {
+		const id = (await t.agent.harness.snapshot(ChatMap, BG))?.chats[String(CHAT)];
+		return (await t.agent.harness.snapshot(ChatSettings, id as never, BG))?.direct;
+	};
+
+	let shown = await tap(t, port, panel.id, "ork:d:opus");
+	assert.deepEqual(await direct(), { model: "claude/opus" });
+	assert.match(shown?.text ?? "", /^Direct: claude\/opus · default effort/);
+	assert.ok(flat(shown).includes("✅ 📱 Opus") && flat(shown).includes("✅ default"));
+
+	await tap(t, port, panel.id, "ork:d:e:high");
+	shown = await tap(t, port, panel.id, "ork:d:rc");
+	assert.deepEqual(await direct(), { model: "claude/opus", effort: "high", rc: true });
+	assert.ok(flat(shown).includes("✅ high") && flat(shown).includes("✅ rc"));
+
+	await tap(t, port, panel.id, "ork:d:sonnet");
+	assert.deepEqual(await direct(), { model: "claude/sonnet", effort: "high", rc: true }, "a model keeps effort and rc");
+
+	shown = await tap(t, port, panel.id, "ork:d:off");
+	assert.equal(await direct(), undefined);
+	assert.doesNotMatch(shown?.text ?? "", /^Direct/);
+	await tap(t, port, panel.id, "ork:d:rc");
+	assert.equal(await direct(), undefined, "rc from an old panel does nothing while direct mode is off");
 });

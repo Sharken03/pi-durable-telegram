@@ -14,7 +14,7 @@ import {
 } from "../docs.ts";
 import { pauseDirect } from "../direct.ts";
 import { recordKey } from "../intake.ts";
-import { type MessageScope, reply } from "../scope.ts";
+import { type CommandScope, type MessageScope, reply } from "../scope.ts";
 
 const VERBOSE_HELP =
 	"off: the answer only; on: tool calls in the draft, steps and changes folds, and a short progress message per " +
@@ -107,13 +107,7 @@ export async function runDirect(scope: MessageScope, args: string): Promise<void
 		return;
 	}
 	if (name === "off") {
-		const paused = await pauseDirect(scope);
-		await reply(
-			scope,
-			paused
-				? "Direct: off. The bot's model answers in this topic again and reads Claude Code's last turns. /direct opus goes on with the same Claude Code session."
-				: "Direct: off. The bot's model answers in this topic again.",
-		);
+		await reply(scope, await directOff(scope));
 		return;
 	}
 	const model = Object.hasOwn(DIRECT_MODELS, name) ? DIRECT_MODELS[name as keyof typeof DIRECT_MODELS] : undefined;
@@ -121,7 +115,28 @@ export async function runDirect(scope: MessageScope, args: string): Promise<void
 		await reply(scope, `Unknown choice "${args.trim().slice(0, 30)}". Use ${DIRECT_HELP}.`);
 		return;
 	}
-	const wanted: DirectMode = { model, ...(level === "" ? {} : { effort: level as "low" | "high" }), ...(rc ? { rc } : {}) };
+	const next = await chooseDirect(scope, model, level === "" ? undefined : (level as "low" | "high"), rc);
+	await reply(scope, `${directLine(next)}. Messages in this topic go to Claude Code on the phone.`);
+}
+
+/** Direct mode off, as `/direct off`; the reply text. */
+export async function directOff(scope: CommandScope): Promise<string> {
+	return (await pauseDirect(scope))
+		? "Direct: off. The bot's model answers in this topic again and reads Claude Code's last turns. /direct opus goes on with the same Claude Code session."
+		: "Direct: off. The bot's model answers in this topic again.";
+}
+
+/**
+ * Direct mode on with this model, effort and rc, as `/direct`: the same model and effort keep the session, a paused
+ * session goes on, another choice starts a new one. The stored mode.
+ */
+export async function chooseDirect(
+	scope: CommandScope,
+	model: DirectMode["model"],
+	effort: "low" | "high" | undefined,
+	rc: boolean,
+): Promise<DirectMode> {
+	const wanted: DirectMode = { model, ...(effort === undefined ? {} : { effort }), ...(rc ? { rc } : {}) };
 	let next = wanted;
 	await save(scope, (doc) => {
 		// The same model and effort keep the session; rc only changes where it is between answers.
@@ -132,10 +147,10 @@ export async function runDirect(scope: MessageScope, args: string): Promise<void
 		else delete next.rc;
 		doc.direct = next;
 	});
-	await reply(scope, `${directLine(next)}. Messages in this topic go to Claude Code on the phone.`);
+	return next;
 }
 
-function stored(scope: MessageScope) {
+function stored(scope: CommandScope) {
 	return scope.rt.harness.snapshot(ChatSettings, scope.conversation.id, BG);
 }
 
@@ -154,6 +169,6 @@ function resumed(wanted: DirectMode, paused: PausedDirect | undefined): DirectMo
 	};
 }
 
-async function save(scope: MessageScope, change: (doc: StoredSettings) => void) {
+async function save(scope: CommandScope, change: (doc: StoredSettings) => void) {
 	await scope.conversation.commit(async (tx) => change(await tx.doc(ChatSettings, scope.conversation.id)), BG);
 }

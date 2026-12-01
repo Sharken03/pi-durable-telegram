@@ -3,6 +3,7 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import { type Conversation, configure } from "@earendil-works/pi-durable";
 import {
 	type Choice,
+	DIRECT_DATA,
 	EFFORT_DATA,
 	effortsOf,
 	fitEffort,
@@ -18,10 +19,12 @@ import {
 	refOf,
 } from "../../agent/choices.ts";
 import { TelegramApiError, telegramErrorSummary } from "../../telegram/errors.ts";
-import { ChatSettings, ModelUse } from "../docs.ts";
+import { ChatSettings, DIRECT_MODELS, type DirectMode, ModelUse } from "../docs.ts";
 import { recordKey } from "../intake.ts";
 import { buttonDatas, choiceText, orderByUse, orderOfButtons, renderPanel } from "../model-panel.ts";
-import { type ChannelRuntime, type MessageScope, reply } from "../scope.ts";
+import { type ChannelRuntime, type CommandScope, type MessageScope, reply } from "../scope.ts";
+import { phoneClient } from "../../plugins/workers/task.ts";
+import { chooseDirect, directOff } from "./settings.ts";
 import { commandsFor } from "./list.ts";
 
 /** The chat's model and effort level now, and what the registry knows of the model. */
@@ -94,7 +97,8 @@ async function sendPanel(scope: MessageScope): Promise<void> {
 	const { rt } = scope;
 	const counts = (await rt.harness.snapshot(ModelUse, BG))?.counts ?? {};
 	const active = await activeOf(rt, scope.conversation);
-	const panel = renderPanel(rt.catalog, orderByUse(rt.catalog, counts), active.choice, active.model);
+	const direct = await directOf(rt, scope.conversation);
+	const panel = renderPanel(rt.catalog, orderByUse(rt.catalog, counts), active.choice, active.model, direct, hasPhone());
 	try {
 		await rt.port.sendMessage(scope.chatId, panel.text, {
 			replyTo: scope.messageId,
@@ -114,11 +118,12 @@ export type PanelTap = {
 	readonly data: string;
 	/** `reply_markup` of the tapped message: the edit keeps its button order. */
 	readonly markup: unknown;
+	readonly threadId?: number;
 };
 
 /** Whether `data` is a model panel button. */
 export function isPanelData(data: string): boolean {
-	return [PRESET_DATA, MODEL_DATA, EFFORT_DATA].some((prefix) => data.startsWith(prefix));
+	return [PRESET_DATA, MODEL_DATA, EFFORT_DATA, DIRECT_DATA].some((prefix) => data.startsWith(prefix));
 }
 
 /**
@@ -130,14 +135,16 @@ export async function handlePanelTap(rt: ChannelRuntime, conversation: Conversat
 	const fields = { chat: tap.chatId, message: tap.messageId };
 	if (!(await recordKey(conversation, `tg:${tap.chatId}:cq:${tap.queryId}`, BG))) return;
 	const active = await activeOf(rt, conversation);
-	const next = await tapChoice(rt, active, tap.data);
-	if (next === undefined) rt.log.info("panel_tap_refused", { ...fields, data: tap.data.slice(0, 64) });
+	const next = tap.data.startsWith(DIRECT_DATA) ? undefined : await tapChoice(rt, active, tap.data);
+	if (tap.data.startsWith(DIRECT_DATA)) await directTap(rt, conversation, tap);
+	else if (next === undefined) rt.log.info("panel_tap_refused", { ...fields, data: tap.data.slice(0, 64) });
 	else await apply(rt, conversation, next.choice, next.use);
 	const shown = next === undefined ? active : { choice: next.choice, model: modelOf(rt, next.choice) };
+	const direct = await directOf(rt, conversation);
 	const order =
 		orderOfButtons(rt.catalog, buttonDatas(tap.markup)) ??
 		orderByUse(rt.catalog, (await rt.harness.snapshot(ModelUse, BG))?.counts ?? {});
-	const panel = renderPanel(rt.catalog, order, shown.choice, shown.model);
+	const panel = renderPanel(rt.catalog, order, shown.choice, shown.model, direct, hasPhone());
 	try {
 		await rt.port.editMessageText(tap.chatId, tap.messageId, panel.text, { buttons: panel.buttons });
 	} catch (error) {
@@ -145,6 +152,47 @@ export async function handlePanelTap(rt: ChannelRuntime, conversation: Conversat
 		if (error instanceof TelegramApiError && /not modified/i.test(error.description)) return;
 		rt.log.warn("panel_edit_failed", { ...fields, ...telegramErrorSummary(error) });
 	}
+}
+
+/** Direct mode needs the phone's Claude Code: the panel offers it only with the workers plugin connected. */
+function hasPhone(): boolean {
+	return phoneClient() !== undefined;
+}
+
+function directOf(rt: ChannelRuntime, conversation: Conversation): Promise<DirectMode | undefined> {
+	return rt.harness.snapshot(ChatSettings, conversation.id, BG).then((settings) => settings?.direct);
+}
+
+/**
+ * A direct mode button: a Claude Code model (keeping effort and rc), Off, an effort, or rc on or off. It does what the
+ * same `/direct` command does; the panel then shows the new state.
+ */
+async function directTap(rt: ChannelRuntime, conversation: Conversation, tap: PanelTap): Promise<void> {
+	const scope: CommandScope = {
+		rt,
+		conversation,
+		chatId: tap.chatId,
+		key: `tg:${tap.chatId}:cq:${tap.queryId}`,
+		...(tap.threadId === undefined ? {} : { threadId: tap.threadId }),
+	};
+	const now = await directOf(rt, conversation);
+	const what = tap.data.slice(DIRECT_DATA.length);
+	if (what === "off") {
+		if (now !== undefined) await directOff(scope);
+		return;
+	}
+	if (Object.hasOwn(DIRECT_MODELS, what)) {
+		const model = DIRECT_MODELS[what as keyof typeof DIRECT_MODELS];
+		if (now?.model !== model) await chooseDirect(scope, model, now?.effort, now?.rc === true);
+		return;
+	}
+	// Effort and rc change the mode that is on; from an older panel with direct mode off they do nothing.
+	if (now === undefined) return;
+	if (what === "rc") await chooseDirect(scope, now.model, now.effort, now.rc !== true);
+	else if (what === "e:default") await chooseDirect(scope, now.model, undefined, now.rc === true);
+	else if (what === "e:low" || what === "e:high")
+		await chooseDirect(scope, now.model, what.slice(2) as "low" | "high", now.rc === true);
+	rt.log.info("direct_chosen", { conversation: conversation.id, data: what });
 }
 
 async function tapChoice(

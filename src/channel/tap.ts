@@ -48,7 +48,14 @@ export async function handleTap(rt: ChannelRuntime, query: CallbackQuery): Promi
 	if (query.data === STOP_DATA) return stop(rt, conversation, tap);
 	if (isPanelData(query.data)) {
 		const markup = "reply_markup" in message ? message.reply_markup : undefined;
-		return handlePanelTap(rt, conversation, { chatId, messageId, queryId: query.id, data: query.data, markup });
+		return handlePanelTap(rt, conversation, {
+			chatId,
+			messageId,
+			queryId: query.id,
+			data: query.data,
+			markup,
+			...(threadId === undefined ? {} : { threadId }),
+		});
 	}
 	if (query.data.startsWith(REMIND_CANCEL_DATA))
 		return handleReminderTap(rt, conversation, {

@@ -2,6 +2,7 @@ import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 import {
 	type Catalog,
 	type Choice,
+	DIRECT_DATA,
 	EFFORT_DATA,
 	fitsButton,
 	MODEL_DATA,
@@ -15,6 +16,7 @@ import {
 	sortByUse,
 } from "../agent/choices.ts";
 import type { InlineButton } from "../telegram/port.ts";
+import { DIRECT_MODELS, type DirectMode } from "./docs.ts";
 
 const PRESETS_PER_ROW = 3;
 const EFFORTS_PER_ROW = 4;
@@ -61,10 +63,20 @@ export function orderOfButtons(catalog: Catalog, datas: readonly string[]): Pane
  * The model panel: one line with the active model, effort and preset, then the preset buttons, one model per row,
  * and the effort levels of the active model (none for a model without thinking). The active choices have a ✅.
  */
-export function renderPanel(catalog: Catalog, order: PanelOrder, active: Choice, model: ModelChoice): Panel {
+export function renderPanel(
+	catalog: Catalog,
+	order: PanelOrder,
+	active: Choice,
+	model: ModelChoice,
+	direct?: DirectMode,
+	phone = false,
+): Panel {
 	const preset = presetFor(catalog, active);
 	const thinking = model.efforts.length > 0;
-	const text = choiceText(catalog, active, model);
+	const text =
+		direct === undefined
+			? choiceText(catalog, active, model)
+			: `${directText(direct)}\nThe bot's model, used after Direct off:\n${choiceText(catalog, active, model)}`;
 	const presets = order.presets.flatMap((name) => catalog.presets.find((each) => each.name === name) ?? []);
 	const models = order.models.flatMap((ref) => catalog.models.find((each) => each.ref === ref) ?? []);
 	// A model chosen by text that the panel does not list is shown too, when it fits in a button.
@@ -81,8 +93,36 @@ export function renderPanel(catalog: Catalog, order: PanelOrder, active: Choice,
 					EFFORTS_PER_ROW,
 				)
 			: []),
+		...(phone || direct !== undefined ? directRows(direct) : []),
 	];
 	return { text, buttons };
+}
+
+/** `Direct: claude/opus · high · rc`: messages in the topic go to Claude Code on the phone. */
+function directText(direct: DirectMode): string {
+	const parts = [direct.model, direct.effort ?? "default effort", ...(direct.rc === true ? ["rc"] : [])];
+	return `Direct: ${parts.join(" · ")} (messages go to Claude Code on the phone)`;
+}
+
+/**
+ * The direct mode buttons, last: Claude Code models and Off; while direct mode is on, also its effort and rc (also
+ * in the Claude app). A tap does what the `/direct` command does.
+ */
+function directRows(direct: DirectMode | undefined): InlineButton[][] {
+	const on = (wanted: boolean) => (wanted ? ACTIVE : "");
+	const models = Object.entries(DIRECT_MODELS).map(([name, model]) => ({
+		text: `${on(direct?.model === model)}📱 ${name[0]?.toUpperCase()}${name.slice(1)}`,
+		data: DIRECT_DATA + name,
+	}));
+	if (direct === undefined) return [models];
+	const efforts = (["default", "low", "high"] as const).map((level) => ({
+		text: `${on((direct.effort ?? "default") === level)}${level}`,
+		data: `${DIRECT_DATA}e:${level}`,
+	}));
+	return [
+		[...models, { text: "Direct off", data: `${DIRECT_DATA}off` }],
+		[...efforts, { text: `${on(direct.rc === true)}rc`, data: `${DIRECT_DATA}rc` }],
+	];
 }
 
 /** `Model: <id> · <effort> (<preset>)`; a model without thinking gets the line `Effort: not supported` instead. */
