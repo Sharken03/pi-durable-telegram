@@ -1,5 +1,5 @@
 import { basename, normalize } from "node:path";
-import type { JsonValue } from "@earendil-works/chord";
+import type { JsonValue } from "@earendil-works/chord/json";
 import type { ChatView, DiffFile, Verbose } from "../channel/docs.ts";
 import { codePointCut, escapeHtml, truncate } from "../format/escape.ts";
 import { closesFence, type FenceOpener, parseFenceOpener } from "../format/fence.ts";

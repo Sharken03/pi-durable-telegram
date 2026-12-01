@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
 import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, type Verbose, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";

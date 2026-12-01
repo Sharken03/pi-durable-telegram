@@ -1,7 +1,7 @@
 import { lstat, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import type { Context } from "@earendil-works/chord";
-import type { ToolExecutionApi, ToolExecutionResult, ToolRegistration } from "@earendil-works/pi-durable";
+import type { Context } from "@earendil-works/chord/context";
+import type { ToolExecutionApi, ToolExecutionResult, ToolPark, ToolRegistration } from "@earendil-works/pi-durable";
 
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 
@@ -79,7 +79,7 @@ async function candidates(path: string, api: ToolExecutionApi, context: Context)
 export function guardTool(tool: ToolRegistration, roots: readonly string[]): ToolRegistration {
 	return {
 		...tool,
-		execute: async (args, api, context): Promise<ToolExecutionResult> => {
+		execute: async (args, api, context): Promise<ToolExecutionResult | ToolPark> => {
 			const path = (args as { path?: unknown } | undefined)?.path;
 			if (typeof path !== "string") return failure("A path is required.");
 			const paths = await candidates(path, api, context);

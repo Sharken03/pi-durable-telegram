@@ -1,5 +1,6 @@
-import type { Context, JsonValue } from "@earendil-works/chord";
-import type { ToolExecutionApi, ToolExecutionResult, ToolRegistration } from "@earendil-works/pi-durable";
+import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
+import type { ToolExecutionApi, ToolExecutionResult, ToolPark, ToolRegistration } from "@earendil-works/pi-durable";
 import { createWriteTool } from "@earendil-works/pi-durable/tools";
 
 /** An older file larger than this is not read for a diff: the result then has no patch. */
@@ -14,11 +15,13 @@ export function createDiffWriteTool(): ToolRegistration {
 	const write = createWriteTool() as unknown as ToolRegistration;
 	return {
 		...write,
-		execute: async (args, api, context): Promise<ToolExecutionResult> => {
+		execute: async (args, api, context): Promise<ToolExecutionResult | ToolPark> => {
 			const { path, content } = args as { path: unknown; content: unknown };
 			const before = typeof path === "string" ? await readBefore(api, path, context) : undefined;
 			const result = await write.execute(args, api, context);
-			if (before === undefined || result.isError === true || typeof content !== "string") return result;
+			// A parked call (kind "sleep") has no result yet to add a diff to.
+			if (result.kind === "sleep" || before === undefined || result.isError === true || typeof content !== "string")
+				return result;
 			const patch = before.created ? undefined : linePatch(String(path), before.text, content);
 			const details: JsonValue | undefined = before.created
 				? { created: true, lines: splitLines(content).length }

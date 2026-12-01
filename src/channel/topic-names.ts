@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { type Harness, type PromptSection, section } from "@earendil-works/pi-durable";
 import type { Message } from "grammy/types";
 import { ChatInfo, ChatMap, chatKey, Delivered, type TopicName, TopicNames } from "./docs.ts";

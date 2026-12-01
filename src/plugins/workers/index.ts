@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { defineExtension, defineTool, type Extension, section, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { num, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
 import { ChatSettings } from "../../channel/docs.ts";

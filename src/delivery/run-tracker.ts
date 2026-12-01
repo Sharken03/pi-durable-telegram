@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import type { LiveState } from "@earendil-works/pi-durable";
 import type { Verbose } from "../channel/docs.ts";
 import type { Logger } from "../runtime/log.ts";

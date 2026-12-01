@@ -1,6 +1,6 @@
 import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, posix } from "node:path";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { defineTask, type TaskId, type TaskRuntime } from "@earendil-works/pi-durable";
 import type { WorkerClient } from "../plugins/workers/rpc.ts";
