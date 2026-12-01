@@ -54,27 +54,21 @@ function windows(line: string): { percent: number; reset?: string }[] | undefine
 }
 
 /**
- * The Claude part of /cost: the account the phone's agents use now (the first with room, as the phone picks it),
- * and a short note for an account that is used up. When no account can be read as having room, both lines as the
- * phone wrote them.
+ * The Claude part of /cost: both accounts, as the phone wrote them. "active" marks the account the phone's agents use
+ * now (the first with room, as the phone picks it); "app" marks account 2, which the Claude app is signed in to.
  */
 function claudeLines(byAccount: Readonly<Map<string, string>>): string[] {
 	const lines = CLAUDE_ACCOUNTS.map((account) => ({ account, text: byAccount.get(account) ?? MISSING[account] ?? account }));
-	const read = lines.map((line) => ({ ...line, windows: windows(line.text) }));
-	const active = read.find((line) => line.windows?.every((window) => window.percent < PLAN_FULL));
-	if (active === undefined) return lines.map((line) => line.text);
-	const shown = [active.text.replace(/^(Claude(?: 2)?):/, "$1 (active):")];
-	for (const line of read) {
-		if (line === active || line.windows === undefined) continue;
-		const full = line.windows.find((window) => window.percent >= PLAN_FULL);
-		if (full === undefined) continue; // a spare account with room needs no line
-		const name = line.text.split(":")[0];
-		shown.push(full.reset === undefined ? `${name}: used up` : `${name}: used up until ${full.reset}`);
-	}
-	return shown;
+	const active = lines.find((line) => windows(line.text)?.every((window) => window.percent < PLAN_FULL));
+	return lines.map((line) => {
+		const marks = [...(line === active ? ["active"] : []), ...(line.account === "claude_2" ? ["app"] : [])];
+		const body = line.text.replace(/^Claude(?: 2)?:\s*/, "");
+		const name = line.account === "claude_2" ? "Claude 2" : "Claude 1";
+		return `${name}${marks.length === 0 ? "" : ` (${marks.join(", ")})`}: ${body}`;
+	});
 }
 
-/** What is left to spend, the Claude account in use, and the agy weekly quota. */
+/** What is left to spend, both Claude accounts, and the agy weekly quota. */
 export function format(entries: readonly Balance[]): string {
 	const byAccount = new Map(entries.map((entry) => [entry.account, entry.balance ?? MISSING[entry.account] ?? entry.account]));
 	const line = (accounts: readonly string[]) => accounts.map((account) => byAccount.get(account) ?? MISSING[account]).join(" · ");

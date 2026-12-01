@@ -97,8 +97,8 @@ test("/cost shows the balances, the plans and the weekly quota from the phone", 
 		port.textsIn(CHAT)[0],
 		[
 			"DS: $21.13 · OR: $0.21 · OR: 135/1000 (01:00)",
-			"Claude: 5h 0% · 7d 100% (Mon 04:00)",
-			"Claude 2: login expired",
+			"Claude 1: 5h 0% · 7d 100% (Mon 04:00)",
+			"Claude 2 (app): login expired",
 			"agy: Gemini 99% · Claude/GPT 0% (Wed 16:49)",
 		].join("\n"),
 	);
@@ -113,8 +113,8 @@ test("/cost marks an account the phone could not read", async () => {
 	await waitFor(() => port.textsIn(CHAT).length > 0, { what: "the answer" });
 	const text = port.textsIn(CHAT)[0] ?? "";
 	assert.match(text, /^DS: \$5\.00 · OR: \? · OR: \?$/m, "a missing account is a question mark");
-	assert.match(text, /^Claude: \?$/m);
-	assert.match(text, /^Claude 2: \?$/m);
+	assert.match(text, /^Claude 1: \?$/m);
+	assert.match(text, /^Claude 2 \(app\): \?$/m);
 });
 
 test("/cost says so when the plugin is off", async () => {
@@ -125,7 +125,7 @@ test("/cost says so when the plugin is off", async () => {
 	assert.match(port.textsIn(CHAT).join("\n"), /no token|No phone connection/);
 });
 
-test("/cost shows the Claude account in use, and a used-up one in short", () => {
+test("/cost shows both Claude accounts and marks the one in use and the app's", () => {
 	const lines = (claude: string, claude2: string) =>
 		formatCost([
 			{ account: "deepseek", balance: "DS: $19.15" },
@@ -133,16 +133,17 @@ test("/cost shows the Claude account in use, and a used-up one in short", () => 
 			{ account: "claude_2", balance: claude2 },
 			{ account: "agy", balance: "agy: Gemini 58%" },
 		]).split("\n");
-	assert.deepEqual(lines("Claude: 5h 0% · 7d 100% (Mon 04:00)", "Claude 2: 5h 28% (16:39) · 7d 14% (Sat 23:59)").slice(1, 3), [
-		"Claude 2 (active): 5h 28% (16:39) · 7d 14% (Sat 23:59)",
-		"Claude: used up until Mon 04:00",
+	assert.deepEqual(lines("Claude: 5h 0% · 7d 100% (Mon 04:00)", "Claude 2: 5h 28% (16:39) · 7d 14% (Sat 23:59)").slice(1, 4), [
+		"Claude 1: 5h 0% · 7d 100% (Mon 04:00)",
+		"Claude 2 (active, app): 5h 28% (16:39) · 7d 14% (Sat 23:59)",
+		"agy: Gemini 58%",
 	]);
 	assert.deepEqual(lines("Claude: 5h 10% (14:00) · 7d 20% (Fri 09:00)", "Claude 2: 5h 28% · 7d 14%").slice(1, 3), [
-		"Claude (active): 5h 10% (14:00) · 7d 20% (Fri 09:00)",
-		"agy: Gemini 58%",
-	], "a spare account with room gets no line");
+		"Claude 1 (active): 5h 10% (14:00) · 7d 20% (Fri 09:00)",
+		"Claude 2 (app): 5h 28% · 7d 14%",
+	], "a spare account with room is shown too");
 	assert.deepEqual(lines("Claude: 5h 96% (13:10) · 7d 50%", "Claude 2: 5h 100% (16:39) · 7d 14%").slice(1, 3), [
-		"Claude: 5h 96% (13:10) · 7d 50%",
-		"Claude 2: 5h 100% (16:39) · 7d 14%",
-	], "no account with room: both lines as the phone wrote them");
+		"Claude 1: 5h 96% (13:10) · 7d 50%",
+		"Claude 2 (app): 5h 100% (16:39) · 7d 14%",
+	], "no account with room: none is active");
 });
