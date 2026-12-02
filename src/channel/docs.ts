@@ -190,6 +190,11 @@ export type DirectMode = {
 	/** When the session's last turn ended (ms since epoch), and its context then (tokens): the idle reset reads both. */
 	lastTurnAt?: number;
 	context?: number;
+	/**
+	 * No Claude account had room, so the next free model answers (the phone's priority order); `turns` it answered.
+	 * `session` stays Claude's: each new message tries Claude first.
+	 */
+	fallback?: { model: string; turns: number };
 	/** The session compacted in its last turn: the next message carries the topic's notebook. */
 	notes?: boolean;
 	/** `/direct keep off`: the idle reset may start a new session here. Absent: the session keeps its context. */

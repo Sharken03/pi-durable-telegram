@@ -5,12 +5,12 @@ import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { defineTask, type TaskId, type TaskRuntime } from "@earendil-works/pi-durable";
 import type { WorkerClient } from "../plugins/workers/rpc.ts";
 import { PUT_LIMIT_BYTES } from "../plugins/workers/save-to-phone.ts";
-import { phoneClient, WORKER_TASK, watchIn } from "../plugins/workers/task.ts";
+import { isClaude, NO_ROOM, phoneClient, WORKER_TASK, watchIn } from "../plugins/workers/task.ts";
 import { errorSummary, type Logger } from "../runtime/log.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
 import type { TelegramPort } from "../telegram/port.ts";
 import { sendLag } from "../telegram/trace.ts";
-import { talkSince, withCarry, withNotes, withReset } from "./direct-carry.ts";
+import { talkSince, withBack, withCarry, withFallback, withNotes, withReset } from "./direct-carry.ts";
 import { ChatInfo, ChatSettings, type DirectMode } from "./docs.ts";
 import { recordIn } from "./intake.ts";
 import { Notes, notesLines } from "./notes.ts";
@@ -33,6 +33,8 @@ type Runtime = TaskRuntime<DirectInput, State, null, object>;
 
 /** `delivery`: what the phone did with a message sent while a session exists (steer, redirect or next_turn). */
 type Sent = { id?: string; cwd?: string; model?: string; delivery?: string };
+/** `fallback`: the next free model took over (its name), or Claude is back (null). */
+type Delivered = Sent & { id: string; fallback?: string | null };
 
 /** A short, silent reply when a message went into a running turn, as Claude Code shows a message sent mid-turn. */
 export const DELIVERY_NOTES: Record<string, string> = {
@@ -134,31 +136,72 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 		return put.path;
 	}
 
-	async function deliver(client: WorkerClient, direct: DirectMode, cwd: string, text: string): Promise<Sent & { id: string }> {
+	/**
+	 * The message to the topic's worker. With no Claude account with room, the next free model in the phone's order
+	 * answers, with the notebook and the last turns; each later message tries Claude first, and Claude goes on in its
+	 * session with the turns it missed.
+	 */
+	async function deliver(
+		client: WorkerClient,
+		direct: DirectMode,
+		cwd: string,
+		text: string,
+		notes: () => Promise<string | undefined>,
+	): Promise<Delivered> {
 		// A window that is gone already is fine: the session file is what the start below resumes.
 		if (direct.app === true && direct.session !== undefined)
 			await client.json("close_in_app", { session: direct.session }).catch(() => undefined);
-		if (direct.worker !== undefined) {
+		const send = async (): Promise<Delivered | undefined> => {
+			if (direct.worker === undefined) return undefined;
 			try {
 				const sent = await client.json<Sent>("send_to_agent", { worker_id: direct.worker, text });
 				return { ...sent, id: direct.worker };
 			} catch (error) {
 				if (!(error instanceof Error && UNKNOWN_WORKER.test(error.message))) throw error;
+				return undefined;
 			}
-		}
-		await client.json("make_project_dir", { path: cwd });
+		};
+		const start = async (args: Record<string, unknown>): Promise<Delivered> => {
+			await client.json("make_project_dir", { path: cwd });
+			const started = await client.json<Sent & { id: string }>("start_agent", { cwd, ...args });
+			// A new session's first turn: the phone may call it "steer" while it starts, but nothing ran before it.
+			const { delivery: _first, ...fresh } = started;
+			return fresh;
+		};
 		// The phone picks the first Claude account with room, and goes on with the topic's session when it has one.
-		const started = await client.json<Sent & { id: string }>("start_agent", {
-			task: text,
-			cwd,
-			model: direct.model,
-			any_account: true,
-			...(direct.effort === undefined ? {} : { effort: direct.effort }),
-			...(direct.session === undefined ? {} : { resume_session: direct.session }),
-		});
-		// A new session's first turn: the phone may call it "steer" while it starts, but nothing ran before it.
-		const { delivery: _first, ...fresh } = started;
-		return fresh;
+		const claude = (task: string) =>
+			start({
+				task,
+				model: direct.model,
+				any_account: true,
+				...(direct.effort === undefined ? {} : { effort: direct.effort }),
+				...(direct.session === undefined ? {} : { resume_session: direct.session }),
+			});
+		const next = async (): Promise<Delivered> => {
+			const started = await start({ task: withFallback(await notes(), direct.log, text), model: "auto" });
+			// Claude in the order means an account got room meanwhile: a new Claude session, not a stand-in.
+			return { ...started, fallback: isClaude(started.model) ? null : (started.model ?? "auto") };
+		};
+		const roomless = (error: unknown) => error instanceof Error && NO_ROOM.test(error.message);
+		if (direct.fallback !== undefined) {
+			try {
+				const back = await claude(withBack(direct.fallback.model, direct.log, direct.fallback.turns, text));
+				if (direct.worker !== undefined)
+					await client.json("stop_agent", { worker_id: direct.worker }).catch(() => undefined);
+				return { ...back, fallback: null };
+			} catch (error) {
+				if (!roomless(error)) throw error;
+			}
+			return (await send()) ?? (await next());
+		}
+		const sent = await send();
+		if (sent !== undefined) return sent;
+		try {
+			return await claude(text);
+		} catch (error) {
+			if (!roomless(error)) throw error;
+			return await next();
+		}
 	}
 
 	async function tell(input: DirectInput, text: string): Promise<void> {
@@ -232,7 +275,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 				let direct = settings?.direct;
 				const cwd = settings?.project ?? posix.join(deps.phoneProjects, DIRECT_HOME);
 				const client = phoneClient();
-				let done: (Sent & { id: string }) | undefined;
+				let done: Delivered | undefined;
 				let text = input.text;
 				if (client === undefined) await tell(input, "Direct mode needs the workers plugin, and it is off. Use /plugins.");
 				else if (direct === undefined) await tell(input, "Direct mode is off in this topic; send the message again.");
@@ -251,15 +294,27 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 							direct = fresh.direct;
 							text = withReset(fresh.old, fresh.direct.log, text);
 						}
+						const notes = async () => notesLines(await runtime.snapshot(Notes, runtime.conversationId, context));
 						// A new session, or one that just compacted, reads the notebook once.
 						if (direct.notes === true || (direct.worker === undefined && direct.session === undefined)) {
-							const items = notesLines(await runtime.snapshot(Notes, runtime.conversationId, context));
+							const items = await notes();
 							if (items !== undefined) {
 								text = withNotes(items, text);
 								deps.log.info("direct_notes_sent", { chat: input.chatId, chars: items.length });
 							}
 						}
-						done = await deliver(client, direct, cwd, text);
+						done = await deliver(client, direct, cwd, text, notes);
+						if (typeof done.fallback === "string") {
+							deps.log.info("direct_fallback", { chat: input.chatId, model: done.fallback });
+							await tell(
+								input,
+								`↪ No Claude account has room. ${done.fallback} answers until one has; ` +
+									"it read the notebook and the last turns.",
+							);
+						} else if (done.fallback === null) {
+							deps.log.info("direct_fallback_back", { chat: input.chatId, model: done.model });
+							await tell(input, "↪ Claude has room again: back in the Claude session.");
+						}
 						const note = DELIVERY_NOTES[done.delivery ?? ""];
 						if (note !== undefined) await tell(input, note);
 					} catch (error) {
@@ -279,7 +334,12 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 							delete doc.direct.app;
 							delete doc.direct.carryFrom;
 							delete doc.direct.notes;
-							if (done.model !== undefined) doc.direct.account = done.model.split("/", 1)[0];
+							const account = done.model?.split("/", 1)[0];
+							if (account !== undefined && isClaude(done.model)) doc.direct.account = account;
+							// A new stand-in after the old one was lost keeps the count of turns Claude missed.
+							if (typeof done.fallback === "string")
+								doc.direct.fallback = { model: done.fallback, turns: doc.direct.fallback?.turns ?? 0 };
+							else if (done.fallback === null) delete doc.direct.fallback;
 						}
 						await watchIn(tx, runtime.registry, runtime.conversationId, {
 							worker: done.id,

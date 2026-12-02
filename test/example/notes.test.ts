@@ -1,7 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parts } from "../../src/channel/commands/notes.ts";
-import { compacted, pushTurn, withNotes, withoutCarry } from "../../src/channel/direct-carry.ts";
+import {
+	compacted,
+	pushTurn,
+	withBack,
+	withFallback,
+	withNotes,
+	withoutCarry,
+} from "../../src/channel/direct-carry.ts";
 import { applyChange, BUDGET_CHARS, type NotesDoc, notesText, parseChange } from "../../src/channel/notes.ts";
 
 const empty = (): NotesDoc => ({ items: [], nextId: 1, pending: [], removed: [] });
@@ -71,4 +78,29 @@ test("compacted and withNotes: a drop to half or less from 60k is a compaction; 
 	assert.match(text, /^\[The bot's notebook for this topic:/);
 	assert.equal(withoutCarry(text), "hej");
 	assert.deepEqual(pushTurn(undefined, text, "svar"), [{ q: "hej", a: "svar" }]);
+});
+
+test("withFallback and withBack: the notebook once, the newest turns that fit, and the blocks are stripped", () => {
+	const log = [
+		{ q: "a", a: "1" },
+		{ q: "b", a: "2" },
+	];
+	const text = withFallback("Rules:\n- Kun dansk", log, "hej");
+	assert.match(text, /^\[No Claude account has room now/);
+	assert.match(text, /The topic's notebook:\nRules:\n- Kun dansk\nThe last turns, oldest first:\nUser: a\nAnswer: 1\n/);
+	assert.equal(withoutCarry(text), "hej");
+	const noted = withNotes("Rules:\n- Kun dansk", "hej");
+	const once = withFallback("Rules:\n- Kun dansk", log, noted);
+	assert.ok(!once.includes("The topic's notebook:"), "the notebook goes once");
+	assert.equal(withoutCarry(withFallback("x", log, noted)), "hej");
+
+	const big = Array.from({ length: 4 }, (_, i) => ({ q: `q${i}`, a: "z".repeat(1500) }));
+	const fitted = withFallback("y".repeat(12_000), big, "hej");
+	assert.ok(fitted.length <= 18_000, "the phone takes at most 20,000 characters");
+	assert.ok(fitted.includes("User: q3") && !fitted.includes("User: q0"), "the oldest turns go first");
+
+	const back = withBack("deepseek/deepseek-flash", log, 1, "hej");
+	assert.equal(back.split("\n")[1], "User: b");
+	assert.equal(withoutCarry(back), "hej");
+	assert.equal(withBack("m", log, 0, "hej"), "hej");
 });

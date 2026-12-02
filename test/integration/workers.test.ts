@@ -856,6 +856,94 @@ test("direct: a used-up Claude account hands the turn to the other account with 
 	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("session w2, account 2")), { what: "/direct names account 2" });
 });
 
+test("direct fallback: with no Claude account with room the next free model answers; then Claude goes on", async () => {
+	const SESSION = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+	let room = true;
+	let starts = 0;
+	let claudeAnswer = "Svar 1";
+	let piAnswer = "DeepSeek 1";
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: (args) => {
+				starts += 1;
+				const pi = { id: `p${starts}`, cwd: "/c", model: "deepseek/deepseek-flash", status: "running" };
+				if (args.model === "auto") return pi;
+				if (!room) throw new Error("no Claude account has room: claude: 5h 100 %; claude2: plan limit");
+				return { id: `w${starts}`, cwd: "/c", model: "claude/opus", status: "running" };
+			},
+			agent_status: (args) => {
+				const pi = String(args.worker_id).startsWith("p");
+				return {
+					id: args.worker_id,
+					status: "idle",
+					model: pi ? "deepseek/deepseek-flash" : "claude/opus",
+					session: pi ? "pi-session" : SESSION,
+				};
+			},
+			agent_result: (args) =>
+				`<worker_log>\n${String(args.worker_id).startsWith("p") ? piAnswer : claudeAnswer}\n</worker_log>`,
+			send_to_agent: (args) => ({ id: args.worker_id, status: "running" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	const direct = async () => {
+		const id = (await t.agent.harness.snapshot(ChatMap, BG))?.chats[String(CHAT)];
+		return (await t.agent.harness.snapshot(ChatSettings, id as never, BG))?.direct;
+	};
+	const has = (part: string) => port.textsIn(CHAT).some((text) => text.includes(part));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "første"));
+	await waitFor(() => has("Svar 1"), { what: "Claude's answer" });
+
+	// Mid-turn: the account is used up and no other has room, so the turn goes to the next free model.
+	room = false;
+	claudeAnswer = "You've hit your usage limit · resets 3pm";
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "anden"));
+	await waitFor(() => has("DeepSeek 1"), { what: "the stand-in's answer" });
+	assert.ok(has("and no Claude account has room. deepseek/deepseek-flash answers until one has"));
+	const auto = fake.calls.find((call) => call.name === "start_agent" && call.args.model === "auto");
+	const task = String(auto?.args.task);
+	assert.match(task, /^\[No Claude account has room now/);
+	assert.match(task, /User: første\nAnswer: Svar 1/);
+	assert.ok(task.endsWith("\nanden"), "the user's message comes last");
+	assert.equal(auto?.args.resume_session, undefined, "the stand-in gets no Claude session");
+	let now = await waitFor(async () => ((await direct())?.fallback?.turns === 1 ? await direct() : undefined));
+	assert.equal(now?.session, SESSION, "the topic keeps Claude's session");
+	assert.equal(now?.account, "claude");
+
+	// Still no room: Claude is tried first, then the stand-in goes on.
+	piAnswer = "DeepSeek 2";
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "tredje"));
+	await waitFor(() => has("DeepSeek 2"), { what: "the stand-in's second answer" });
+	const sends = fake.calls.filter((call) => call.name === "send_to_agent");
+	assert.equal(sends.at(-1)?.args.worker_id, now?.worker);
+	assert.equal(sends.at(-1)?.args.text, "tredje");
+	now = await waitFor(async () => ((await direct())?.fallback?.turns === 2 ? await direct() : undefined));
+
+	// Room again: Claude goes on in its session and reads the turns it missed.
+	room = true;
+	claudeAnswer = "Claude igen";
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 5, "fjerde"));
+	await waitFor(() => has("Claude igen"), { what: "Claude's answer after the stand-in" });
+	assert.ok(has("↪ Claude has room again: back in the Claude session."));
+	const back = fake.calls.filter((call) => call.name === "start_agent" && call.args.model === "claude/opus").at(-1);
+	assert.equal(back?.args.resume_session, SESSION);
+	const missed = String(back?.args.task);
+	assert.match(missed, /^\[While no Claude account had room, deepseek\/deepseek-flash answered/);
+	const by = "deepseek\\/deepseek-flash";
+	assert.match(missed, new RegExp(`User: anden\\n${by}: DeepSeek 1\\nUser: tredje\\n${by}: DeepSeek 2`));
+	assert.ok(missed.endsWith("\nfjerde"));
+	const stopped = fake.calls.some((call) => call.name === "stop_agent" && call.args.worker_id === now?.worker);
+	assert.ok(stopped, "the stand-in stops");
+	const after = await waitFor(async () => {
+		const d = await direct();
+		return d?.fallback === undefined && d?.worker?.startsWith("w") === true ? d : undefined;
+	});
+	assert.equal(after.session, SESSION);
+});
+
 test("direct rc: after an answer the session moves to the Claude app, and the next message brings it back", async () => {
 	const SESSION = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
 	let starts = 0;

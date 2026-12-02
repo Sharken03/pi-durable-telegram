@@ -35,6 +35,8 @@ export function pushTurn(log: readonly DirectTurn[] | undefined, q: string, a: s
 export function withoutCarry(text: string): string {
 	let rest = text;
 	for (const [start, end] of [
+		[FALLBACK_START, FALLBACK_END],
+		[BACK_START, BACK_END],
 		[NOTES_START, NOTES_END],
 		[RESET_START, RESET_END],
 		[CARRY_START, CARRY_END],
@@ -44,6 +46,52 @@ export function withoutCarry(text: string): string {
 		if (at >= 0) rest = rest.slice(at + end.length).trimStart();
 	}
 	return rest;
+}
+
+const FALLBACK_START = "[No Claude account has room now, so you answer in Claude Code's place in this Telegram topic.";
+const FALLBACK_END = "[End of the topic so far. The user's message:]";
+const BACK_START = "[While no Claude account had room,";
+const BACK_END = "[End of those turns. The user's message:]";
+
+/** The phone takes a task of at most 20,000 characters; the blocks leave room for the user's message. */
+const TASK_CHARS = 18_000;
+
+/** The block with as many of the newest turns as fit in TASK_CHARS. */
+function fitTurns(turns: readonly string[], build: (turns: readonly string[]) => string): string {
+	let from = 0;
+	let text = build(turns);
+	while (text.length > TASK_CHARS && from < turns.length) text = build(turns.slice(++from));
+	return text;
+}
+
+/**
+ * The first message to the next free model when no Claude account has room: the topic's notebook and last turns,
+ * then the user's message. A message that already carries the notebook does not get it twice.
+ */
+export function withFallback(items: string | undefined, log: readonly DirectTurn[] | undefined, text: string): string {
+	const turns = (log ?? []).slice(-RESET_TURNS).map((turn) => `User: ${turn.q}\nAnswer: ${turn.a}`);
+	const notes = items === undefined || text.startsWith(NOTES_START) ? [] : ["The topic's notebook:", items];
+	return fitTurns(turns, (kept) =>
+		[
+			`${FALLBACK_START} Claude Code's session stays on the phone and goes on when an account has room again. ` +
+				"What you need from before is below; work on the phone with your own tools.]",
+			...notes,
+			...(kept.length === 0 ? [] : ["The last turns, oldest first:", ...kept]),
+			FALLBACK_END,
+			text,
+		].join("\n"),
+	);
+}
+
+/** Claude Code's message when it is back: the turns the other model answered meanwhile, then the user's message. */
+export function withBack(model: string, log: readonly DirectTurn[] | undefined, count: number, text: string): string {
+	const turns = count <= 0 ? [] : (log ?? []).slice(-count).map((turn) => `User: ${turn.q}\n${model}: ${turn.a}`);
+	if (turns.length === 0) return text;
+	return fitTurns(turns, (kept) =>
+		kept.length === 0
+			? text
+			: [`${BACK_START} ${model} answered these turns in this topic, oldest first:]`, ...kept, BACK_END, text].join("\n"),
+	);
 }
 
 const NOTES_START = "[The bot's notebook for this topic:";

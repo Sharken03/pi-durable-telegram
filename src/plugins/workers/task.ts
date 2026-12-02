@@ -1,9 +1,9 @@
-import type { Context } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT as BG, type Context } from "@earendil-works/chord/context";
 import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
-import { compacted, pushTurn, withoutCarry } from "../../channel/direct-carry.ts";
+import { compacted, pushTurn, withFallback, withoutCarry } from "../../channel/direct-carry.ts";
 import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, type Verbose, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
-import { type NotesTask, queueNoteTurn } from "../../channel/notes.ts";
+import { Notes, type NotesTask, notesLines, queueNoteTurn } from "../../channel/notes.ts";
 import { DRAFT_REFRESH_MS } from "../../delivery/preview.ts";
 import { DELIVER_TASK, type DeliverTask } from "../../delivery/task.ts";
 import type { Logger } from "../../runtime/log.ts";
@@ -102,6 +102,14 @@ export function setWorkerPollMs(ms: number): void {
 
 /** The phone's Claude accounts: account 1 and account 2. */
 const CLAUDE_ACCOUNTS = new Set(["claude", "claude2"]);
+
+/** True for a model on one of the phone's Claude accounts, such as `claude2/opus`. */
+export function isClaude(model: string | undefined): boolean {
+	return CLAUDE_ACCOUNTS.has(model?.split("/", 1)[0] ?? "");
+}
+
+/** The phone's error when no Claude account has room: the topic goes on with the next free model. */
+export const NO_ROOM = /no Claude account has room/i;
 
 function accountName(provider: string): string {
 	return provider === "claude2" ? "account 2" : "account 1";
@@ -300,21 +308,26 @@ export function createWorkerTask(deps: {
 
 	/**
 	 * A turn refused because its Claude account is used up: the phone starts the same turn on the other account, which
-	 * resumes the session. The new worker, or the reason it could not start.
+	 * resumes the session. With no Claude account with room, the next free model in the phone's order takes the turn,
+	 * with the notebook and the last turns (`fallback` makes that message). The new worker, or the reason it could not
+	 * start.
 	 */
 	async function otherAccount(
 		entry: Watched,
 		status: WorkerView | undefined,
 		answer: string,
+		fallback: (task: string) => Promise<string>,
 	): Promise<{ id: string; model: string; note: string } | { failed: string } | undefined> {
 		const provider = (status?.model ?? entry.model ?? "").split("/", 1)[0] ?? "";
 		const session = typeof status?.session === "string" ? status.session : undefined;
 		if (client === undefined || !CLAUDE_ACCOUNTS.has(provider) || !usedUp(answer)) return undefined;
+		// A turn the worker started itself has no message to send again.
+		const task = entry.task === BACKGROUND_TASK ? CONTINUE_TASK : entry.task;
+		const why = answer.split("\n")[0]?.trim().slice(0, 160) ?? "";
 		try {
 			const name = (entry.model ?? "claude/opus").split("/").slice(1).join("/") || "opus";
 			const started = await client.json<{ id: string; model?: string }>("start_agent", {
-				// A turn the worker started itself has no message to send again.
-				task: entry.task === BACKGROUND_TASK ? CONTINUE_TASK : entry.task,
+				task,
 				cwd: entry.cwd,
 				model: `claude/${name}`,
 				any_account: true,
@@ -323,11 +336,28 @@ export function createWorkerTask(deps: {
 				...(session === undefined ? {} : { resume_session: session }),
 			});
 			const model = started.model ?? `claude/${name}`;
-			const why = answer.split("\n")[0]?.trim().slice(0, 160) ?? "";
 			return {
 				id: started.id,
 				model,
 				note: `↪ Claude ${accountName(provider)} is used up (${why}). Going on with ${accountName(model.split("/", 1)[0] ?? "")} in the same conversation.`,
+			};
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			if (!NO_ROOM.test(reason)) return { failed: reason };
+		}
+		try {
+			const started = await client.json<{ id: string; model?: string }>("start_agent", {
+				task: await fallback(task),
+				cwd: entry.cwd,
+				model: "auto",
+			});
+			const model = started.model ?? "auto";
+			return {
+				id: started.id,
+				model,
+				note:
+					`↪ Claude ${accountName(provider)} is used up (${why}), and no Claude account has room. ${model} answers ` +
+					"until one has; it read the notebook and the last turns.",
 			};
 		} catch (error) {
 			return { failed: error instanceof Error ? error.message : String(error) };
@@ -387,7 +417,12 @@ export function createWorkerTask(deps: {
 			(error: unknown) => `(the answer could not be read: ${error instanceof Error ? error.message : String(error)})`,
 		);
 		const where = state.chat.threadId === undefined ? {} : { threadId: state.chat.threadId };
-		const moved = await otherAccount(entry, status, unframe(log));
+		const fallback = async (task: string) => {
+			const settings = await runtime.snapshot(ChatSettings, runtime.conversationId, BG);
+			const items = notesLines(await runtime.snapshot(Notes, runtime.conversationId, BG));
+			return withFallback(items, settings?.direct?.log, task);
+		};
+		const moved = await otherAccount(entry, status, unframe(log), fallback);
 		if (moved !== undefined && "id" in moved) {
 			await deps.port().sendMessage(state.chat.chatId, moved.note, { silent: true, ...where }).catch(() => undefined);
 			return { moved: { id: moved.id, model: moved.model } };
@@ -498,7 +533,9 @@ export function createWorkerTask(deps: {
 						const settings = await tx.doc(ChatSettings, runtime.conversationId);
 						// Only while the topic still talks to this worker: /new or a new /direct choice has moved on.
 						if (settings.direct?.worker === task.input.worker) {
-							if (session !== undefined) settings.direct.session = session;
+							// Claude's session stays the topic's while the next free model stands in.
+							const claude = isClaude(status?.model ?? entry.model);
+							if (session !== undefined && claude) settings.direct.session = session;
 							// The idle reset reads these when the phone no longer knows the worker.
 							settings.direct.lastTurnAt = Date.now();
 							const used = status?.usage?.used;
@@ -513,6 +550,7 @@ export function createWorkerTask(deps: {
 							// The bot's model reads these turns after /direct off.
 							if (answer !== undefined && trouble(status?.status) === undefined) {
 								settings.direct.log = pushTurn(settings.direct.log, entry.task, answer);
+								if (!claude && settings.direct.fallback !== undefined) settings.direct.fallback.turns++;
 								if (deps.notes !== undefined) {
 									const turn = { q: withoutCarry(entry.task), a: answer };
 									await queueNoteTurn(tx, deps.notes, runtime.conversationId, turn, runtime.now());
@@ -527,7 +565,8 @@ export function createWorkerTask(deps: {
 							}
 							if (moved !== undefined) {
 								settings.direct.worker = moved.id;
-								settings.direct.account = moved.model.split("/", 1)[0] ?? "claude";
+								if (isClaude(moved.model)) settings.direct.account = moved.model.split("/", 1)[0] ?? "claude";
+								else settings.direct.fallback = { model: moved.model, turns: settings.direct.fallback?.turns ?? 0 };
 								await watchIn(tx, runtime.registry, runtime.conversationId, {
 									worker: moved.id,
 									task: entry.task,
