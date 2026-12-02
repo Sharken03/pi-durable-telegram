@@ -17,6 +17,8 @@ ExecStart=/home/orkestrator/node/bin/node --max-old-space-size=256 --max-semi-sp
 Environment=NODE_ENV=production
 # The Telegram app shows a draft's busy button in every topic and hides the send button there.
 Environment=TELEGRAM_DRAFTS=off
+# Every chat shows "typing" while an answer runs; this wins over a TELEGRAM_TYPING line in the env file.
+Environment=TELEGRAM_TYPING=on
 Restart=on-failure
 RestartSec=3
 # Exit codes 2 (bad config), 3 (data dir in use) and 4 (not logged in) need a person, not a restart loop.
