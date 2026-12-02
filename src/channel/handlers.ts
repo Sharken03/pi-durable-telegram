@@ -19,6 +19,7 @@ import { openZip } from "../media/zip.ts";
 import { isFatalHarnessError } from "../runtime/fatal.ts";
 import { errorSummary } from "../runtime/log.ts";
 import { DownloadError, downloadToFile, downloadToMemory } from "../telegram/download.ts";
+import { draftAge, sendLag } from "../telegram/trace.ts";
 import { checkAccess } from "./access.ts";
 import { classifyMessage, isTopicServiceOnly } from "./classify.ts";
 import { runCompact } from "./commands/compact.ts";
@@ -186,9 +187,10 @@ async function stopFromDraft(rt: ChannelRuntime, chatId: number, draftId: number
 	if (draft === undefined) {
 		const direct = await directDraftScope(rt, chatId, draftId, updateId);
 		if (direct !== undefined) return detach(direct, "stop", () => runStop(direct));
-		rt.log.info("draft_stop_idle_ignored", { chat: chatId, updateId });
+		rt.log.info("draft_stop_idle_ignored", { chat: chatId, updateId, draft: draftId, ...draftAge(draftId) });
 		return;
 	}
+	rt.log.info("draft_stop", { chat: chatId, updateId, draft: draftId, ...draftAge(draftId) });
 	detach(draft.scope, "stop", () => runStop(draft.scope, draft.submissionId));
 }
 
@@ -233,7 +235,8 @@ async function admitContent(scope: MessageScope, text: string): Promise<boolean>
 			if (paused !== undefined) paused.handedBack = true;
 		}, BG);
 	}
-	if (result === "admitted") scope.rt.log.info("message_admitted", { chat: scope.chatId, message: scope.messageId });
+	if (result === "admitted")
+		scope.rt.log.info("message_admitted", { chat: scope.chatId, message: scope.messageId, ...sendLag(scope.message) });
 	else logDuplicate(scope, "admitted_concurrently");
 	return result === "admitted";
 }

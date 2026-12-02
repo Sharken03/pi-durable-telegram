@@ -9,6 +9,7 @@ import { phoneClient, WORKER_TASK, watchIn } from "../plugins/workers/task.ts";
 import { errorSummary, type Logger } from "../runtime/log.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
 import type { TelegramPort } from "../telegram/port.ts";
+import { sendLag } from "../telegram/trace.ts";
 import { talkSince, withCarry, withReset } from "./direct-carry.ts";
 import { ChatInfo, ChatSettings, type DirectMode } from "./docs.ts";
 import { recordIn } from "./intake.ts";
@@ -59,7 +60,8 @@ export async function admitDirect(scope: MessageScope, input: { text: string; fi
 		});
 		return true;
 	}, BG);
-	if (admitted) scope.rt.log.info("direct_admitted", { chat: scope.chatId, message: scope.messageId });
+	if (admitted)
+		scope.rt.log.info("direct_admitted", { chat: scope.chatId, message: scope.messageId, ...sendLag(scope.message) });
 	return admitted;
 }
 

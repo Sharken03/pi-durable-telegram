@@ -16,6 +16,7 @@ import { contextLimit } from "../status/format-status.ts";
 import { DOWNLOAD_LIMIT_BYTES } from "../telegram/download.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
 import { createGrammyPort } from "../telegram/grammy-port.ts";
+import { tracePort } from "../telegram/trace.ts";
 import type { TelegramPort } from "../telegram/port.ts";
 import { createRetryTransformer } from "../telegram/retry.ts";
 import { updateMenu } from "./commands/model.ts";
@@ -124,7 +125,7 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 	const apiRoot = options.apiRoot ?? "https://api.telegram.org";
 	const bot = new Bot(options.botToken, { client: { apiRoot, timeoutSeconds: 75 } });
 	bot.api.config.use(createRetryTransformer());
-	const port = options.port ?? createGrammyPort({ token: options.botToken, apiRoot, api: bot.api });
+	const port = tracePort(options.port ?? createGrammyPort({ token: options.botToken, apiRoot, api: bot.api }), log);
 	const fallback = { ...options.model, effort: options.thinkingLevel };
 	const catalog =
 		options.catalog ?? defaultCatalog(fallback, options.models?.getModel(fallback.provider, fallback.modelId));
