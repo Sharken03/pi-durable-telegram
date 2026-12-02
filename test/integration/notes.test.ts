@@ -1,4 +1,6 @@
 import assert from "node:assert/strict";
+import { mkdir, stat, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
@@ -116,4 +118,43 @@ test("notes: /notes clear empties the notebook; a topic that exists keeps its no
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "/notes clear", { threadId: TOPIC }));
 	await waitFor(() => port.textsIn(CHAT).includes("The notebook is empty now."));
 	assert.deepEqual((await t.agent.harness.snapshot(Notes, conversation, BG))?.items, []);
+});
+
+test("notes import: old turns go to the notebook in batches with their own dates, and the file is deleted", async () => {
+	const { dir, cleanup } = await tempDir();
+	cleanups.push(cleanup);
+	const batches: number[] = [];
+	const faux = newFaux();
+	const answer = (context: { messages: readonly { content: unknown }[] }) => {
+		const input = JSON.parse(JSON.stringify(context.messages.at(-1)?.content)) as { text: string }[];
+		const turns = (JSON.parse(input[0]?.text ?? "{}") as { new_turns: { user: string }[] }).new_turns;
+		batches.push(turns.length);
+		return fauxAssistantMessage(JSON.stringify({ add: [{ kind: "fact", text: `læst ${turns[0]?.user}` }], remove: [] }));
+	};
+	faux.setResponses([answer, answer, answer]);
+	const port = new FakeTelegram();
+	let t = await startTestAgent({ dir, faux, port });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/notes", { threadId: TOPIC }));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("The notebook is empty")));
+	const conversation = (await t.agent.harness.snapshot(ChatMap, BG))?.chats[chatKey(CHAT, TOPIC)] as ConversationId;
+	const dataDir = t.agent.config.dataDir;
+	await t.close();
+	const day = Date.UTC(2026, 10, 20, 12);
+	const turns = Array.from({ length: 12 }, (_, i) => ({ q: `tur ${i}`, a: "x".repeat(5000), at: day + i * 86_400_000 }));
+	await mkdir(join(dataDir, "notes-import"), { recursive: true });
+	const file = join(dataDir, "notes-import", "topic.json");
+	await writeFile(file, JSON.stringify({ conversation, turns }));
+	t = await startTestAgent({ dir, faux, port });
+	cleanups.push(() => t.close());
+	await waitFor(async () => !(await stat(file).catch(() => undefined)), { what: "the import file is gone", timeoutMs: 30_000 });
+	const doc = await t.agent.harness.snapshot(Notes, conversation, BG);
+	assert.deepEqual(batches, [9, 3], "turns of 4,000 + 5 characters: 9 fit in a batch of 40,000");
+	assert.deepEqual(
+		doc?.items.map((item) => [item.text, item.date]),
+		[
+			["læst tur 0", "2026-11-28"],
+			["læst tur 9", "2026-12-01"],
+		],
+		"the item has the day of the batch's last turn",
+	);
 });

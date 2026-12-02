@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT as BG, type Context, withAbortSignal } from "@earendil-works/chord/context";
 import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { Extension, Harness, ModelRef } from "@earendil-works/pi-durable";
 import { Bot, GrammyError } from "grammy";
@@ -24,6 +24,8 @@ import { ConversationDirectory, type StoredChoice } from "./conversations.ts";
 import { createDirectTask } from "./direct.ts";
 import { createTelegramExtension } from "./extension.ts";
 import { handleUpdate } from "./handlers.ts";
+import { createNotesTask } from "./notes.ts";
+import { importNotes } from "./notes-import.ts";
 import { ChannelHookSet } from "./hooks.ts";
 import type { ChannelRuntime } from "./scope.ts";
 import type { TopicNamesMode } from "./topic-names.ts";
@@ -57,6 +59,8 @@ export type TelegramChannelOptions = {
 	readonly limits?: { readonly downloadBytes?: number; readonly uploadBytes?: number };
 	/** Used by /status for the context window and auth state. */
 	readonly models?: Models;
+	/** The bot's data directory: old turns for the notebooks wait in its `notes-import/`. */
+	readonly dataDir?: string;
 	/** PI_CONTEXT_CAP: context use is shown against it when it is below the model's window. */
 	readonly contextCap?: number;
 	/** Replace the grammY transport (tests, proxies). Polling still uses grammY with `botToken`. */
@@ -158,6 +162,8 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 	const deliver = createDeliverTask(deps);
 	const compactReport = createCompactReportTask(deps);
 	const direct = createDirectTask({ port: () => port, log, phoneProjects: options.phoneProjects });
+	const notes = createNotesTask({ models: options.models, model: options.model, port: () => port, log });
+	const stopImport = new AbortController();
 	const extension = createTelegramExtension({
 		deliver,
 		compactReport,
@@ -171,8 +177,7 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 		harness: deps.harness,
 		allowed: new Set(options.allowedUserIds),
 		topicNames: options.topicNames ?? "auto",
-		model: options.model,
-		...(options.models === undefined ? {} : { models: options.models }),
+		notes,
 		...(options.limits?.uploadBytes === undefined ? {} : { uploadLimit: options.limits.uploadBytes }),
 	});
 	const lifecycle = new Lifecycle({ options, catalog, log, onFatal, bot, port, deliver, compactReport, direct, hooks });
@@ -184,8 +189,13 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 			harness = opened;
 			const plugins = startOptions?.plugins ?? { loaded: [], problems: [] };
 			await lifecycle.start(opened, context, startOptions?.polling ?? true, plugins);
+			if (options.dataDir !== undefined)
+				void importNotes(opened, options.dataDir, notes, log, withAbortSignal(stopImport.signal, BG));
 		},
-		stop: () => lifecycle.stop(),
+		stop: () => {
+			stopImport.abort();
+			return lifecycle.stop();
+		},
 		handleUpdate: (update) => lifecycle.handle(update),
 	};
 }

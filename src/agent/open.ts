@@ -90,6 +90,7 @@ export async function openAgent(config: Config, deps: OpenAgentDeps = {}): Promi
 		botToken: config.botToken,
 		allowedUserIds: config.allowedUserIds,
 		workdir: config.workdir,
+		dataDir: config.dataDir,
 		phoneProjects: config.phoneProjects,
 		model: ref,
 		thinkingLevel: config.thinkingLevel,

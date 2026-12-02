@@ -56,7 +56,7 @@ const MAX_FAILURES = 3;
 /** About 3,000 tokens: the notebook's fixed size. */
 export const BUDGET_CHARS = 12_000;
 const ITEM_CHARS = 400;
-const TURN_CHARS = 4_000;
+export const TURN_CHARS = 4_000;
 const PENDING_MAX = 40;
 const REMOVED_KEEP = 20;
 const MAX_OUTPUT_TOKENS = 2_000;
@@ -106,11 +106,22 @@ export async function queueNoteTurn(
 	turn: { q: string; a: string },
 	now: number,
 ): Promise<void> {
+	await queueNoteTurns(tx, task, conversationId, [{ ...turn, at: now }], now + QUIET_MS);
+}
+
+/** Queue turns that ended at their own `at` and let the update run at `due`: a live turn, or a batch of old ones. */
+export async function queueNoteTurns(
+	tx: Tx,
+	task: NotesTask,
+	conversationId: ConversationId,
+	turns: readonly NoteTurn[],
+	due: number,
+): Promise<void> {
 	const doc = await tx.doc(Notes, conversationId);
-	doc.pending.push({ q: cut(turn.q, TURN_CHARS), a: cut(turn.a, TURN_CHARS), at: now });
+	for (const turn of turns) doc.pending.push({ q: cut(turn.q, TURN_CHARS), a: cut(turn.a, TURN_CHARS), at: turn.at });
 	// A bound on what waits: the oldest turns go first when updates keep failing.
 	if (doc.pending.length > PENDING_MAX) doc.pending.splice(0, doc.pending.length - PENDING_MAX);
-	doc.due = now + QUIET_MS;
+	doc.due = due;
 	if (doc.taskId !== undefined && doc.checkAt === undefined) return;
 	delete doc.checkAt;
 	const options = { ownership: { kind: "conversation" as const }, background: true, conversationId };
@@ -151,7 +162,8 @@ export function createNotesTask(deps: Deps) {
 				let step: Step = { kind: "end" };
 				if (owner && doc.pending.length > 0) {
 					const read = doc.pending.length;
-					step = { kind: "update", read, change: await update(deps, doc, runtime) };
+					const last = doc.pending.at(-1)?.at ?? now;
+					step = { kind: "update", read, last, change: await update(deps, doc, runtime) };
 				} else if (owner) step = { kind: "check", gone: await topicGone(deps, runtime, context) };
 				await runtime.commit((tx) => settle(tx, runtime, deps.log, step), context);
 			},
@@ -168,7 +180,7 @@ export function createNotesTask(deps: Deps) {
 export type NotesTask = ReturnType<typeof createNotesTask>;
 type Step =
 	| { kind: "end" }
-	| { kind: "update"; read: number; change: NoteChange | string }
+	| { kind: "update"; read: number; last: number; change: NoteChange | string }
 	| { kind: "check"; gone: boolean | undefined | "no topic" };
 
 async function update(deps: Deps, doc: NotesDoc, runtime: Runtime): Promise<NoteChange | string> {
@@ -249,7 +261,7 @@ async function settle(tx: Tx, runtime: Runtime, log: Logger, step: Step): Promis
 		doc.checkAt = now + CHECK_MS;
 		return sleep(doc.pending.length > 0 && doc.due !== undefined ? doc.due : doc.checkAt);
 	}
-	const { change, read } = step;
+	const { change, read, last } = step;
 	if (typeof change === "string") {
 		doc.failures = (doc.failures ?? 0) + 1;
 		log.warn("notes_failed", { conversation: runtime.conversationId, reason: change, failures: doc.failures });
@@ -258,7 +270,8 @@ async function settle(tx: Tx, runtime: Runtime, log: Logger, step: Step): Promis
 			doc.failures = 0;
 		} else doc.due = now + RETRY_MS;
 	} else {
-		const counts = applyChange(doc, change, dateOf(now));
+		// The date of the turns: an imported old turn keeps its own day.
+		const counts = applyChange(doc, change, dateOf(last));
 		doc.pending.splice(0, read);
 		doc.failures = 0;
 		doc.updatedAt = now;
@@ -270,8 +283,8 @@ async function settle(tx: Tx, runtime: Runtime, log: Logger, step: Step): Promis
 		return sleep(doc.checkAt);
 	}
 	// Turns that came in during the update keep their own due time.
-	if (doc.due === undefined || doc.due < now) doc.due = now + QUIET_MS;
-	return sleep(doc.due);
+	doc.due ??= now + QUIET_MS;
+	return sleep(Math.max(doc.due, now));
 }
 
 /** The change as the model wrote it, or undefined: the first JSON object in the text, with only valid parts kept. */
