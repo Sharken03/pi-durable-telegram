@@ -80,7 +80,7 @@ test("E2E-kill9: SIGKILL mid-run; the next process takes over the lock, resumes,
 			what: "draft",
 			timeoutMs: 20_000,
 		});
-		assert.equal(draft.body.can_stop, true);
+		assert.equal(draft.body.can_stop, false);
 		assert.equal(draft.body.chat_id, CHAT);
 		first.process.kill("SIGKILL");
 		await first.exited;

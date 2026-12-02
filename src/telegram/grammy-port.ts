@@ -63,11 +63,12 @@ export function createGrammyPort(options: GrammyPortOptions): TelegramPort {
 			}),
 		sendDraft: (chatId, draftId, markdown, signal, threadId) =>
 			guard("sendRichMessageDraft", async () => {
+				// No stop button: the Telegram app kept showing it in place of the send button long after the answer came.
 				await fast.sendRichMessageDraft(
 					chatId,
 					draftId,
 					{ markdown },
-					{ can_stop: true, ...threadExtra(threadId) },
+					{ can_stop: false, ...threadExtra(threadId) },
 					gs(signal),
 				);
 			}),
