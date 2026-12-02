@@ -30,11 +30,15 @@ export function draftAge(draftId: number, now = Date.now()): Record<string, numb
 }
 
 /**
- * Wrap `port` so the log shows when "typing" and drafts reach Telegram: the first "typing" of a burst, the first update
- * of each draft, the message that follows a draft, and every refused call. Other methods pass through unchanged.
+ * Wrap `port` so the log shows when "typing" and drafts reach Telegram: the first "typing" of a burst, each message the
+ * bot sends with the time since the last "typing", the first "typing" after that message (Telegram clears "typing" when
+ * a message arrives), the first update of each draft, the message that follows a draft, and every refused call. Other
+ * methods pass through unchanged.
  */
 export function tracePort(port: TelegramPort, log: Logger, now: () => number = Date.now): TelegramPort {
 	const typingAt = new Map<string, number>();
+	/** Messages sent per chat and topic since which no "typing" went out yet. */
+	const messageAt = new Map<string, number>();
 	const overrides: Partial<TelegramPort> = {
 		async sendChatAction(chatId, action, signal, threadId) {
 			const key = `${chatId}:${threadId ?? 0}`;
@@ -47,8 +51,12 @@ export function tracePort(port: TelegramPort, log: Logger, now: () => number = D
 			}
 			const last = typingAt.get(key);
 			typingAt.set(key, start);
+			const sentAt = messageAt.get(key);
+			messageAt.delete(key);
 			if (last === undefined || start - last > TYPING_BURST_GAP_MS)
 				log.info("chat_action_sent", { chat: chatId, thread: threadId, action, took_ms: now() - start });
+			else if (sentAt !== undefined)
+				log.info("chat_action_after_message", { chat: chatId, thread: threadId, action, after_ms: start - sentAt });
 		},
 		async sendDraft(chatId, draftId, markdown, signal, threadId) {
 			try {
@@ -71,6 +79,15 @@ export function tracePort(port: TelegramPort, log: Logger, now: () => number = D
 		async sendMessage(chatId, text, options, signal) {
 			const id = await port.sendMessage(chatId, text, options, signal);
 			const at = now();
+			const key = `${chatId}:${options.threadId ?? 0}`;
+			const typed = typingAt.get(key);
+			messageAt.set(key, at);
+			log.info("message_sent", {
+				chat: chatId,
+				thread: options.threadId,
+				silent: options.silent === true,
+				...(typed === undefined ? {} : { last_typing_ago_ms: at - typed }),
+			});
 			for (const [draftId, draft] of drafts) {
 				if (draft.chatId !== chatId || draft.threadId !== options.threadId || draft.followedAt !== undefined) continue;
 				draft.followedAt = at;

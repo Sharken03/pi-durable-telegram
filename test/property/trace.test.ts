@@ -43,6 +43,27 @@ test("trace logs the first typing of a burst and every refused one", async () =>
 	assert.equal(lines.at(-1)?.fields?.thread, 5);
 });
 
+test("trace logs a sent message and the first typing after it, since Telegram clears typing on a message", async () => {
+	let clock = 1_000;
+	const { log, lines } = recorder();
+	const port = tracePort(fakePort(), log, () => clock);
+	await port.sendChatAction(1, "typing", undefined, 5);
+	clock += 800;
+	await port.sendMessage(1, "progress", { threadId: 5, silent: true });
+	clock += 3_700;
+	await port.sendChatAction(1, "typing", undefined, 5);
+	clock += 4_500;
+	await port.sendChatAction(1, "typing", undefined, 5);
+	assert.deepEqual(
+		lines.map((l) => [l.event, l.fields?.last_typing_ago_ms ?? l.fields?.after_ms]),
+		[
+			["chat_action_sent", undefined],
+			["message_sent", 800],
+			["chat_action_after_message", 3_700],
+		],
+	);
+});
+
 test("trace logs a draft's start and the message that follows it, and keeps its age for a stop tap", async () => {
 	let clock = 10_000;
 	const { log, lines } = recorder();
