@@ -46,6 +46,11 @@ export type TelegramChannelOptions = {
 	readonly apiRoot?: string;
 	/** Answers as rich messages (buttons, tables) streamed as native drafts; default false: HTML messages. */
 	readonly rich?: boolean;
+	/**
+	 * Rich answers and direct turns stream as native drafts (default true). The Telegram app shows a draft's busy button
+	 * in every topic of the chat, so false streams by editing a message in the topic instead.
+	 */
+	readonly drafts?: boolean;
 	/** Auto-name observed implicit topic names once; manual mode renames only when the user asks. Default auto. */
 	readonly topicNames?: TopicNamesMode;
 	readonly log?: Logger;
@@ -143,6 +148,7 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 		model: options.model,
 		onFatal,
 		rich: options.rich === true,
+		drafts: options.drafts !== false,
 		contextLimit: (provider, modelId) =>
 			contextLimit(options.models?.getModel(provider, modelId)?.contextWindow, options.contextCap),
 		presetName: (provider, modelId, effort) => presetFor(catalog, { provider, modelId, effort })?.name,
@@ -157,6 +163,7 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 		compactReport,
 		direct,
 		rich: options.rich === true,
+		drafts: options.drafts !== false,
 		port: () => port,
 		log,
 		workdir: options.workdir,

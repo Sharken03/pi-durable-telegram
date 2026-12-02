@@ -200,7 +200,7 @@ async function finish(tx: Tx, runtime: Runtime, worker: string): Promise<void> {
  * One background, conversation-owned task per worker. Core registers it whether or not the workers plugin is on, so a
  * watcher left by a restart never blocks startup: without the plugin it reports that and stops.
  */
-export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; rich?: boolean }) {
+export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; rich?: boolean; drafts?: boolean }) {
 	/**
 	 * Send or edit the worker's progress message and return the new checkpoint. A phone without `worker_progress` (an
 	 * older home-agent) gives no lines; a Telegram error is logged and the next poll tries again. Never throws.
@@ -272,7 +272,7 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 				.catch(() => undefined);
 			next = { ...next, typed: now };
 		}
-		if (deps.rich !== true) return next;
+		if (deps.rich !== true || deps.drafts === false) return next;
 		const turn = await turnOf(worker);
 		const draft = directDraft(turn.lines, turn.partial, verbose);
 		if (draft === state.draft && state.drafted !== undefined && now - state.drafted < DRAFT_REFRESH_MS) return next;
@@ -435,7 +435,7 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 				const watched = (await runtime.snapshot(WorkerWatch, runtime.conversationId, context))?.items ?? {};
 				const entry = Object.hasOwn(watched, task.input.worker) ? watched[task.input.worker] : undefined;
 				// A direct topic in a rich chat shows its turn as a live draft; the HTML progress message is for the rest.
-				const draft = entry?.direct === true && deps.rich === true;
+				const draft = entry?.direct === true && deps.rich === true && deps.drafts !== false;
 				if (state.seen !== undefined && entry?.direct === true && status === undefined) {
 					// The phone did not answer: ask again later rather than end or post.
 					await runtime.sleepUntil(runtime.now() + pollMs, state, context);

@@ -92,6 +92,24 @@ test("T-draft-fallback: refused drafts switch the run to an edited preview; the 
 	);
 });
 
+test("T-drafts-off: TELEGRAM_DRAFTS=off streams a rich answer by edits, with no draft at all", async () => {
+	const faux = newFaux({ tokensPerSecond: 150 });
+	const answer = `Done: ${words(200)}`;
+	faux.setResponses([fauxAssistantMessage(answer)]);
+	const port = new FakeTelegram();
+	const { dir, cleanup } = await tempDir();
+	const t = await startTestAgent({ dir, faux, port, config: { ...RICH, TELEGRAM_DRAFTS: "off" } });
+	cleanups.push(cleanup, () => t.close());
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 13, "go"));
+	await delivered(t);
+	assert.equal(port.count("sendDraft"), 0, "no draft, so no busy button in other topics");
+	assert.ok(port.count("editMessageText") >= 2, "streamed by edits");
+	assert.deepEqual(
+		port.created(CHAT).map((m) => [withoutFooter(m.text), m.rich, m.replyTo]),
+		[[answer, true, 13]],
+	);
+});
+
 test("T-rich-crash: closed while the draft streams, reopened: the run resumes and the answer lands once", async () => {
 	const { dir, cleanup } = await tempDir();
 	cleanups.push(cleanup);

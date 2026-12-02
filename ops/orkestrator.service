@@ -15,6 +15,8 @@ Type=simple
 WorkingDirectory=%h
 ExecStart=/home/orkestrator/node/bin/node --max-old-space-size=256 --max-semi-space-size=4 /home/orkestrator/app/src/cli/main.ts run --env-file %h/.config/orkestrator/env
 Environment=NODE_ENV=production
+# The Telegram app shows a draft's busy button in every topic and hides the send button there.
+Environment=TELEGRAM_DRAFTS=off
 Restart=on-failure
 RestartSec=3
 # Exit codes 2 (bad config), 3 (data dir in use) and 4 (not logged in) need a person, not a restart loop.

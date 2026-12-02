@@ -25,6 +25,8 @@ export function createTelegramExtension(options: {
 	direct: DirectTask;
 	/** Answers as rich messages; a direct topic's answer uses the same form. */
 	rich?: boolean;
+	/** A direct turn in a rich chat streams as a native draft; false shows the progress message instead. */
+	drafts?: boolean;
 	port: () => TelegramPort;
 	log: Logger;
 	/** The agent's working directory: `telegram_send_file` sends only files in it. */
@@ -53,7 +55,12 @@ export function createTelegramExtension(options: {
 			options.direct,
 			createReminderTask(options.allowed),
 			createHelperTask(options.allowed),
-			createWorkerTask({ port: options.port, log: options.log, rich: options.rich === true }),
+			createWorkerTask({
+				port: options.port,
+				log: options.log,
+				rich: options.rich === true,
+				drafts: options.drafts !== false,
+			}),
 		],
 		tools: [sendFile, renameTopic, createSetProjectTool({ phoneProjects: options.phoneProjects }),
 			createSearchChatsTool({ harness: options.harness }),

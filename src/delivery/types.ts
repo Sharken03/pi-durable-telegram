@@ -64,8 +64,9 @@ export type DeliveryDeps = {
 	readonly log: Logger;
 	readonly model: ModelRef;
 	readonly onFatal: FatalHandler;
-	/** Answers go out as rich messages and stream as native drafts. */
+	/** Answers go out as rich messages and stream as native drafts unless `drafts` is false. */
 	readonly rich?: boolean;
+	readonly drafts?: boolean;
 	readonly previewIntervalMs?: number;
 	/** Pauses between final preview edits during a Telegram outage (default `EDIT_RETRY_DELAYS_MS`). */
 	readonly editRetryDelaysMs?: readonly number[];

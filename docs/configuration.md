@@ -27,7 +27,8 @@ variables win over the file). Invalid values stop the daemon at start with one l
 | `PI_HISTORY_OWNER` | no | `owner` | Name the history plugin shows for your own messages |
 | `PI_APPROVAL_TIMEOUT_MINUTES` | no | `60` | How long `ask_approval` waits for a tap before it answers `expired` |
 | `TELEGRAM_API_ROOT` | no | `https://api.telegram.org` | Bot API server (for a local Bot API server) |
-| `TELEGRAM_RICH` | no | `auto` | `auto`: answers are rich messages (tables, task lists, folds, buttons) streamed as native drafts with a stop button; `never`: Telegram HTML messages streamed by editing one message |
+| `TELEGRAM_RICH` | no | `auto` | `auto`: answers are rich messages (tables, task lists, folds, buttons) streamed as native drafts (see `TELEGRAM_DRAFTS`); `never`: Telegram HTML messages streamed by editing one message |
+| `TELEGRAM_DRAFTS` | no | `on` | `on`: rich answers and direct turns stream as native drafts; `off`: they stream by editing one message in the topic. The Telegram app shows a draft's busy button in every topic of the chat in place of the send button, so `off` keeps the other topics usable |
 | `TELEGRAM_TOPIC_NAMES` | no | `auto` | `auto`: the agent gives new topics with implicit Telegram titles a short task name; `manual`: rename only when asked. Explicit names and unknown titles of older topics are kept |
 | `PI_LOG_LEVEL` | no | `info` | `debug`, `info`, `warn` or `error` |
 | `PI_PLUGINS` | no | none | Comma-separated plugins to load: `search`, `mcp`, `skills`, `helpers`, `reminders`, `history`, `approval`, a path (absolute, `~` or relative to `PI_WORKDIR`) or an npm package installed in `<PI_DATA_DIR>/plugins`; see [plugins](plugins.md) |

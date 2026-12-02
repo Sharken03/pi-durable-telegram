@@ -60,7 +60,7 @@ async function streamUntilSettled(
 	const port = deps.port();
 	const { chatId, messageId, threadId } = task.input;
 	const typing = new TypingPulse(port, chatId, runtime.signal, threadId);
-	const draft = deps.rich === true && task.state.checkpoint.preview === undefined;
+	const draft = deps.rich === true && deps.drafts !== false && task.state.checkpoint.preview === undefined;
 	const preview = new PreviewStreamer({
 		port,
 		chatId,
