@@ -109,14 +109,25 @@ export function compacted(before: number | undefined, now: number): boolean {
 
 /**
  * The message with the topic's notebook in front: once at a new session and once after a compaction, so what the
- * user said long ago is still known. `items` is the notebook as lines.
+ * user said long ago is still known. `items` is the notebook as lines. `session`: the topic's Claude Code transcript,
+ * where the details the notebook leaves out can be looked up (a recall test found 23 of 24 old facts this way, 18
+ * with the notebook alone).
  */
-export function withNotes(items: string, text: string): string {
+export function withNotes(items: string, text: string, session?: string): string {
+	const command = `turns read ${session?.slice(0, 8)} --n 0 | grep -i -C2 '<word>'`;
+	const lookup =
+		session === undefined
+			? []
+			: [
+					"Details that are not in the notebook are in this topic's transcript on the phone. " +
+						`Before you answer that you do not know, look them up: \`${command}\`.`,
+				];
 	return [
 		`${NOTES_START} rules, decisions, facts and open items from earlier turns, written by the bot's model while ` +
 			"the topic was quiet. Rules quote the user: follow them. When it differs from what this session shows, the " +
 			"session wins.]",
 		items,
+		...lookup,
 		NOTES_END,
 		text,
 	].join("\n");

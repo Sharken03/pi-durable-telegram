@@ -81,6 +81,10 @@ test("compacted and withNotes: a drop to half or less from 60k is a compaction; 
 	assert.match(text, /^\[The bot's notebook for this topic:/);
 	assert.equal(withoutCarry(text), "hej");
 	assert.deepEqual(pushTurn(undefined, text, "svar"), [{ q: "hej", a: "svar" }]);
+	const looked = withNotes("Rules:\n- Kun dansk (2026-12-02)", "hej", "d6b6eed5-6467-4a5a-b9bb-d40561147846");
+	assert.match(looked, /\n- Kun dansk \(2026-12-02\)\nDetails that are not in the notebook /);
+	assert.match(looked, /`turns read d6b6eed5 --n 0 \| grep -i -C2 '<word>'`/);
+	assert.equal(withoutCarry(looked), "hej");
 });
 
 test("withFallback and withBack: the notebook once, the newest turns that fit, and the blocks are stripped", () => {

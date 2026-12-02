@@ -304,7 +304,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 						if (direct.notes === true || (direct.worker === undefined && direct.session === undefined)) {
 							const items = await notes();
 							if (items !== undefined) {
-								text = withNotes(items, text);
+								text = withNotes(items, text, direct.session ?? direct.previous?.session);
 								deps.log.info("direct_notes_sent", { chat: input.chatId, chars: items.length });
 							}
 						}
