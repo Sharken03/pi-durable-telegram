@@ -31,6 +31,7 @@ import { runLogin } from "./commands/login.ts";
 import { runFiles, runGit } from "./commands/files.ts";
 import { runPlugins } from "./commands/plugins.ts";
 import { runProject } from "./commands/project.ts";
+import { runNotes } from "./commands/notes.ts";
 import { runReminders } from "./commands/reminders.ts";
 import { runDirect, runReasoning, runVerbose, runVoice } from "./commands/settings.ts";
 import { runHelp } from "./commands/start-help.ts";
@@ -147,6 +148,8 @@ async function runCommand(scope: MessageScope, typed: string, args: string): Pro
 			return runGit(scope);
 		case "reminders":
 			return runReminders(scope);
+		case "notes":
+			return runNotes(scope, args);
 		case "new":
 			return detach(scope, "new", () => runNew(scope));
 		case "stop":

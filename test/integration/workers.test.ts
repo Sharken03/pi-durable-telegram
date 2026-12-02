@@ -2,9 +2,11 @@ import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, test } from "node:test";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
 import { ChatMap, ChatSettings } from "../../src/channel/docs.ts";
+import { Notes } from "../../src/channel/notes.ts";
 import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpers/agent.ts";
 import { waitFor } from "../helpers/env.ts";
 import { FakeTelegram, markupOf } from "../helpers/fake-telegram.ts";
@@ -564,6 +566,16 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 	await waitFor(() => port.textsIn(CHAT).filter((text) => text.includes("fra Opus")).length === 2, { what: "the second answer" });
 	assert.equal(fake.calls.filter((call) => call.name === "start_agent").length, 1, "one session for the topic");
 	assert.ok(!port.textsIn(CHAT).includes("↪ Added to the running turn."), "a new turn needs no note");
+	const conversation = (await t.agent.harness.snapshot(ChatMap, BG))?.chats[String(CHAT)] as ConversationId;
+	const notes = await t.agent.harness.snapshot(Notes, conversation, BG);
+	assert.deepEqual(
+		notes?.pending.map(({ q, a }) => [q, a]),
+		[
+			["hvad koster en ovn?", "**Hej** fra Opus"],
+			["og en brugt?", "**Hej** fra Opus"],
+		],
+		"the notebook waits for the topic to go quiet",
+	);
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 30, "kun dansk"));
 	await waitFor(() => port.textsIn(CHAT).includes("↪ Added to the running turn."), { what: "the steer note" });
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/status"));

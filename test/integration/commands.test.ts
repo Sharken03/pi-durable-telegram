@@ -62,6 +62,7 @@ test("commands are registered; /start and /help reply once with the command list
 			"reasoning",
 			"voice",
 			"direct",
+			"notes",
 			"help",
 		],
 	);

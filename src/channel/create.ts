@@ -171,6 +171,8 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 		harness: deps.harness,
 		allowed: new Set(options.allowedUserIds),
 		topicNames: options.topicNames ?? "auto",
+		model: options.model,
+		...(options.models === undefined ? {} : { models: options.models }),
 		...(options.limits?.uploadBytes === undefined ? {} : { uploadLimit: options.limits.uploadBytes }),
 	});
 	const lifecycle = new Lifecycle({ options, catalog, log, onFatal, bot, port, deliver, compactReport, direct, hooks });

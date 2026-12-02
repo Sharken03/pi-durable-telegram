@@ -1,4 +1,5 @@
-import { defineExtension, type Extension, type Harness, section } from "@earendil-works/pi-durable";
+import type { Models } from "@earendil-works/pi-ai";
+import { defineExtension, type Extension, type Harness, type ModelRef, section } from "@earendil-works/pi-durable";
 import type { CompactReportTask } from "../delivery/compact-report.ts";
 import type { DeliverTask } from "../delivery/task.ts";
 import { createHelperTask } from "../plugins/helper-task.ts";
@@ -10,6 +11,7 @@ import type { TelegramPort } from "../telegram/port.ts";
 import { createRenameTopicTool } from "../telegram/rename-topic.ts";
 import { createSendFileTool } from "../telegram/send-file.ts";
 import { ChatSettings } from "./docs.ts";
+import { createNotesTask } from "./notes.ts";
 import { createSearchChatsTool } from "./search-chats.ts";
 import { createSetProjectTool } from "./set-project.ts";
 import { createTopicNameSection, type TopicNamesMode } from "./topic-names.ts";
@@ -38,6 +40,9 @@ export function createTelegramExtension(options: {
 	phoneProjects: string;
 	/** The harness, once the channel has started: `search_chats` reads the chat's other conversations. */
 	harness: () => Harness;
+	/** The bot's own model writes each direct topic's notebook; without models every update fails. */
+	models?: Models;
+	model: ModelRef;
 }): Extension {
 	const sendFile = createSendFileTool({
 		port: options.port,
@@ -47,6 +52,8 @@ export function createTelegramExtension(options: {
 	});
 	const topicNames = options.topicNames ?? "auto";
 	const renameTopic = createRenameTopicTool({ port: options.port, log: options.log, topicNames });
+	const { models, model, port, log } = options;
+	const notes = createNotesTask({ models, model, port, log });
 	return defineExtension({
 		name: "telegram",
 		tasks: [
@@ -60,7 +67,9 @@ export function createTelegramExtension(options: {
 				log: options.log,
 				rich: options.rich === true,
 				drafts: options.drafts !== false,
+				notes,
 			}),
+			notes,
 		],
 		tools: [sendFile, renameTopic, createSetProjectTool({ phoneProjects: options.phoneProjects }),
 			createSearchChatsTool({ harness: options.harness }),

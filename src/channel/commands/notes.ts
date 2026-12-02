@@ -1,0 +1,37 @@
+import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
+import { recordKey } from "../intake.ts";
+import { clearNotes, Notes, notesText } from "../notes.ts";
+import { type MessageScope, reply } from "../scope.ts";
+
+const PART_CHARS = 4_000;
+
+/** `/notes`: this topic's notebook. `/notes clear`: empty it; the topic's Claude Code session does not change. */
+export async function runNotes(scope: MessageScope, args: string): Promise<void> {
+	if (!(await recordKey(scope.conversation, scope.key, BG, scope.updateId))) return;
+	const id = scope.conversation.id;
+	if (args.trim().toLowerCase() === "clear") {
+		await scope.conversation.commit((tx) => clearNotes(tx, id), BG);
+		await reply(scope, "The notebook is empty now.");
+		return;
+	}
+	if (args.trim() !== "") {
+		await reply(scope, "Use /notes to show this topic's notebook, or /notes clear to empty it.");
+		return;
+	}
+	for (const part of parts(notesText(await scope.rt.harness.snapshot(Notes, id, BG)))) await reply(scope, part);
+}
+
+/** The text in messages of at most PART_CHARS, cut between lines (an item is far shorter than a part). */
+export function parts(text: string): string[] {
+	const out: string[] = [];
+	let current = "";
+	for (const line of text.split("\n")) {
+		if (current !== "" && current.length + 1 + line.length > PART_CHARS) {
+			out.push(current);
+			current = "";
+		}
+		current = current === "" ? line : `${current}\n${line}`;
+	}
+	if (current !== "") out.push(current);
+	return out;
+}

@@ -1,8 +1,9 @@
 import type { Context } from "@earendil-works/chord/context";
 import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
-import { pushTurn } from "../../channel/direct-carry.ts";
+import { pushTurn, withoutCarry } from "../../channel/direct-carry.ts";
 import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, type Verbose, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
+import { type NotesTask, queueNoteTurn } from "../../channel/notes.ts";
 import { DRAFT_REFRESH_MS } from "../../delivery/preview.ts";
 import { DELIVER_TASK, type DeliverTask } from "../../delivery/task.ts";
 import type { Logger } from "../../runtime/log.ts";
@@ -200,7 +201,14 @@ async function finish(tx: Tx, runtime: Runtime, worker: string): Promise<void> {
  * One background, conversation-owned task per worker. Core registers it whether or not the workers plugin is on, so a
  * watcher left by a restart never blocks startup: without the plugin it reports that and stops.
  */
-export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; rich?: boolean; drafts?: boolean }) {
+export function createWorkerTask(deps: {
+	port: () => TelegramPort;
+	log: Logger;
+	rich?: boolean;
+	drafts?: boolean;
+	/** The topic's notebook reads each finished direct turn. */
+	notes?: NotesTask;
+}) {
 	/**
 	 * Send or edit the worker's progress message and return the new checkpoint. A phone without `worker_progress` (an
 	 * older home-agent) gives no lines; a Telegram error is logged and the next poll tries again. Never throws.
@@ -493,8 +501,13 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 							const account = status?.model?.split("/", 1)[0];
 							if (account !== undefined && CLAUDE_ACCOUNTS.has(account)) settings.direct.account = account;
 							// The bot's model reads these turns after /direct off.
-							if (answer !== undefined && trouble(status?.status) === undefined)
+							if (answer !== undefined && trouble(status?.status) === undefined) {
 								settings.direct.log = pushTurn(settings.direct.log, entry.task, answer);
+								if (deps.notes !== undefined) {
+									const turn = { q: withoutCarry(entry.task), a: answer };
+									await queueNoteTurn(tx, deps.notes, runtime.conversationId, turn, runtime.now());
+								}
+							}
 							if (app !== undefined) {
 								delete settings.direct.worker;
 								settings.direct.session = app.session;
