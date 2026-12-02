@@ -325,7 +325,7 @@ test("T-worker-progress: one progress message per worker, edited to its end stat
 	const message = progress[0];
 	assert.equal(message?.html, true);
 	assert.equal(message?.silent, true, "progress makes no sound");
-	assert.match(message?.text ?? "", /^<b>✅ w1 · claude\/sonnet · hub · done · 1 turn · 0:12<\/b>$/, "the end state replaces the lines");
+	assert.match(message?.text ?? "", /^<b>✅ w1 · claude\/sonnet · hub · done<\/b>$/, "the end state replaces the lines");
 	assert.ok(
 		port.calls.some((call) => call.method === "sendMessage" && /⏳ w1[\s\S]*<pre>bash: npm test\nedit: src\/app\.ts &lt;\d&gt;<\/pre>/.test(call.text ?? "")),
 		"while it works the message shows the phone's lines, escaped",
@@ -439,7 +439,7 @@ test("T-worker-turn-over: status running with turn_active false ends the watch a
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "start a worker in hub"));
 	await waitFor(() => port.textsIn(CHAT).includes("Got it."), { what: "the worker's result" });
 	const message = port.created(CHAT).find((created) => created.text.includes("w1 ·"));
-	assert.match(message?.text ?? "", /^<b>✅ w1 · claude\/sonnet · hub · done · 1 turn · 0:12<\/b>$/);
+	assert.match(message?.text ?? "", /^<b>✅ w1 · claude\/sonnet · hub · done<\/b>$/);
 	assert.match(seen.find((text) => text.startsWith("[worker")) ?? "", /^\[worker w1 done, 12s/);
 	assert.equal(polls, 4, "the turn ended on poll 3; poll 4 is the end read for the result");
 });

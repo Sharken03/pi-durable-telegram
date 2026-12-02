@@ -29,12 +29,6 @@ export const PROGRESS_LINES = { on: 8, full: 25 } as const;
 
 const ICON: Record<string, string> = { done: "✅", idle: "✅", running: "✅", stopped: "⏹", failed: "❌", stalled: "⚠️" };
 
-/** `4:12` for 252 seconds. */
-function clock(seconds: number): string {
-	const whole = Math.max(0, Math.round(seconds));
-	return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
-}
-
 /** The last directory name of the worker's cwd: enough to tell two workers apart, without the phone's full path. */
 function place(cwd: string | undefined): string | undefined {
 	const name = cwd?.replace(/\/+$/, "").split("/").at(-1);
@@ -50,7 +44,7 @@ export function turnActive(view: WorkerView | undefined): boolean {
 	return view?.status === "running" || view?.status === "starting";
 }
 
-/** The head line: id, model, state, turns, time and context use, with what is known. */
+/** The head line: id, model, effort, place and state. Time and context are in the answer's footer. */
 function head(worker: string, view: WorkerView): string {
 	const status = view.status ?? "unknown";
 	const active = turnActive(view);
@@ -61,9 +55,6 @@ function head(worker: string, view: WorkerView): string {
 		place(view.cwd),
 		// A live worker that finished its turn is idle on the phone; for the reader its turn is done.
 		active ? "working" : status === "idle" || status === "running" ? "done" : status,
-		view.turns === undefined ? undefined : `${view.turns} ${view.turns === 1 ? "turn" : "turns"}`,
-		view.seconds === undefined ? undefined : clock(view.seconds),
-		view.usage?.used === undefined ? undefined : `${Math.round(view.usage.used / 1000)}k context`,
 	];
 	return parts.filter((part): part is string => part !== undefined && part !== "").join(" · ");
 }
