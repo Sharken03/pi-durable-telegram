@@ -264,6 +264,18 @@ export function createWorkerTask(deps: {
 		return { lines: count <= 0 ? [] : all.slice(-count), partial: typeof first?.partial === "string" ? first.partial : "" };
 	}
 
+	/** "typing" in the chat, unless it was shown less than TYPING_MS ago. Never throws. */
+	async function showTyping(state: State, now: number): Promise<State> {
+		if (state.chat === undefined) return state;
+		if (state.typed !== undefined && now - state.typed < TYPING_MS) return state;
+		const { chatId, threadId } = state.chat;
+		await deps
+			.port()
+			.sendChatAction(chatId, "typing", undefined, threadId)
+			.catch(() => undefined);
+		return { ...state, typed: now };
+	}
+
 	/**
 	 * A direct turn that runs: "typing" in the chat, and in a rich chat one live draft with the steps and the text being
 	 * written, as the bot's own runs show. The draft id is this watcher's task id, so its stop button finds the worker.
@@ -272,14 +284,7 @@ export function createWorkerTask(deps: {
 		if (state.chat === undefined) return state;
 		const { chatId, threadId } = state.chat;
 		const now = runtime.now();
-		let next = state;
-		if (state.typed === undefined || now - state.typed >= TYPING_MS) {
-			await deps
-				.port()
-				.sendChatAction(chatId, "typing", undefined, threadId)
-				.catch(() => undefined);
-			next = { ...next, typed: now };
-		}
+		const next = await showTyping(state, now);
 		if (deps.rich !== true || deps.drafts === false) return next;
 		const turn = await turnOf(worker);
 		const draft = directDraft(turn.lines, turn.partial, verbose);
@@ -454,7 +459,9 @@ export function createWorkerTask(deps: {
 					const left = settings?.direct?.worker === task.input.worker && (status?.background ?? 0) > 0;
 					if (turnsOf(status) === state.seen) {
 						if (left) {
-							await runtime.sleepUntil(runtime.now() + pollMs, state, context);
+							// The worker still waits for its background jobs: keep "typing" up, so the chat shows it is busy.
+							state = await showTyping(state, runtime.now());
+							await runtime.sleepUntil(runtime.now() + Math.min(pollMs, TYPING_MS), state, context);
 							return;
 						}
 						// The jobs ended without a new turn, or the topic moved on: nothing more comes.
@@ -535,7 +542,7 @@ export function createWorkerTask(deps: {
 					}, context);
 					if (waits && Object.hasOwn((await runtime.snapshot(WorkerWatch, runtime.conversationId, context))?.items ?? {}, task.input.worker)) {
 						const next: State = { phase: "poll", due: 0, seen: turnsOf(status), ...(state.chat === undefined ? {} : { chat: state.chat }) };
-						await runtime.sleepUntil(runtime.now() + pollMs, next, context);
+						await runtime.sleepUntil(runtime.now() + Math.min(pollMs, TYPING_MS), next, context);
 					}
 					return;
 				}
