@@ -29,6 +29,10 @@ F2. Routing: in a direct topic a plain message (text, voice as text, caption) do
     Attachments: the bot puts the file on the phone (`put_project_file` to `<cwd>/inbox/<date>/`) and adds the
     path to the message.
 F3. Output: the existing worker progress message (tool lines; at `/verbose on` the newest thought, at `full` all).
+    It is the live view of the turn: a native draft was tried first, but it cannot be read back and most clients
+    and topics do not render it, so a direct topic shows the message instead — silent, edited as steps arrive, and
+    only with the lines this turn wrote (`turn_events`), never an older turn's. At `/verbose off` and with
+    `PI_WORKERS_PROGRESS=off` the message is not sent at all — then only "typing" shows the turn runs.
     When the turn is done, the worker's final answer goes to the chat as a normal bot answer (rich Markdown, long
     answers as answer.md), not as `[worker … done]` input to Flash. Footer: model, seconds.
 F4. Control: `/stop` = `worker_interrupt` (session kept); `/new` = `worker_stop` and the next message starts a new

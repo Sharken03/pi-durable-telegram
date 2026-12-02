@@ -1,16 +1,15 @@
 import { BACKGROUND_CONTEXT as BG, type Context } from "@earendil-works/chord/context";
 import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
 import { compacted, pushTurn, withFallback, withoutCarry } from "../../channel/direct-carry.ts";
-import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, type Verbose, viewOf } from "../../channel/docs.ts";
+import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
 import { Notes, type NotesTask, notesLines, queueNoteTurn } from "../../channel/notes.ts";
-import { DRAFT_REFRESH_MS } from "../../delivery/preview.ts";
 import { DELIVER_TASK, type DeliverTask } from "../../delivery/task.ts";
 import type { Logger } from "../../runtime/log.ts";
 import { classifyTelegramError, telegramErrorSummary } from "../../telegram/errors.ts";
 import type { TelegramPort } from "../../telegram/port.ts";
 import { postAnswer, trouble, unframe } from "./direct-answer.ts";
-import { directDraft, directFinal } from "./direct-view.ts";
+import { directFinal } from "./direct-view.ts";
 import { formatProgress, PROGRESS_LINES, turnActive, type WorkerView } from "./progress.ts";
 import type { WorkerClient } from "./rpc.ts";
 
@@ -44,9 +43,7 @@ type State = {
 	message?: number;
 	text?: string;
 	at?: number;
-	/** A direct turn: the last live draft sent and when, and when "typing" was last shown. */
-	draft?: string;
-	drafted?: number;
+	/** When "typing" was last shown in the chat. */
 	typed?: number;
 	/**
 	 * A direct turn ended while the worker still ran background jobs: its turns plus wakes then. The watcher stays and
@@ -147,7 +144,7 @@ function turnsOf(status: WorkerView | undefined): number {
 	return (status?.turns ?? 0) + (status?.wakes ?? 0);
 }
 
-/** A direct turn is polled at least this often, so its draft reads as live text. */
+/** A direct turn is polled at least this often, so its message reads as live text. */
 const DIRECT_POLL_MS = 2_000;
 /** Telegram shows "typing" for about 5 seconds. */
 const TYPING_MS = 4_000;
@@ -213,6 +210,7 @@ export function createWorkerTask(deps: {
 	port: () => TelegramPort;
 	log: Logger;
 	rich?: boolean;
+	/** Whether a rich answer streams as a native draft; this watch no longer sends one, but the plugin passes it. */
 	drafts?: boolean;
 	/** The topic's notebook reads each finished direct turn. */
 	notes?: NotesTask;
@@ -236,10 +234,15 @@ export function createWorkerTask(deps: {
 		let lines: readonly string[] = [];
 		if (!final && verbose !== "off") {
 			const count = PROGRESS_LINES[verbose];
-			const read = await client.json<{ progress?: unknown }>("worker_progress", { worker_id: worker, lines: count }).catch(() => undefined);
-			lines = Array.isArray(read?.progress)
-				? read.progress.filter((line): line is string => typeof line === "string").slice(-count)
+			const read = await client
+				.json<{ progress?: unknown; turn_events?: unknown }>("worker_progress", { worker_id: worker, lines: count })
+				.catch(() => undefined);
+			const all = Array.isArray(read?.progress)
+				? read.progress.filter((line): line is string => typeof line === "string")
 				: [];
+			// `turn_events` is how much of the log the current turn wrote: an older turn's lines stay out of the message.
+			const fresh = typeof read?.turn_events === "number" ? Math.max(0, read.turn_events) : all.length;
+			lines = fresh === 0 ? [] : all.slice(-Math.min(fresh, all.length)).slice(-count);
 		}
 		const text = formatProgress(worker, view, final ? [] : lines, verbose === "full");
 		if (text === state.text || (!final && state.at !== undefined && now - state.at < MIN_EDIT_MS)) return state;
@@ -285,25 +288,12 @@ export function createWorkerTask(deps: {
 	}
 
 	/**
-	 * A direct turn that runs: "typing" in the chat, and in a rich chat one live draft with the steps and the text being
-	 * written, as the bot's own runs show. The draft id is this watcher's task id, so its stop button finds the worker.
+	 * A direct turn that runs: "typing" in the chat, so the topic looks busy even before the progress message is there.
+	 * The steps and the turn time come from the progress message, which every client shows.
 	 */
-	async function showDirect(state: State, runtime: Runtime, worker: string, verbose: Verbose): Promise<State> {
+	async function showDirect(state: State, runtime: Runtime): Promise<State> {
 		if (state.chat === undefined) return state;
-		const { chatId, threadId } = state.chat;
-		const now = runtime.now();
-		const next = await showTyping(state, now);
-		if (deps.rich !== true || deps.drafts === false) return next;
-		const turn = await turnOf(worker);
-		const draft = directDraft(turn.lines, turn.partial, verbose);
-		if (draft === state.draft && state.drafted !== undefined && now - state.drafted < DRAFT_REFRESH_MS) return next;
-		try {
-			await deps.port().sendDraft(chatId, Number(runtime.taskId), draft, undefined, threadId);
-			return { ...next, draft, drafted: now };
-		} catch (error) {
-			deps.log.warn("direct_draft_failed", { worker, ...telegramErrorSummary(error) });
-			return next;
-		}
+		return showTyping(state, runtime.now());
 	}
 
 	/**
@@ -484,8 +474,8 @@ export function createWorkerTask(deps: {
 				const verbose = view.verbose;
 				const watched = (await runtime.snapshot(WorkerWatch, runtime.conversationId, context))?.items ?? {};
 				const entry = Object.hasOwn(watched, task.input.worker) ? watched[task.input.worker] : undefined;
-				// A direct topic in a rich chat shows its turn as a live draft; the HTML progress message is for the rest.
-				const draft = entry?.direct === true && deps.rich === true && deps.drafts !== false;
+				// A worker's turn shows as the silent progress message, in every chat: a native draft cannot be read back,
+				// and most clients and topics do not render it, so it would leave the chat looking dead between polls.
 				if (state.seen !== undefined && entry?.direct === true && status === undefined) {
 					// The phone did not answer: ask again later rather than end or post.
 					await runtime.sleepUntil(runtime.now() + pollMs, state, context);
@@ -510,13 +500,13 @@ export function createWorkerTask(deps: {
 					}
 				}
 				if (status !== undefined && isActive(status)) {
-					if (entry?.direct === true) state = await showDirect(state, runtime, task.input.worker, verbose);
-					if (!draft) state = await showProgress(state, task.input.worker, status, runtime.now(), false, verbose);
+					if (entry?.direct === true) state = await showDirect(state, runtime);
+					state = await showProgress(state, task.input.worker, status, runtime.now(), false, verbose);
 					const pace = entry?.direct === true ? Math.min(pollMs, DIRECT_POLL_MS) : pollMs;
 					await runtime.sleepUntil(runtime.now() + pace, state, context);
 					return;
 				}
-				if (status !== undefined && !draft) await showProgress(state, task.input.worker, status, runtime.now(), true, verbose);
+				if (status !== undefined) await showProgress(state, task.input.worker, status, runtime.now(), true, verbose);
 				if (entry?.direct === true) {
 					// A crash between the post and the commit posts the answer again on the rerun: twice, never lost.
 					const { moved, answer } = await postDirect(state, runtime, task.input.worker, entry, status, view);

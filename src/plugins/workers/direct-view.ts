@@ -1,7 +1,5 @@
-import type { ChatView, Verbose } from "../../channel/docs.ts";
-import { draftMarkdown } from "../../format/rich.ts";
+import type { ChatView } from "../../channel/docs.ts";
 import {
-	draftStatus,
 	longAnswer,
 	loneStep,
 	type OutDocument,
@@ -55,16 +53,6 @@ export function traceOfLines(lines: readonly string[]): Trace {
 		else if (!HIDDEN.has((line.split(":", 1)[0] ?? "").trim().toLowerCase())) items.push({ kind: "call", step: stepOf(line, index) });
 	});
 	return { items, reasoning };
-}
-
-/** The live draft of a turn: its steps so far as the bot's runs show them, then the text being written now. */
-export function directDraft(lines: readonly string[], partial: string, verbose: Verbose): string {
-	const trace = traceOfLines(lines);
-	// The text being written is shown under the steps; its finished copy is the last text line, so it is not repeated.
-	if (partial.trim() === "" && trace.items.at(-1)?.kind === "text") trace.items.pop();
-	const status = draftStatus(trace, undefined, verbose, true);
-	const text = partial.trim();
-	return draftMarkdown([status, text].filter((part) => part !== "").join("\n\n"));
 }
 
 export type DirectTurn = {

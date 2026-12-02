@@ -113,6 +113,7 @@ afterEach(async () => {
 async function setup(
 	fake: Fake,
 	options: { threadId?: number; start?: (user: string) => Parameters<typeof fauxToolCall>[1] } = {},
+	extra: Record<string, string> = {},
 ): Promise<{ t: TestAgent; port: FakeTelegram; seen: string[]; toolResults: string[] }> {
 	const { dir, cleanup } = await tempDir();
 	const port = new FakeTelegram();
@@ -142,7 +143,7 @@ async function setup(
 		dir,
 		faux,
 		port,
-		config: { PI_PLUGINS: "workers" },
+		config: { PI_PLUGINS: "workers", ...extra },
 		deps: {
 			pluginEnv: {
 				PI_WORKERS_URL: fake.url,
@@ -446,6 +447,32 @@ test("T-worker-turn-over: status running with turn_active false ends the watch a
 	assert.equal(polls, 4, "the turn ended on poll 3; poll 4 is the end read for the result");
 });
 
+test("T-worker-rich: a worker in a rich chat still gets its progress message, not a draft", async () => {
+	// The regression this guards: the draft gate once suppressed the message for every rich chat (the default), so a
+	// worker showed nothing between start and result.
+	let polls = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			start_agent: () => ({ id: "w1", cwd: "/work/hub", model: "claude/sonnet", status: "running" }),
+			agent_status: (args) =>
+				args.worker_id === undefined
+					? { running: 0, max: 2, workers: [] }
+					: live(++polls > 2 ? "idle" : "running", { model: "claude/sonnet" }),
+			worker_progress: () => ({ progress: ["Read: README.md"], turn_events: 1 }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await setup(fake, {}, { TELEGRAM_RICH: "auto" });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "start a worker in hub"));
+	await waitFor(() => port.created(CHAT).some((message) => /✅ w1 · claude\/sonnet · hub · done/.test(message.text)), {
+		what: "the progress message",
+	});
+	assert.ok(
+		port.drafts.every((draft) => !draft.markdown.includes("w1 ·")),
+		"a watched worker sends no draft of its own: the head line is a message",
+	);
+});
+
 test("T-worker-effort: effort goes to the phone only when set, and the head line shows it", async () => {
 	let polls = 0;
 	const fake = await fakeHomeAgent({
@@ -737,8 +764,9 @@ test("direct: /stop interrupts the turn and keeps the session; /new ends it and 
 	assert.equal(faux.state.callCount, 0);
 });
 
-test("direct in a rich chat: a live draft with steps and text, its stop button, then the answer with folds", async () => {
+test("direct in a rich chat: a silent progress message with this turn's steps, then the answer", async () => {
 	let active = true;
+	let polls = 0;
 	const fake = await fakeHomeAgent({
 		answers: {
 			make_project_dir: (args) => ({ path: args.path }),
@@ -751,11 +779,12 @@ test("direct in a rich chat: a live draft with steps and text, its stop button, 
 				effort: "high",
 				usage: { used: 45_000 },
 			}),
-			worker_progress: () => ({
-				progress: ["old turn line", "tænker: plan the check", "Read: src/a.ts", "siger: Jeg kigger i testen", "Bash: npm test"],
-				turn_events: 4,
-				partial: active ? "Svaret er" : "",
-			}),
+			worker_progress: () => {
+				polls += 1;
+				const lines = ["old turn line", "tænker: plan the check", "Read: src/a.ts", "siger: Jeg kigger i testen", "Bash: npm test"];
+				if (polls > 1) lines.push("Bash: npm run build");
+				return { progress: lines, turn_events: lines.length - 1, partial: active ? "Svaret er" : "" };
+			},
 			worker_interrupt: () => {
 				active = false;
 				return { id: "w1", status: "idle", stop_reason: "interrupted", alive: true };
@@ -769,18 +798,25 @@ test("direct in a rich chat: a live draft with steps and text, its stop button, 
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/reasoning show"));
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "/direct opus"));
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "kør testen"));
-	const draft = await waitFor(() => port.drafts.find((each) => each.markdown.includes("Svaret er")), { what: "a live draft" });
-	assert.match(draft.markdown, /read: src\/a\.ts/);
-	assert.match(draft.markdown, /Jeg kigger i testen/);
-	assert.doesNotMatch(draft.markdown, /old turn line/, "only this turn's lines");
+	// The topic shows the turn as a progress message every client renders; a native draft would be invisible in most.
+	const progress = await waitFor(() => port.textsIn(CHAT).find((text) => text.includes("src/a.ts")), { what: "the progress message" });
+	assert.match(progress, /claude\/opus/, "the head line names the worker");
+	assert.match(progress, /Jeg kigger i testen/, "this turn's words are in the message");
+	assert.doesNotMatch(progress, /old turn line/, "only this turn's lines");
+	assert.equal(port.drafts.length, 0, "a direct topic sends no draft");
 	assert.ok(port.calls.some((call) => call.method === "sendChatAction"), "typing shows while it works");
-	assert.equal(port.textsIn(CHAT).filter((text) => text.includes("w1")).length, 0, "no HTML progress message in a rich chat");
+	// The phone's next poll brings another step; Telegram allows an edit per 5 s, so this waits for the first one.
+	await waitFor(() => port.calls.some((call) => call.method === "editMessageText"), {
+		what: "an edit of the progress message",
+		timeoutMs: 25_000,
+	});
+	assert.equal(port.textsIn(CHAT).filter((text) => text.includes("Read: src/a.ts")).length, 1, "one message, edited");
 
-	await t.agent.channel.handleUpdate(stoppedUpdate(CHAT, draft.draftId));
-	await waitFor(() => fake.calls.some((call) => call.name === "worker_interrupt"), { what: "the stop button stops the turn" });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/stop"));
+	await waitFor(() => fake.calls.some((call) => call.name === "worker_interrupt"), { what: "/stop stops the turn" });
 	const answer = await waitFor(() => port.textsIn(CHAT).find((text) => text.includes("Svaret er 42")), { what: "the answer" });
 	assert.match(answer, /^<details><summary>Reasoning<\/summary>[\s\S]*plan the check/);
-	assert.match(answer, /<\/details>\n\nSvaret er 42\n\n_claude\/opus[^\n]*_\n\n<details><summary>2 steps · read, bash<\/summary>/);
+	assert.match(answer, /<\/details>\n\nSvaret er 42\n\n_claude\/opus[^\n]*_\n\n<details><summary>\d+ steps · read, bash<\/summary>/);
 	assert.match(answer, /Jeg kigger i testen[\s\S]*<\/details>/, "the text between calls is in the steps fold");
 	assert.match(answer, /_claude\/opus · high · \d+s · 45k context_\n\n<details>/, "the steps fold comes last");
 	assert.equal(fake.calls.find((call) => call.name === "agent_result")?.args.last_only, true);
