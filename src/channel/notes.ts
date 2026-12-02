@@ -70,6 +70,8 @@ const PROMPT = [
 	'Answer ONLY a JSON object: {"add":[{"kind":"rule|decision|fact|open","text":"..."}],"remove":[id,...]}.',
 	"- Add what will still matter later: the user's rules for how to work (quote the user's own words exactly),",
 	"  decisions with their reason, lasting facts (names, numbers, places, versions, commit ids), and open items.",
+	"- A rule is only what the user asked for, in the user's own words in quotes. The assistant's advice, findings",
+	"  and conclusions are decisions or facts, never rules; a question from the user is not a rule.",
 	"- Read all new turns first and write the state at their end: when a later turn changes, finishes or answers",
 	"  something, add only the result. An open item that a later turn closes is not added.",
 	"- Do not add passing status: test runs, what runs or is deployed right now, the assistant's working steps or",
