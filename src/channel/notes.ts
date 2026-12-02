@@ -65,18 +65,23 @@ const KINDS: readonly NoteKind[] = ["rule", "decision", "fact", "open"];
 
 const PROMPT = [
 	"You keep the notebook of one long chat between a user and an assistant (Claude Code).",
-	"The input is JSON: the notebook's items, its budget in characters, and the turns since the last update.",
+	"The input is JSON: the notebook's items with their dates, its budget in characters, and the turns since the last",
+	"update, oldest first, each with the time it ended.",
 	'Answer ONLY a JSON object: {"add":[{"kind":"rule|decision|fact|open","text":"..."}],"remove":[id,...]}.',
 	"- Add what will still matter later: the user's rules for how to work (quote the user's own words exactly),",
 	"  decisions with their reason, lasting facts (names, numbers, places, versions, commit ids), and open items.",
+	"- Read all new turns first and write the state at their end: when a later turn changes, finishes or answers",
+	"  something, add only the result. An open item that a later turn closes is not added.",
+	"- Do not add passing status: test runs, what runs or is deployed right now, the assistant's working steps or",
+	"  plans, greetings, small talk, or what the notebook already says in other words.",
 	"- Write in the language of the turns. One item is one fact, at most 300 characters, numbers and names exactly",
 	"  as the turns give them.",
 	"- Never reword or merge existing items. To change one, remove its id and add the new text.",
-	"- Remove only duplicates, items a new turn replaces or contradicts, and open items the turns have closed.",
-	"- Do not add greetings, small talk, the assistant's working steps, or what the notebook already says.",
+	"- Remove duplicates, items a new turn replaces or shows wrong, and open items the turns have closed. A turn",
+	"  older than an item's date does not replace it.",
 	"- Stay within the budget: when it would be exceeded, remove the least useful facts first. Never remove a rule",
 	"  the user has not replaced.",
-	"- When nothing needs to change, answer {\"add\":[],\"remove\":[]}.",
+	'- When nothing needs to change, answer {"add":[],"remove":[]}.',
 ].join("\n");
 
 type Input = Record<string, never>;
@@ -190,7 +195,7 @@ async function update(deps: Deps, doc: NotesDoc, runtime: Runtime): Promise<Note
 		budget_chars: BUDGET_CHARS,
 		used_chars: used(doc.items),
 		items: doc.items.map(({ id, kind, date, text }) => ({ id, kind, date, text })),
-		new_turns: doc.pending.map(({ q, a }) => ({ user: q, assistant: a })),
+		new_turns: doc.pending.map(({ q, a, at }) => ({ ended: minuteOf(at), user: q, assistant: a })),
 	};
 	try {
 		const answer = await deps.models.completeSimple(
@@ -342,6 +347,10 @@ function used(items: readonly NoteItem[]): number {
 
 function cut(text: string, max: number): string {
 	return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+}
+
+function minuteOf(ms: number): string {
+	return new Date(ms).toISOString().slice(0, 16).replace("T", " ");
 }
 
 function dateOf(ms: number): string {

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import { errorSummary, type Logger } from "../runtime/log.ts";
-import { Notes, type NoteTurn, type NotesTask, queueNoteTurns, TURN_CHARS } from "./notes.ts";
+import { clearNotes, Notes, type NoteTurn, type NotesTask, queueNoteTurns, TURN_CHARS } from "./notes.ts";
 
 /** The import directory, in the bot's data directory: one `<name>.json` per topic. */
 export const IMPORT_DIR = "notes-import";
@@ -12,14 +12,15 @@ const BATCH_CHARS = 40_000;
 const BATCH_TURNS = 30;
 const POLL_MS = 5_000;
 
-type ImportFile = { conversation: number; turns: NoteTurn[] };
+/** `replace`: empty the notebook before the first batch, to build it again from all turns. */
+type ImportFile = { conversation: number; turns: NoteTurn[]; replace?: boolean };
 
 /**
  * Feed old turns into the notebooks, so a topic's notebook also knows what was said before it existed. A file
- * `<dataDir>/notes-import/<name>.json` holds `{ conversation, turns: [{ q, a, at }] }`, oldest first. One batch at a
- * time goes to the notebook; the next one waits until the notebook has read it. The file keeps only the turns not
- * queued yet, so a restart goes on where it stopped, and it is deleted when all are read. Errors are logged; the file
- * stays for the next start.
+ * `<dataDir>/notes-import/<name>.json` holds `{ conversation, turns: [{ q, a, at }], replace? }`, oldest first.
+ * One batch at a time goes to the notebook; the next one waits until the notebook has read it. The file keeps only
+ * the turns not queued yet, so a restart goes on where it stopped, and it is deleted when all are read. Errors are
+ * logged; the file stays for the next start.
  */
 export async function importNotes(
 	harness: Harness,
@@ -40,7 +41,13 @@ export async function importNotes(
 			}
 			const conversation = file.conversation as ConversationId;
 			let rest = file.turns;
-			log.info("notes_import", { file: name, conversation, turns: rest.length });
+			log.info("notes_import", { file: name, conversation, turns: rest.length, replace: file.replace === true });
+			if (file.replace === true) {
+				await idle(harness, conversation, context);
+				await harness.commit((tx) => clearNotes(tx, conversation), context);
+				// Written without `replace`: a restart goes on with the notebook it built so far.
+				await writeFile(path, JSON.stringify({ conversation: file.conversation, turns: rest }));
+			}
 			while (rest.length > 0) {
 				await idle(harness, conversation, context);
 				const count = batchSize(rest);
@@ -90,5 +97,6 @@ function parse(text: string): ImportFile | undefined {
 		// Cut as the notebook will, so a batch counts what the model reads.
 		return [{ q: q.slice(0, TURN_CHARS), a: a.slice(0, TURN_CHARS), at }];
 	});
-	return { conversation: raw.conversation as number, turns };
+	const replace = (raw as { replace?: unknown }).replace === true;
+	return { conversation: raw.conversation as number, turns, ...(replace ? { replace } : {}) };
 }

@@ -143,7 +143,13 @@ test("notes import: old turns go to the notebook in batches with their own dates
 	const turns = Array.from({ length: 12 }, (_, i) => ({ q: `tur ${i}`, a: "x".repeat(5000), at: day + i * 86_400_000 }));
 	await mkdir(join(dataDir, "notes-import"), { recursive: true });
 	const file = join(dataDir, "notes-import", "topic.json");
-	await writeFile(file, JSON.stringify({ conversation, turns }));
+	// An item from before: `replace` empties the notebook first.
+	t = await startTestAgent({ dir, faux, port });
+	await t.agent.harness.commit(async (tx) => {
+		(await tx.doc(Notes, conversation)).items.push({ id: 99, kind: "fact", text: "gammel", date: "2026-11-01" });
+	}, BG);
+	await t.close();
+	await writeFile(file, JSON.stringify({ conversation, turns, replace: true }));
 	t = await startTestAgent({ dir, faux, port });
 	cleanups.push(() => t.close());
 	await waitFor(async () => !(await stat(file).catch(() => undefined)), { what: "the import file is gone", timeoutMs: 30_000 });
