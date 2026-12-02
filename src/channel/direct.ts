@@ -82,16 +82,16 @@ export const RESET_MIN_CONTEXT = 40_000;
 type WorkerView = { turn_active?: boolean; background?: number; last_used_s?: number | null; usage?: { used?: number | null } | null };
 
 /**
- * Whether the topic's session gets an idle reset before this message, and the numbers for the notice. The phone's view
- * wins over the stored values, which are the fallback when the phone no longer knows the worker. Never while a turn or
- * a background job runs.
+ * Whether the topic's session gets an idle reset before this message, and the numbers for the notice. Only in a topic
+ * with `/direct keep off`. The phone's view wins over the stored values, which are the fallback when the phone no
+ * longer knows the worker. Never while a turn or a background job runs.
  */
 export function idleReset(
 	direct: DirectMode,
 	view: WorkerView | undefined,
 	now: number,
 ): { idleMin: number; context: number } | undefined {
-	if (direct.session === undefined || direct.app === true) return undefined;
+	if (direct.reset !== true || direct.session === undefined || direct.app === true) return undefined;
 	if (view?.turn_active === true || (view?.background ?? 0) > 0) return undefined;
 	const usedS = view?.last_used_s;
 	const idleMs = typeof usedS === "number" ? usedS * 1000 : direct.lastTurnAt === undefined ? undefined : now - direct.lastTurnAt;
@@ -186,7 +186,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 		context: Context,
 	): Promise<{ direct: DirectMode; old: { session: string; idleMin: number; context: number } } | undefined> {
 		const session = direct.session;
-		if (session === undefined) return undefined;
+		if (session === undefined || direct.reset !== true) return undefined;
 		let view: WorkerView | undefined;
 		if (direct.worker !== undefined)
 			view = await client.json<WorkerView>("agent_status", { worker_id: direct.worker }).catch(() => undefined);

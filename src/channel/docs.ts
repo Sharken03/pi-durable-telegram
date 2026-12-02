@@ -190,6 +190,8 @@ export type DirectMode = {
 	/** When the session's last turn ended (ms since epoch), and its context then (tokens): the idle reset reads both. */
 	lastTurnAt?: number;
 	context?: number;
+	/** `/direct keep off`: the idle reset may start a new session here. Absent: the session keeps its context. */
+	reset?: boolean;
 	/** The session the idle reset or `/new` left: `/direct back` goes on with it. */
 	previous?: { session: string; account?: string };
 };

@@ -5,7 +5,7 @@ import { IDLE_RESET_MS, idleReset, RESET_MIN_CONTEXT } from "../../src/channel/d
 import type { DirectMode } from "../../src/channel/docs.ts";
 
 const NOW = 1_800_000_000_000;
-const base: DirectMode = { model: "claude/opus", effort: "high", worker: "w1", session: "abcdef12-3456" };
+const base: DirectMode = { model: "claude/opus", effort: "high", worker: "w1", session: "abcdef12-3456", reset: true };
 
 test("idle reset: only after the pause and above the context limit, never while work runs", () => {
 	const idle = { last_used_s: IDLE_RESET_MS / 1000 + 60, usage: { used: 120_000 }, turn_active: false, background: 0 };
@@ -16,6 +16,8 @@ test("idle reset: only after the pause and above the context limit, never while 
 	assert.equal(idleReset(base, { ...idle, background: 1 }, NOW), undefined, "a background job keeps it");
 	assert.equal(idleReset({ ...base, session: undefined }, idle, NOW), undefined, "no session, nothing to reset");
 	assert.equal(idleReset({ ...base, app: true }, idle, NOW), undefined, "a session in the Claude app is left alone");
+	const { reset: _reset, ...kept } = base;
+	assert.equal(idleReset(kept, idle, NOW), undefined, "without /direct keep off the session keeps its context");
 });
 
 test("idle reset: the stored turn end and context when the phone no longer knows the worker", () => {

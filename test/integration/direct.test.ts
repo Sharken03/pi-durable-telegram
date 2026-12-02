@@ -37,8 +37,18 @@ test("/direct: off by default; opus or sonnet with an effort; a bad choice is re
 	await say("/direct gpt", (text) => text.startsWith('Unknown choice "gpt"'));
 	await say("/direct opus medium", (text) => text.startsWith('Unknown choice "opus medium"'));
 	assert.deepEqual(await settings(), { model: "claude/sonnet" });
+	await say("/direct keep off", (text) => text.startsWith("Keep: off. After a pause of over 1 hour"));
+	assert.deepEqual(await settings(), { model: "claude/sonnet", reset: true });
+	await say("/status", (text) => text.includes("keep off: a new session after a pause of over 1 h"));
+	await say("/direct opus high", (text) => text.includes("keep off"));
+	const kept = { model: "claude/opus", effort: "high", reset: true };
+	assert.deepEqual(await settings(), kept, "keep off stays with a new model");
+	await say("/direct keep maybe", (text) => text === "Use /direct keep on or /direct keep off.");
+	await say("/direct keep on", (text) => text.startsWith("Keep: on."));
+	assert.deepEqual(await settings(), { model: "claude/opus", effort: "high" });
 	await say("/direct off", (text) => text === "Direct: off. The bot's model answers in this topic again.");
 	assert.equal(await settings(), undefined);
+	await say("/direct keep off", (text) => text === "Direct mode is off in this topic.");
 	assert.equal(faux.state.callCount, 0, "no command reached the model");
 });
 

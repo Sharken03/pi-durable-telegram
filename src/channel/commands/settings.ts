@@ -80,7 +80,8 @@ export async function runVoice(scope: MessageScope, args: string): Promise<void>
 }
 
 const DIRECT_HELP =
-	"/direct opus|sonnet [low|high] [rc], /direct off, or /direct back (rc: also in the Claude app; back: the earlier session)";
+	"/direct opus|sonnet [low|high] [rc], /direct off, /direct back or /direct keep on|off " +
+	"(rc: also in the Claude app; back: the earlier session; keep off: a new session after a pause of over 1 h)";
 
 /** `Direct: claude/opus, effort high, session w…`, or that the bot's model answers. */
 export function directLine(direct: DirectMode | undefined): string {
@@ -89,6 +90,7 @@ export function directLine(direct: DirectMode | undefined): string {
 	if (direct.worker !== undefined) parts.push(`session ${direct.worker}`);
 	if (direct.account !== undefined) parts.push(`account ${direct.account === "claude2" ? 2 : 1}`);
 	if (direct.rc === true) parts.push("Remote Control: also in the Claude app between answers");
+	if (direct.reset === true) parts.push("keep off: a new session after a pause of over 1 h");
 	return `Direct: ${parts.join(", ")}`;
 }
 
@@ -115,6 +117,10 @@ export async function runDirect(scope: MessageScope, args: string): Promise<void
 		await reply(scope, await backDirect(scope));
 		return;
 	}
+	if (name === "keep") {
+		await reply(scope, await keepDirect(scope, options));
+		return;
+	}
 	const model = Object.hasOwn(DIRECT_MODELS, name) ? DIRECT_MODELS[name as keyof typeof DIRECT_MODELS] : undefined;
 	if (model === undefined || levels.length > 1 || rest.length > 0) {
 		await reply(scope, `Unknown choice "${args.trim().slice(0, 30)}". Use ${DIRECT_HELP}.`);
@@ -122,6 +128,27 @@ export async function runDirect(scope: MessageScope, args: string): Promise<void
 	}
 	const next = await chooseDirect(scope, model, level === "" ? undefined : (level as "low" | "high"), rc);
 	await reply(scope, `${directLine(next)}. Messages in this topic go to Claude Code on the phone.`);
+}
+
+/**
+ * /direct keep on|off: whether the topic's session keeps its context after a long pause (on, the default), or the idle
+ * reset may start a new session that reads the last turns (off). The reply text.
+ */
+async function keepDirect(scope: MessageScope, options: string[]): Promise<string> {
+	const [choice] = options;
+	if (options.length !== 1 || (choice !== "on" && choice !== "off")) return "Use /direct keep on or /direct keep off.";
+	let on = false;
+	await save(scope, (doc) => {
+		if (doc.direct === undefined) return;
+		on = true;
+		if (choice === "off") doc.direct.reset = true;
+		else delete doc.direct.reset;
+	});
+	if (!on) return "Direct mode is off in this topic.";
+	return choice === "on"
+		? "Keep: on. The Claude Code session keeps its context, also after a long pause."
+		: "Keep: off. After a pause of over 1 hour, the next message starts a new Claude Code session that reads " +
+				"the last turns. /direct back goes on in the old one.";
 }
 
 /** Direct mode off, as `/direct off`; the reply text. */
@@ -147,6 +174,8 @@ export async function chooseDirect(
 		// The same model and effort keep the session; rc only changes where it is between answers.
 		const kept = doc.direct?.model === wanted.model && doc.direct?.effort === wanted.effort ? doc.direct : undefined;
 		next = kept === undefined ? (doc.direct === undefined ? resumed(wanted, doc.pausedDirect) : wanted) : { ...kept };
+		// keep off belongs to the topic, not to the model: it stays when the model or effort changes.
+		if (doc.direct?.reset === true || doc.pausedDirect?.reset === true) next.reset = true;
 		delete doc.pausedDirect;
 		if (rc) next.rc = true;
 		else delete next.rc;
