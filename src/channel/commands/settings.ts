@@ -1,5 +1,7 @@
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
+import type { ConversationId } from "@earendil-works/pi-durable";
 import {
+	ChatMap,
 	ChatSettings,
 	DEFAULT_VOICE,
 	DIRECT_MODELS,
@@ -20,23 +22,50 @@ const VERBOSE_HELP =
 	"off: the answer only; on: tool calls in the draft, steps and changes folds, and a short progress message per " +
 	"agent on the phone; full: also arguments and results, and a longer progress message";
 
-/** /verbose [off|on|full]: set how much of a run this chat shows, or show the current level. */
+/**
+ * /verbose [off|on|full] [all]: set how much of a run this chat shows, or show the current level. With `all`: every
+ * topic of this Telegram chat and the chat itself, whose level new topics take.
+ */
 export async function runVerbose(scope: MessageScope, args: string): Promise<void> {
 	if (!(await recordKey(scope.conversation, scope.key, BG, scope.updateId))) return;
-	const wanted = args.trim().toLowerCase();
+	const words = args.trim().toLowerCase().split(/\s+/).filter(Boolean);
+	const all = words.length === 2 && words[1] === "all";
+	const wanted = all ? (words[0] ?? "") : words.join(" ");
 	if (wanted === "") {
 		const current = viewOf(await stored(scope)).verbose;
-		await reply(scope, `Verbose: ${current}. Use /verbose off|on|full (${VERBOSE_HELP}).`);
+		await reply(scope, `Verbose: ${current}. Use /verbose off|on|full [all] (${VERBOSE_HELP}; all: every topic).`);
 		return;
 	}
 	if (!VERBOSE_LEVELS.includes(wanted as Verbose)) {
-		await reply(scope, `Unknown level "${wanted.slice(0, 20)}". Use /verbose off|on|full.`);
+		await reply(scope, `Unknown level "${wanted.slice(0, 20)}". Use /verbose off|on|full [all].`);
+		return;
+	}
+	if (all) {
+		const count = await verboseEverywhere(scope, wanted as Verbose);
+		await reply(scope, `Verbose: ${wanted} in ${count} topic(s) of this chat.`);
 		return;
 	}
 	await save(scope, (doc) => {
 		doc.verbose = wanted as Verbose;
 	});
 	await reply(scope, `Verbose: ${wanted}.`);
+}
+
+/** Set the level in every conversation of the scope's Telegram chat (its topics and the chat itself); how many. */
+async function verboseEverywhere(scope: MessageScope, level: Verbose): Promise<number> {
+	const chats = (await scope.rt.harness.snapshot(ChatMap, BG))?.chats ?? {};
+	const own = String(scope.chatId);
+	let count = 0;
+	for (const [key, id] of Object.entries(chats)) {
+		if (key !== own && !key.startsWith(`${own}:`)) continue;
+		const conversation = await scope.rt.harness.conversation(id as ConversationId, BG);
+		if (conversation === undefined) continue;
+		await conversation.commit(async (tx) => {
+			(await tx.doc(ChatSettings, conversation.id)).verbose = level;
+		}, BG);
+		count += 1;
+	}
+	return count;
 }
 
 /** /reasoning [show|hide]: show the model's reasoning in a fold above each answer, or hide it (the default). */

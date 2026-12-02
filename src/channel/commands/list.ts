@@ -18,7 +18,7 @@ const BEFORE_PRESETS: readonly BotCommandSpec[] = [
 ];
 
 const AFTER_PRESETS: readonly BotCommandSpec[] = [
-	{ command: "verbose", description: "Show tool calls: off, on or full" },
+	{ command: "verbose", description: "Show tool calls: off, on or full; add all for every topic" },
 	{ command: "reasoning", description: "Show or hide the model's reasoning" },
 	{ command: "voice", description: "Voice message language: da, da-en or en" },
 	{ command: "direct", description: "Talk straight to Claude Code: opus, sonnet [rc] or off" },

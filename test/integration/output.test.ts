@@ -101,7 +101,7 @@ test("T-verbose: /verbose off drops call lines and folds and is kept across a re
 	const loud = await waitFor(() => replyTo(port, 5), { what: "full answer" });
 	assert.match(loud.text, /- ✅ `write \{"path":"b\.txt","content":"y\\n"\}` · 1 line\n\n<\/details>/);
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 6, "/verbose loud"));
-	assert.match((await waitFor(() => replyTo(port, 6))).text, /^Unknown level "loud"\. Use \/verbose off\|on\|full\./);
+	assert.match((await waitFor(() => replyTo(port, 6))).text, /^Unknown level "loud"\. Use \/verbose off\|on\|full \[all\]\./);
 });
 
 test("T-file-steps: read, write and edit show the bot's short result; reads of one file are one line; an error keeps its own line", async () => {

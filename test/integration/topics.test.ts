@@ -369,6 +369,21 @@ test("a new topic takes the chat's /verbose and /reasoning, but not its project"
 	assert.equal(settings?.project, undefined, "each topic picks its own project");
 });
 
+test("/verbose on all sets the level in the chat and in every topic", async () => {
+	const { t, port } = await setup(newFaux());
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/verbose off"));
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 2, "/verbose off"), A));
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 3, "/verbose full"), B));
+	const all = [await conversation(t), await conversation(t, A), await conversation(t, B)];
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 4, "/verbose on all"), A));
+	await waitFor(() => textsIn(port, A).some((text) => text.startsWith("Verbose: on in 3 topic(s)")), {
+		what: "the reply",
+	});
+	for (const each of all) {
+		assert.equal((await t.agent.harness.snapshot(ChatSettings, each.id, BG))?.verbose, "on");
+	}
+});
+
 test("a new topic takes the chat's /direct choice, but not its Claude Code session", async () => {
 	const { t, port } = await setup(newFaux());
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/verbose off"));
