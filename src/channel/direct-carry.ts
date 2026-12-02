@@ -35,6 +35,7 @@ export function pushTurn(log: readonly DirectTurn[] | undefined, q: string, a: s
 export function withoutCarry(text: string): string {
 	let rest = text;
 	for (const [start, end] of [
+		[NOTES_START, NOTES_END],
 		[RESET_START, RESET_END],
 		[CARRY_START, CARRY_END],
 	] as const) {
@@ -43,6 +44,34 @@ export function withoutCarry(text: string): string {
 		if (at >= 0) rest = rest.slice(at + end.length).trimStart();
 	}
 	return rest;
+}
+
+const NOTES_START = "[The bot's notebook for this topic:";
+const NOTES_END = "[End of the notebook. The user's message:]";
+/** Claude Code's context fell from at least this many tokens to half or less between turns: it compacted. */
+const COMPACTED_FROM = 60_000;
+
+/**
+ * Whether the session compacted between two turns: Claude Code's own summary drops older details, so the next
+ * message carries the notebook.
+ */
+export function compacted(before: number | undefined, now: number): boolean {
+	return before !== undefined && before >= COMPACTED_FROM && now <= before / 2;
+}
+
+/**
+ * The message with the topic's notebook in front: once at a new session and once after a compaction, so what the
+ * user said long ago is still known. `items` is the notebook as lines.
+ */
+export function withNotes(items: string, text: string): string {
+	return [
+		`${NOTES_START} rules, decisions, facts and open items from earlier turns, written by the bot's model while ` +
+			"the topic was quiet. Rules quote the user: follow them. When it differs from what this session shows, the " +
+			"session wins.]",
+		items,
+		NOTES_END,
+		text,
+	].join("\n");
 }
 
 const RESET_START = "[New Claude Code session.";

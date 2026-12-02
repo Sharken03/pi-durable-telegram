@@ -998,3 +998,48 @@ test("T-panel-direct: the panel says who answers, switches Bot and Claude Code, 
 	await tap("ork:d:on");
 	assert.deepEqual(await direct(), { model: "claude/sonnet", effort: "high", rc: true }, "Claude Code again with its last choices");
 });
+
+test("direct notes: a new session and a session that just compacted read the topic's notebook once", async () => {
+	let used = 150_000;
+	let answer = 0;
+	const fake = await fakeHomeAgent({
+		statuses: ["idle"],
+		started: { model: "claude/opus" },
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "claude/opus", usage: { used } }),
+			agent_result: () => `<worker_log id="w1" status="idle" exit="None" cwd="/x">\nsvar ${++answer}\n</worker_log>`,
+			send_to_agent: () => ({ id: "w1", status: "running", delivery: "next_turn" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus high"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Direct: claude/opus")));
+	const conversation = (await t.agent.harness.snapshot(ChatMap, BG))?.chats[String(CHAT)] as ConversationId;
+	await t.agent.harness.commit(async (tx) => {
+		const doc = await tx.doc(Notes, conversation);
+		doc.items = [{ id: 1, kind: "rule", text: "Svar altid på dansk", date: "2026-12-02" }];
+		doc.nextId = 2;
+	}, BG);
+	const tasks = () => fake.calls.flatMap((call) => [call.args.task ?? call.args.text].filter((x) => x !== undefined));
+	const say = async (id: number, text: string, n: number) => {
+		await t.agent.channel.handleUpdate(textUpdate(CHAT, id, text));
+		await waitFor(() => port.textsIn(CHAT).some((each) => each.includes(`svar ${n}`)), { what: `answer ${n}` });
+	};
+
+	await say(2, "første", 1);
+	assert.match(String(tasks()[0]), /^\[The bot's notebook for this topic:.*\nRules:\n- Svar altid på dansk \(2026-12-02\)\n\[End of the notebook\. The user's message:\]\nførste$/s);
+	used = 160_000;
+	await say(3, "anden", 2);
+	assert.equal(tasks()[1], "anden", "a session that goes on reads no notebook");
+	used = 30_000;
+	await say(4, "tredje", 3);
+	assert.equal(tasks()[2], "tredje");
+	await say(5, "fjerde", 4);
+	assert.match(String(tasks()[3]), /^\[The bot's notebook.*\nfjerde$/s, "after the compaction it reads the notebook once");
+	await say(6, "femte", 5);
+	assert.equal(tasks()[4], "femte");
+	const pending = (await t.agent.harness.snapshot(Notes, conversation, BG))?.pending.map((turn) => turn.q);
+	assert.deepEqual(pending, ["første", "anden", "tredje", "fjerde", "femte"], "the notebook reads the user's own words");
+});

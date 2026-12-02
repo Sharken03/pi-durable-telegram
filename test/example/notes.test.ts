@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parts } from "../../src/channel/commands/notes.ts";
+import { compacted, pushTurn, withNotes, withoutCarry } from "../../src/channel/direct-carry.ts";
 import { applyChange, BUDGET_CHARS, type NotesDoc, notesText, parseChange } from "../../src/channel/notes.ts";
 
 const empty = (): NotesDoc => ({ items: [], nextId: 1, pending: [], removed: [] });
@@ -59,4 +60,15 @@ test("notesText and parts: items by kind with dates, cut into messages between l
 	const cut = parts(long);
 	assert.ok(cut.length > 1 && cut.every((part) => part.length <= 4000));
 	assert.equal(cut.join("\n"), long);
+});
+
+test("compacted and withNotes: a drop to half or less from 60k is a compaction; the notebook block is stripped again", () => {
+	assert.equal(compacted(undefined, 10_000), false);
+	assert.equal(compacted(50_000, 10_000), false, "a small session is not a compaction");
+	assert.equal(compacted(200_000, 120_000), false);
+	assert.equal(compacted(200_000, 100_000), true);
+	const text = withNotes("Rules:\n- Kun dansk (2026-12-02)", "hej");
+	assert.match(text, /^\[The bot's notebook for this topic:/);
+	assert.equal(withoutCarry(text), "hej");
+	assert.deepEqual(pushTurn(undefined, text, "svar"), [{ q: "hej", a: "svar" }]);
 });

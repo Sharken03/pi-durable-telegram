@@ -337,6 +337,19 @@ function dateOf(ms: number): string {
 
 const TITLES: Record<NoteKind, string> = { rule: "Rules", decision: "Decisions", fact: "Facts", open: "Open" };
 
+/** The items by kind with their dates, or undefined for an empty notebook: what /notes and Claude Code read. */
+export function notesLines(doc: NotesDoc | undefined): string | undefined {
+	if (doc === undefined || doc.items.length === 0) return undefined;
+	const lines: string[] = [];
+	for (const kind of KINDS) {
+		const items = doc.items.filter((item) => item.kind === kind);
+		if (items.length === 0) continue;
+		if (lines.length > 0) lines.push("");
+		lines.push(`${TITLES[kind]}:`, ...items.map((item) => `- ${item.text} (${item.date})`));
+	}
+	return lines.join("\n");
+}
+
 /** The notebook as plain text for /notes: items by kind, with their dates. */
 export function notesText(doc: NotesDoc | undefined): string {
 	if (doc === undefined || (doc.items.length === 0 && doc.pending.length === 0))
@@ -345,11 +358,8 @@ export function notesText(doc: NotesDoc | undefined): string {
 			"10 minutes after the topic goes quiet."
 		);
 	const lines = [`Notebook: ${doc.items.length} items, ${used(doc.items)} of ${BUDGET_CHARS} characters.`];
-	for (const kind of KINDS) {
-		const items = doc.items.filter((item) => item.kind === kind);
-		if (items.length === 0) continue;
-		lines.push("", `${TITLES[kind]}:`, ...items.map((item) => `- ${item.text} (${item.date})`));
-	}
+	const items = notesLines(doc);
+	if (items !== undefined) lines.push("", items);
 	if (doc.pending.length > 0) lines.push("", `${doc.pending.length} turn(s) wait for the next update.`);
 	return lines.join("\n");
 }

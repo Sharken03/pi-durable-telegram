@@ -10,9 +10,10 @@ import { errorSummary, type Logger } from "../runtime/log.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
 import type { TelegramPort } from "../telegram/port.ts";
 import { sendLag } from "../telegram/trace.ts";
-import { talkSince, withCarry, withReset } from "./direct-carry.ts";
+import { talkSince, withCarry, withNotes, withReset } from "./direct-carry.ts";
 import { ChatInfo, ChatSettings, type DirectMode } from "./docs.ts";
 import { recordIn } from "./intake.ts";
+import { Notes, notesLines } from "./notes.ts";
 import { type ChannelRuntime, type CommandScope, type MessageScope, reply } from "./scope.ts";
 
 /** The folder of a direct topic without a project, inside the phone's projects directory. */
@@ -250,6 +251,14 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 							direct = fresh.direct;
 							text = withReset(fresh.old, fresh.direct.log, text);
 						}
+						// A new session, or one that just compacted, reads the notebook once.
+						if (direct.notes === true || (direct.worker === undefined && direct.session === undefined)) {
+							const items = notesLines(await runtime.snapshot(Notes, runtime.conversationId, context));
+							if (items !== undefined) {
+								text = withNotes(items, text);
+								deps.log.info("direct_notes_sent", { chat: input.chatId, chars: items.length });
+							}
+						}
 						done = await deliver(client, direct, cwd, text);
 						const note = DELIVERY_NOTES[done.delivery ?? ""];
 						if (note !== undefined) await tell(input, note);
@@ -269,6 +278,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 							doc.direct.worker = done.id;
 							delete doc.direct.app;
 							delete doc.direct.carryFrom;
+							delete doc.direct.notes;
 							if (done.model !== undefined) doc.direct.account = done.model.split("/", 1)[0];
 						}
 						await watchIn(tx, runtime.registry, runtime.conversationId, {

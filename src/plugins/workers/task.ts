@@ -1,6 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
-import { pushTurn, withoutCarry } from "../../channel/direct-carry.ts";
+import { compacted, pushTurn, withoutCarry } from "../../channel/direct-carry.ts";
 import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, type Verbose, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
 import { type NotesTask, queueNoteTurn } from "../../channel/notes.ts";
@@ -495,7 +495,10 @@ export function createWorkerTask(deps: {
 							// The idle reset reads these when the phone no longer knows the worker.
 							settings.direct.lastTurnAt = Date.now();
 							const used = status?.usage?.used;
-							if (typeof used === "number") settings.direct.context = used;
+							if (typeof used === "number") {
+								if (compacted(settings.direct.context, used)) settings.direct.notes = true;
+								settings.direct.context = used;
+							}
 							else delete settings.direct.context;
 							// The phone may have moved the worker to the other account.
 							const account = status?.model?.split("/", 1)[0];
