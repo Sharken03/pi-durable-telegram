@@ -3,6 +3,7 @@ import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx }
 import { pushTurn } from "../../channel/direct-carry.ts";
 import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, type Verbose, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
+import { DRAFT_REFRESH_MS } from "../../delivery/preview.ts";
 import { DELIVER_TASK, type DeliverTask } from "../../delivery/task.ts";
 import type { Logger } from "../../runtime/log.ts";
 import { classifyTelegramError, telegramErrorSummary } from "../../telegram/errors.ts";
@@ -42,8 +43,9 @@ type State = {
 	message?: number;
 	text?: string;
 	at?: number;
-	/** A direct turn: the last live draft sent, and when "typing" was last shown. */
+	/** A direct turn: the last live draft sent and when, and when "typing" was last shown. */
 	draft?: string;
+	drafted?: number;
 	typed?: number;
 	/**
 	 * A direct turn ended while the worker still ran background jobs: its turns plus wakes then. The watcher stays and
@@ -273,10 +275,10 @@ export function createWorkerTask(deps: { port: () => TelegramPort; log: Logger; 
 		if (deps.rich !== true) return next;
 		const turn = await turnOf(worker);
 		const draft = directDraft(turn.lines, turn.partial, verbose);
-		if (draft === state.draft) return next;
+		if (draft === state.draft && state.drafted !== undefined && now - state.drafted < DRAFT_REFRESH_MS) return next;
 		try {
 			await deps.port().sendDraft(chatId, Number(runtime.taskId), draft, undefined, threadId);
-			return { ...next, draft };
+			return { ...next, draft, drafted: now };
 		} catch (error) {
 			deps.log.warn("direct_draft_failed", { worker, ...telegramErrorSummary(error) });
 			return next;
