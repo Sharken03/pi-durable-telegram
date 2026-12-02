@@ -722,7 +722,7 @@ test("direct: /stop interrupts the turn and keeps the session; /new ends it and 
 	});
 	cleanups.push(() => fake.close());
 	const { t, port, faux } = await directSetup(fake);
-	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus high"));
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "første"));
 	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("svar")), { what: "the first answer" });
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/stop"));
@@ -856,6 +856,29 @@ test("direct: a used-up Claude account hands the turn to the other account with 
 	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("session w2, account 2")), { what: "/direct names account 2" });
 });
 
+test("direct fallback: a topic with a level hands it to the stand-in from the first message too", async () => {
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: (args) => {
+				if (args.model === "auto") return { id: "p1", cwd: "/c", model: "agy/gemini-4-hydrogen-high", status: "running" };
+				throw new Error("no Claude account has room: claude: 5h 100 %; claude2: plan limit");
+			},
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "agy/gemini-4-hydrogen-high" }),
+			agent_result: () => "<worker_log>\nHej fra agy\n</worker_log>",
+			send_to_agent: (args) => ({ id: args.worker_id, status: "running" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus high"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "første"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Hej fra agy")), { what: "the stand-in's answer" });
+	const auto = fake.calls.find((call) => call.name === "start_agent" && call.args.model === "auto");
+	assert.equal(auto?.args.effort, "high", "the level reaches the phone's order");
+	assert.ok(port.textsIn(CHAT).some((text) => text.includes("↪ No Claude account has room. agy/gemini-4-hydrogen-high answers")));
+});
+
 test("direct fallback: with no Claude account with room the next free model answers; then Claude goes on", async () => {
 	const SESSION = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
 	let room = true;
@@ -879,6 +902,7 @@ test("direct fallback: with no Claude account with room the next free model answ
 					status: "idle",
 					model: pi ? "deepseek/deepseek-flash" : "claude/opus",
 					session: pi ? "pi-session" : SESSION,
+					effort: pi ? undefined : "high",
 				};
 			},
 			agent_result: (args) =>
@@ -909,6 +933,7 @@ test("direct fallback: with no Claude account with room the next free model answ
 	assert.match(task, /User: første\nAnswer: Svar 1/);
 	assert.ok(task.endsWith("\nanden"), "the user's message comes last");
 	assert.equal(auto?.args.resume_session, undefined, "the stand-in gets no Claude session");
+	assert.equal(auto?.args.effort, "high", "the topic's level follows the stand-in");
 	let now = await waitFor(async () => ((await direct())?.fallback?.turns === 1 ? await direct() : undefined));
 	assert.equal(now?.session, SESSION, "the topic keeps Claude's session");
 	assert.equal(now?.account, "claude");

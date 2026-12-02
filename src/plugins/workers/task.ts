@@ -350,6 +350,8 @@ export function createWorkerTask(deps: {
 				task: await fallback(task),
 				cwd: entry.cwd,
 				model: "auto",
+				// A level the user chose for the topic follows the turn: a lower one would go quietly.
+				...(typeof status?.effort === "string" ? { effort: status.effort } : {}),
 			});
 			const model = started.model ?? "auto";
 			return {

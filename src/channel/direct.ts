@@ -178,7 +178,12 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 				...(direct.session === undefined ? {} : { resume_session: direct.session }),
 			});
 		const next = async (): Promise<Delivered> => {
-			const started = await start({ task: withFallback(await notes(), direct.log, text), model: "auto" });
+			const started = await start({
+				task: withFallback(await notes(), direct.log, text),
+				model: "auto",
+				// The topic's level goes to the stand-in too: the phone turns it into the model that has it.
+				...(direct.effort === undefined ? {} : { effort: direct.effort }),
+			});
 			// Claude in the order means an account got room meanwhile: a new Claude session, not a stand-in.
 			return { ...started, fallback: isClaude(started.model) ? null : (started.model ?? "auto") };
 		};
