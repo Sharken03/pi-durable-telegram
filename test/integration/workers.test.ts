@@ -822,6 +822,23 @@ test("direct in a rich chat: a silent progress message with this turn's steps, t
 	assert.equal(fake.calls.find((call) => call.name === "agent_result")?.args.last_only, true);
 });
 
+test("direct: TELEGRAM_TYPING=off keeps the progress message and sends no typing", async () => {
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: () => ({ id: "w1", cwd: "/c", model: "claude/opus", status: "running" }),
+			agent_status: (args) => ({ id: args.worker_id, status: "running", turn_active: true, model: "claude/opus" }),
+			worker_progress: () => ({ progress: ["Read: README.md"], turn_events: 1 }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake, 0, { TELEGRAM_TYPING: "off" });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "kør"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("README")), { what: "the progress message" });
+	assert.equal(port.count("sendChatAction"), 0, "the indicator is off, the message still shows the turn");
+});
+
 test("direct: typing shows before the phone has started the turn", async () => {
 	let port: FakeTelegram | undefined;
 	let atStart: { typing: number } | undefined;

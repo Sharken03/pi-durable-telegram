@@ -7,7 +7,17 @@ import { DIFF_GONE_TEXT } from "../../src/channel/tap.ts";
 import { linePatch } from "../../src/agent/tools/write-diff.ts";
 import { RETRY_DATA, STOP_DATA } from "../../src/delivery/send-phase.ts";
 import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpers/agent.ts";
+test("TELEGRAM_TYPING=off: no typing indicator, while a file upload still shows its action", async () => {
+	const port = new FakeTelegram();
+	const quiet = withoutTyping(port);
+	await quiet.sendChatAction(1, "typing");
+	assert.equal(port.count("sendChatAction"), 0, "typing is dropped");
+	await quiet.sendChatAction(1, "upload_document");
+	assert.equal(port.count("sendChatAction"), 1, "an upload still shows that the file is on its way");
+});
+
 import { waitFor } from "../helpers/env.ts";
+import { withoutTyping } from "../../src/telegram/quiet-typing.ts";
 import { FakeTelegram } from "../helpers/fake-telegram.ts";
 import { gate, gated, lastUserText, observe, untilAborted } from "../helpers/faux-steps.ts";
 import { callbackUpdate, textUpdate } from "../helpers/updates.ts";

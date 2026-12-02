@@ -98,6 +98,7 @@ export async function openAgent(config: Config, deps: OpenAgentDeps = {}): Promi
 		apiRoot: config.telegramApiRoot,
 		rich: config.telegramRich === "auto",
 		drafts: config.telegramDrafts === "on",
+		typing: config.telegramTyping === "on",
 		topicNames: config.telegramTopicNames,
 		log,
 		models,

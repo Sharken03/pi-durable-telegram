@@ -36,6 +36,8 @@ export type Config = {
 	readonly telegramRich: "auto" | "never";
 	/** `on`: rich answers stream as native drafts; `off`: they stream by editing one message, as HTML answers do. */
 	readonly telegramDrafts: "on" | "off";
+	/** `off`: the bot sends no "typing" indicator (its progress message already shows a turn runs). */
+	readonly telegramTyping: "on" | "off";
 	/** Automatically name implicit Telegram topics, or rename only when the user asks. */
 	readonly telegramTopicNames: "auto" | "manual";
 	readonly logLevel: LogLevel;
@@ -117,6 +119,7 @@ export function parseConfig(env: Env, defaults: ConfigDefaults = { cwd: process.
 	const telegramApiRoot = parseApiRoot(env.TELEGRAM_API_ROOT, out);
 	const telegramRich = parseEnum("TELEGRAM_RICH", env.TELEGRAM_RICH, ["auto", "never"] as const, "auto", out);
 	const telegramDrafts = parseEnum("TELEGRAM_DRAFTS", env.TELEGRAM_DRAFTS, ["on", "off"] as const, "on", out);
+	const telegramTyping = parseEnum("TELEGRAM_TYPING", env.TELEGRAM_TYPING, ["on", "off"] as const, "on", out);
 	const telegramTopicNames = parseEnum(
 		"TELEGRAM_TOPIC_NAMES",
 		env.TELEGRAM_TOPIC_NAMES,
@@ -151,6 +154,7 @@ export function parseConfig(env: Env, defaults: ConfigDefaults = { cwd: process.
 		telegramApiRoot,
 		telegramRich,
 		telegramDrafts,
+		telegramTyping,
 		telegramTopicNames,
 		logLevel,
 		contextCap,
