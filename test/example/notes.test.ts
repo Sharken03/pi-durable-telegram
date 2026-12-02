@@ -63,6 +63,9 @@ test("notesText and parts: items by kind with dates, cut into messages between l
 		"Notebook: 2 items, 21 of 12000 characters.\n\nRules:\n- Kun dansk (2026-12-02)\n\nOpen:\n" +
 			"- Push 3c75299 (2026-12-02)\n\n1 turn(s) wait for the next update.",
 	);
+	doc.failures = 1;
+	doc.lastError = "the answer was cut at 8000 output tokens";
+	assert.match(notesText(doc), /\nThe last update failed \(1 time\(s\)\): the answer was cut at 8000 output tokens$/);
 	const long = Array.from({ length: 30 }, (_, i) => `${i} ${"y".repeat(300)}`).join("\n");
 	const cut = parts(long);
 	assert.ok(cut.length > 1 && cut.every((part) => part.length <= 4000));

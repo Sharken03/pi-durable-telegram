@@ -35,6 +35,8 @@ export type NotesDoc = {
 	/** When the owner checks that the topic still exists; set while nothing is pending. */
 	checkAt?: number;
 	failures?: number;
+	/** Why the last update failed, until one succeeds. */
+	lastError?: string;
 	updatedAt?: number;
 };
 
@@ -59,8 +61,9 @@ const ITEM_CHARS = 400;
 export const TURN_CHARS = 4_000;
 const PENDING_MAX = 40;
 const REMOVED_KEEP = 20;
-const MAX_OUTPUT_TOKENS = 2_000;
-const TIMEOUT_MS = 120_000;
+/** Room for a whole notebook of new items (the budget is about 3,000 tokens) and the model's thinking. */
+const MAX_OUTPUT_TOKENS = 8_000;
+const TIMEOUT_MS = 300_000;
 const KINDS: readonly NoteKind[] = ["rule", "decision", "fact", "open"];
 
 const PROMPT = [
@@ -213,8 +216,13 @@ async function update(deps: Deps, doc: NotesDoc, runtime: Runtime): Promise<Note
 		if (answer.stopReason === "error" || answer.stopReason === "aborted")
 			return answer.errorMessage ?? `the request ended with ${answer.stopReason}`;
 		const text = answer.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
+		if (answer.stopReason === "length")
+			return (
+				`the answer was cut at ${answer.usage.output} output tokens ` +
+				`(${doc.pending.length} turns, ${doc.items.length} items)`
+			);
 		const change = parseChange(text);
-		if (change === undefined) return "the answer was not a notebook change";
+		if (change === undefined) return `the answer was not a notebook change: ${text.slice(0, 120)}`;
 		deps.log.info("notes_model", {
 			conversation: runtime.conversationId,
 			input: answer.usage.input,
@@ -271,6 +279,7 @@ async function settle(tx: Tx, runtime: Runtime, log: Logger, step: Step): Promis
 	const { change, read, last } = step;
 	if (typeof change === "string") {
 		doc.failures = (doc.failures ?? 0) + 1;
+		doc.lastError = change.slice(0, 300);
 		log.warn("notes_failed", { conversation: runtime.conversationId, reason: change, failures: doc.failures });
 		if (doc.failures >= MAX_FAILURES) {
 			doc.pending.splice(0, read);
@@ -281,6 +290,7 @@ async function settle(tx: Tx, runtime: Runtime, log: Logger, step: Step): Promis
 		const counts = applyChange(doc, change, dateOf(last));
 		doc.pending.splice(0, read);
 		doc.failures = 0;
+		delete doc.lastError;
 		doc.updatedAt = now;
 		log.info("notes_updated", { conversation: runtime.conversationId, ...counts, items: doc.items.length });
 	}
@@ -385,5 +395,6 @@ export function notesText(doc: NotesDoc | undefined): string {
 	const items = notesLines(doc);
 	if (items !== undefined) lines.push("", items);
 	if (doc.pending.length > 0) lines.push("", `${doc.pending.length} turn(s) wait for the next update.`);
+	if (doc.lastError !== undefined) lines.push(`The last update failed (${doc.failures ?? 0} time(s)): ${doc.lastError}`);
 	return lines.join("\n");
 }
