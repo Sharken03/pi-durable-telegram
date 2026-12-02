@@ -774,6 +774,30 @@ test("direct in a rich chat: a live draft with steps and text, its stop button, 
 	assert.equal(fake.calls.find((call) => call.name === "agent_result")?.args.last_only, true);
 });
 
+test("direct: typing shows before the phone has started the turn", async () => {
+	let port: FakeTelegram | undefined;
+	let atStart: { typing: number } | undefined;
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: () => {
+				atStart = { typing: port?.count("sendChatAction") ?? 0 };
+				return { id: "w1", cwd: "/c", model: "claude/opus", status: "running" };
+			},
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", turn_active: false, model: "claude/opus" }),
+			agent_result: () => "<worker_log>\nSvaret er 42\n</worker_log>",
+		},
+	});
+	cleanups.push(() => fake.close());
+	const setup = await directSetup(fake);
+	port = setup.port;
+	await setup.t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await setup.t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "kør testen"));
+	await waitFor(() => port?.textsIn(CHAT).some((text) => text.includes("Svaret er 42")), { what: "the answer" });
+	assert.ok(atStart !== undefined, "the phone was asked to start the turn");
+	assert.ok(atStart.typing >= 1, "typing shows before the phone answers");
+});
+
 test("direct: a used-up Claude account hands the turn to the other account with the same session", async () => {
 	let starts = 0;
 	const fake = await fakeHomeAgent({

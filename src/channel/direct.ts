@@ -63,6 +63,9 @@ export async function admitDirect(scope: MessageScope, input: { text: string; fi
 	return admitted;
 }
 
+/** Telegram shows "typing" for about 5 seconds; the send phase repeats it this often while the phone starts a turn. */
+const TYPING_MS = 4_000;
+
 /** The phone's words for a worker it no longer knows: then the topic starts a new session. */
 const UNKNOWN_WORKER = /unknown worker/i;
 
@@ -102,6 +105,20 @@ export function idleReset(
  * a running turn, or starts the next turn), else `start_agent`. A watcher then posts the answer into the topic.
  */
 export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; phoneProjects: string }) {
+	/**
+	 * Show at once that the message was taken, before the phone answers (a start takes some seconds): "typing", repeated
+	 * until the returned function is called. The watcher shows it while the turn runs.
+	 */
+	function showTaken(input: DirectInput): () => void {
+		const port = deps.port();
+		const typing = () => {
+			port.sendChatAction(input.chatId, "typing", undefined, input.threadId).catch(() => undefined);
+		};
+		typing();
+		const timer = setInterval(typing, TYPING_MS);
+		return () => clearInterval(timer);
+	}
+
 	async function upload(client: WorkerClient, cwd: string, file: NonNullable<DirectInput["file"]>): Promise<string> {
 		const info = await stat(file.path);
 		if (info.size > PUT_LIMIT_BYTES) throw new Error(`the ${file.kind} is larger than ${PUT_LIMIT_BYTES} bytes`);
@@ -217,6 +234,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 				if (client === undefined) await tell(input, "Direct mode needs the workers plugin, and it is off. Use /plugins.");
 				else if (direct === undefined) await tell(input, "Direct mode is off in this topic; send the message again.");
 				else {
+					const shown = showTaken(input);
 					try {
 						if (input.file !== undefined) {
 							const path = await upload(client, cwd, input.file);
@@ -237,6 +255,8 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 						const reason = error instanceof Error ? error.message : errorSummary(error);
 						deps.log.warn("direct_send_failed", { chat: input.chatId, error: reason.slice(0, 300) });
 						await tell(input, `Claude Code on the phone did not get the message: ${reason.slice(0, 300)}`);
+					} finally {
+						shown();
 					}
 				}
 				await runtime.commit(async (tx) => {
