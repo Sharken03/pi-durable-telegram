@@ -500,9 +500,15 @@ export function createWorkerTask(deps: {
 					}
 				}
 				if (status !== undefined && isActive(status)) {
-					if (entry?.direct === true) state = await showDirect(state, runtime);
+					// "typing" while any worker runs, direct or started by the bot, so the topic looks busy until the answer.
+					state = entry?.direct === true ? await showDirect(state, runtime) : await showTyping(state, runtime.now());
+					const before = state.message;
 					state = await showProgress(state, task.input.worker, status, runtime.now(), false, verbose);
-					const pace = entry?.direct === true ? Math.min(pollMs, DIRECT_POLL_MS) : pollMs;
+					// A new message clears "typing" in Telegram: show it again at once.
+					if (state.message !== before) state = await showTyping({ ...state, typed: undefined }, runtime.now());
+					// "typing" lasts about 5 s, so a chat poll comes at least every TYPING_MS.
+					const fast = entry?.direct === true ? DIRECT_POLL_MS : state.chat === undefined ? pollMs : TYPING_MS;
+					const pace = Math.min(pollMs, fast);
 					await runtime.sleepUntil(runtime.now() + pace, state, context);
 					return;
 				}

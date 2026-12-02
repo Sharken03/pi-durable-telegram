@@ -473,6 +473,31 @@ test("T-worker-rich: a worker in a rich chat still gets its progress message, no
 	);
 });
 
+test("T-worker-typing: a worker the bot started shows typing in the chat while it runs", async () => {
+	let polls = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			start_agent: () => ({ id: "w1", cwd: "/work/hub", model: "claude/sonnet", status: "running" }),
+			agent_status: (args) =>
+				args.worker_id === undefined
+					? { running: 0, max: 2, workers: [] }
+					: live(++polls > 2 ? "idle" : "running", { model: "claude/sonnet" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await setup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "start a worker in hub"));
+	await waitFor(() => port.created(CHAT).some((message) => /✅ w1 · claude\/sonnet · hub · done/.test(message.text)), {
+		what: "the progress message",
+	});
+	const sent = port.calls.findIndex((call) => call.method === "sendMessage" && /w1 ·/.test(call.text ?? ""));
+	assert.ok(sent >= 0, "the progress message was sent");
+	assert.ok(
+		port.calls.slice(sent + 1).some((call) => call.method === "sendChatAction"),
+		"typing shows again after the progress message, which cleared it",
+	);
+});
+
 test("T-worker-effort: effort goes to the phone only when set, and the head line shows it", async () => {
 	let polls = 0;
 	const fake = await fakeHomeAgent({
