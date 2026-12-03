@@ -536,8 +536,9 @@ export function createWorkerTask(deps: {
 					state = await showProgress(state, task.input.worker, status, runtime.now(), false, verbose);
 					// A new message clears "typing" in Telegram: show it again at once.
 					if (state.message !== before) state = await showTyping({ ...state, typed: undefined }, runtime.now());
-					// "typing" lasts about 5 s, so a chat poll comes at least every TYPING_MS.
-					const fast = entry?.direct === true ? DIRECT_POLL_MS : state.chat === undefined ? pollMs : TYPING_MS;
+					// The Telegram app hides "typing" about 6 s after the last one, and a poll itself takes some seconds: a
+					// worker with a chat is polled every DIRECT_POLL_MS, so "typing" (sent at most every TYPING_MS) never lapses.
+					const fast = state.chat === undefined && entry?.direct !== true ? pollMs : DIRECT_POLL_MS;
 					const pace = Math.min(pollMs, fast);
 					await runtime.sleepUntil(runtime.now() + pace, state, context);
 					return;

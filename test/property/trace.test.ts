@@ -43,6 +43,24 @@ test("trace logs the first typing of a burst and every refused one", async () =>
 	assert.equal(lines.at(-1)?.fields?.thread, 5);
 });
 
+test("trace logs a gap within a burst that the Telegram app shows as no typing", async () => {
+	let clock = 1_000;
+	const { log, lines } = recorder();
+	const port = tracePort(fakePort(), log, () => clock);
+	await port.sendChatAction(1, "typing", undefined, 5);
+	clock += 4_000;
+	await port.sendChatAction(1, "typing", undefined, 5);
+	clock += 7_500;
+	await port.sendChatAction(1, "typing", undefined, 5);
+	assert.deepEqual(
+		lines.map((l) => [l.event, l.fields?.gap_ms]),
+		[
+			["chat_action_sent", undefined],
+			["chat_action_gap", 7_500],
+		],
+	);
+});
+
 test("trace logs a sent message and the first typing after it, since Telegram clears typing on a message", async () => {
 	let clock = 1_000;
 	const { log, lines } = recorder();

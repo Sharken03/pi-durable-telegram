@@ -4,6 +4,8 @@ import type { TelegramPort } from "./port.ts";
 
 /** A "typing" after this much quiet in a chat starts a new burst and is logged; repeats within it are not. */
 const TYPING_BURST_GAP_MS = 10_000;
+/** The Telegram app hides "typing" this long after the last one; a longer gap within a burst shows as a hole. */
+const TYPING_SHOWN_MS = 5_900;
 /** Ended drafts are kept this long, so a late tap on a draft's stop button can say how old the draft was. */
 const DRAFT_KEEP_MS = 10 * 60_000;
 
@@ -30,7 +32,8 @@ export function draftAge(draftId: number, now = Date.now()): Record<string, numb
 }
 
 /**
- * Wrap `port` so the log shows when "typing" and drafts reach Telegram: the first "typing" of a burst, each message the
+ * Wrap `port` so the log shows when "typing" and drafts reach Telegram: the first "typing" of a burst, a gap within a
+ * burst long enough for the app to hide "typing", each message the
  * bot sends with the time since the last "typing", the first "typing" after that message (Telegram clears "typing" when
  * a message arrives), the first update of each draft, the message that follows a draft, and every refused call. Other
  * methods pass through unchanged.
@@ -55,6 +58,8 @@ export function tracePort(port: TelegramPort, log: Logger, now: () => number = D
 			messageAt.delete(key);
 			if (last === undefined || start - last > TYPING_BURST_GAP_MS)
 				log.info("chat_action_sent", { chat: chatId, thread: threadId, action, took_ms: now() - start });
+			else if (start - last > TYPING_SHOWN_MS)
+				log.info("chat_action_gap", { chat: chatId, thread: threadId, action, gap_ms: start - last });
 			else if (sentAt !== undefined)
 				log.info("chat_action_after_message", { chat: chatId, thread: threadId, action, after_ms: start - sentAt });
 		},
