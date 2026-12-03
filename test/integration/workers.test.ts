@@ -5,13 +5,13 @@ import { afterEach, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
-import { ChatMap, ChatSettings } from "../../src/channel/docs.ts";
+import { ChatMap, ChatSettings, chatKey, TopicNames } from "../../src/channel/docs.ts";
 import { Notes } from "../../src/channel/notes.ts";
 import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpers/agent.ts";
 import { waitFor } from "../helpers/env.ts";
 import { FakeTelegram, markupOf } from "../helpers/fake-telegram.ts";
 import { lastUserText } from "../helpers/faux-steps.ts";
-import { callbackUpdate, documentUpdate, stoppedUpdate, textUpdate } from "../helpers/updates.ts";
+import { callbackUpdate, documentUpdate, stoppedUpdate, textUpdate, topicUpdate } from "../helpers/updates.ts";
 
 /** A stand-in for the phone's home-agent: the MCP handshake and the tools the workers plugin calls. */
 type Fake = { url: string; calls: { name: string; args: Record<string, unknown> }[]; close(): Promise<void> };
@@ -633,6 +633,32 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/status"));
 	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Direct: claude/opus, effort high, session w1")));
 	assert.equal(faux.state.callCount, 0, "the bot's model was never asked");
+});
+
+test("direct: a <tg-rename-topic> tag in the answer renames the topic and is not shown", async () => {
+	const fake = await fakeHomeAgent({
+		statuses: ["running", "idle"],
+		started: { model: "claude/opus" },
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "claude/opus", seconds: 3 }),
+			agent_result: () =>
+				'<worker_log id="w1" status="idle" exit="None" cwd="/x">\n<tg-rename-topic>Opus-hovedchat</tg-rename-topic>\nOmdøbt.\n</worker_log>',
+			send_to_agent: () => ({ id: "w1", status: "running", delivery: "next_turn" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	const TOPIC = 343;
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 1, "/direct opus"), TOPIC));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Direct: claude/opus")));
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 2, "omdøb emnet"), TOPIC));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Omdøbt.")), { what: "the answer" });
+	await waitFor(() => port.renamedTopics.length > 0, { what: "the rename" });
+	assert.deepEqual(port.renamedTopics, [{ chatId: CHAT, threadId: TOPIC, name: "Opus-hovedchat" }]);
+	assert.ok(!port.textsIn(CHAT).some((text) => text.includes("tg-rename-topic")), "the tag is not shown");
+	const names = await waitFor(async () => (await t.agent.harness.snapshot(TopicNames, BG))?.topics[chatKey(CHAT, TOPIC)]);
+	assert.deepEqual(names, { name: "Opus-hovedchat", implicit: false, attempted: true });
 });
 
 test("direct: a background job keeps the watch, and the turn the worker starts itself when it ends is posted", async () => {

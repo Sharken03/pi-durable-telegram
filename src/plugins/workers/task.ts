@@ -4,11 +4,13 @@ import { compacted, pushTurn, withFallback, withoutCarry } from "../../channel/d
 import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
 import { Notes, type NotesTask, notesLines, queueNoteTurn } from "../../channel/notes.ts";
+import { normalizeTopicName } from "../../channel/topic-names.ts";
 import { DELIVER_TASK, type DeliverTask } from "../../delivery/task.ts";
 import type { Logger } from "../../runtime/log.ts";
 import { classifyTelegramError, telegramErrorSummary } from "../../telegram/errors.ts";
 import type { TelegramPort } from "../../telegram/port.ts";
-import { postAnswer, trouble, unframe } from "./direct-answer.ts";
+import { topicNotModified } from "../../telegram/rename-topic.ts";
+import { postAnswer, takeRename, trouble, unframe } from "./direct-answer.ts";
 import { directFinal } from "./direct-view.ts";
 import { formatProgress, PROGRESS_LINES, turnActive, type WorkerView } from "./progress.ts";
 import type { WorkerClient } from "./rpc.ts";
@@ -421,9 +423,10 @@ export function createWorkerTask(deps: {
 		}
 		const turn = await turnOf(worker);
 		const rich = deps.rich === true;
+		const { answer, name } = takeRename(unframe(log));
 		const { markdown, document } = directFinal(
 			{
-				answer: unframe(log),
+				answer,
 				lines: turn.lines,
 				problem:
 					moved !== undefined && "failed" in moved
@@ -442,7 +445,34 @@ export function createWorkerTask(deps: {
 		} catch (error) {
 			deps.log.warn("direct_answer_failed", { worker, ...telegramErrorSummary(error) });
 		}
-		return { answer: unframe(log) };
+		if (name !== undefined) await renameDirectTopic(runtime, state.chat, name);
+		return { answer };
+	}
+
+	/**
+	 * Rename the topic as a direct answer's `<tg-rename-topic>` tag asks, and remember the name as the user's own, so
+	 * automatic naming leaves it. A rerun renames again, which Telegram answers with TOPIC_NOT_MODIFIED. Never throws.
+	 */
+	async function renameDirectTopic(runtime: Runtime, chat: NonNullable<State["chat"]>, wanted: string): Promise<void> {
+		const name = normalizeTopicName(wanted);
+		const port = deps.port();
+		const { chatId, threadId } = chat;
+		if (name === undefined || threadId === undefined || threadId <= 0 || port.renameTopic === undefined) {
+			deps.log.warn("direct_rename_skipped", { chat: chatId, thread: threadId ?? 0 });
+			return;
+		}
+		try {
+			await port.renameTopic(chatId, threadId, name);
+		} catch (error) {
+			if (!topicNotModified(error)) {
+				deps.log.warn("direct_rename_failed", { chat: chatId, thread: threadId, ...telegramErrorSummary(error) });
+				return;
+			}
+		}
+		await runtime.commit(async (tx) => {
+			(await tx.doc(TopicNames)).topics[chatKey(chatId, threadId)] = { name, implicit: false, attempted: true };
+		}, BG);
+		deps.log.info("direct_rename", { chat: chatId, thread: threadId });
 	}
 
 	return defineTask<Input, State, null>({

@@ -119,7 +119,7 @@ function sameName(current: Readonly<TopicName> | undefined, previous: Readonly<T
 	);
 }
 
-function topicNotModified(error: unknown): boolean {
+export function topicNotModified(error: unknown): boolean {
 	return (
 		error instanceof TelegramApiError &&
 		error.code === 400 &&

@@ -11,6 +11,23 @@ export function unframe(log: string): string {
 	return inner.replaceAll("<\\/worker_log>", "</worker_log>").trim();
 }
 
+const RENAME = /<tg-rename-topic>([^<]*)<\/tg-rename-topic>[ \t]*\n?/gi;
+
+/**
+ * The answer without its `<tg-rename-topic>Title</tg-rename-topic>` tags, and the last tag's title: Claude Code has no
+ * Telegram tools, so it renames its topic with this tag.
+ */
+export function takeRename(answer: string): { answer: string; name?: string } {
+	let name: string | undefined;
+	const rest = answer
+		.replace(RENAME, (_whole, title: string) => {
+			name = title;
+			return "";
+		})
+		.trim();
+	return name === undefined ? { answer: rest } : { answer: rest, name };
+}
+
 /** Why a turn gave no normal answer, by the phone's status; undefined for a turn that ended normally. */
 export function trouble(status: string | undefined): string | undefined {
 	switch (status) {
