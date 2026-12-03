@@ -330,7 +330,7 @@ test("T-worker-progress: one progress message per worker, edited to its end stat
 	assert.equal(message?.silent, true, "progress makes no sound");
 	assert.match(message?.text ?? "", /^<b>✅ w1 · claude\/sonnet · hub · done<\/b>$/, "the end state replaces the lines");
 	assert.ok(
-		port.calls.some((call) => call.method === "sendMessage" && /⏳ w1[\s\S]*<pre>bash: npm test\nedit: src\/app\.ts &lt;\d&gt;<\/pre>/.test(call.text ?? "")),
+		port.calls.some((call) => call.method === "sendMessage" && /⏳ w1[\s\S]*<code>bash: npm test<\/code>\n<code>edit: src\/app\.ts &lt;\d&gt;<\/code>/.test(call.text ?? "")),
 		"while it works the message shows the phone's lines, escaped",
 	);
 	assert.match(seen.find((text) => text.startsWith("[worker")) ?? "", /^\[worker w1 done, 12s/, "an idle live worker wakes the chat as done");

@@ -70,26 +70,44 @@ function noteOf(line: string): string | undefined {
 }
 
 /**
- * The one Telegram message that shows a worker's progress, as Telegram HTML: a head line, the phone's last tool lines
- * in a code block, and under it the worker's newest thought or short text, so the user can steer it in time. With
- * `full` every thought and text shows in order between the tool lines. The phone writes the lines (a tool line at most
- * 80 characters, a thought at most 240), so the bot only escapes and cuts them.
+ * The one Telegram message that shows a worker's progress, as Telegram HTML: a head line, the phone's last tool lines,
+ * each as inline code, and under them the worker's newest thought or short text, so the user can steer it in time.
+ * With `full` every thought and text shows in order, and each run of tool lines between them is a code block, which
+ * clients show with a copy button. The phone writes the lines (a tool line at most 80 characters, a thought at most
+ * 240), so the bot only escapes and cuts them.
  */
 export function formatProgress(worker: string, view: WorkerView, lines: readonly string[], full = false): string {
 	const top = `<b>${escapeHtml(head(worker, view))}</b>`;
-	const tools = lines.filter((line) => noteOf(line) === undefined).map((line) => escapeHtml(line));
-	const notes = lines.flatMap((line) => noteOf(line) ?? []);
 	if (full) {
-		const parts = lines.map((line) => noteOf(line) ?? `<code>${escapeHtml(line)}</code>`);
-		while (parts.length > 1 && top.length + parts.join("\n").length + 1 > PROGRESS_MAX_CHARS) parts.shift();
+		let kept = [...lines];
+		let body = fullBody(kept);
 		// Whole lines are dropped, never cut, so no HTML tag is left open.
-		return parts.length === 0 ? top : `${top}\n${parts.join("\n")}`;
+		while (kept.length > 1 && top.length + body.length + 1 > PROGRESS_MAX_CHARS) body = fullBody((kept = kept.slice(1)));
+		return body === "" ? top : `${top}\n${body}`;
 	}
-	const last = notes.at(-1);
+	const tools = lines.filter((line) => noteOf(line) === undefined).map((line) => `<code>${escapeHtml(line)}</code>`);
+	const last = lines.flatMap((line) => noteOf(line) ?? []).at(-1);
 	const tail = last === undefined ? "" : `\n${last}`;
-	if (tools.length === 0) return `${top}${tail}`;
-	let body = tools.join("\n");
-	const room = PROGRESS_MAX_CHARS - top.length - tail.length - 12;
-	while (body.length > room && body.includes("\n")) body = body.slice(body.indexOf("\n") + 1);
-	return `${top}\n<pre>${body.slice(0, room)}</pre>${tail}`;
+	while (tools.length > 1 && top.length + tools.join("\n").length + tail.length + 1 > PROGRESS_MAX_CHARS) tools.shift();
+	return tools.length === 0 ? `${top}${tail}` : `${top}\n${tools.join("\n")}${tail}`;
+}
+
+/** `full` lines: notes as they are, and each run of tool lines between them as one code block. */
+function fullBody(lines: readonly string[]): string {
+	const parts: string[] = [];
+	let run: string[] = [];
+	const flush = () => {
+		if (run.length > 0) parts.push(`<pre>${run.join("\n")}</pre>`);
+		run = [];
+	};
+	for (const line of lines) {
+		const note = noteOf(line);
+		if (note === undefined) run.push(escapeHtml(line));
+		else {
+			flush();
+			parts.push(note);
+		}
+	}
+	flush();
+	return parts.join("\n");
 }
