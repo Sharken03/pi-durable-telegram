@@ -3,6 +3,7 @@ import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx }
 import { appendTurn, compacted, withFallback, withoutCarry } from "../../channel/direct-carry.ts";
 import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
+import { type MemoryTask, queueMemory } from "../../channel/memory.ts";
 import { Notes, type NotesTask, notesLines, queueNoteTurn } from "../../channel/notes.ts";
 import { normalizeTopicName } from "../../channel/topic-names.ts";
 import { recordTurn, toolLines } from "../../channel/turns.ts";
@@ -233,6 +234,8 @@ export function createWorkerTask(deps: {
 	drafts?: boolean;
 	/** The topic's notebook reads each finished direct turn. */
 	notes?: NotesTask;
+	/** The topic's memory reads each recorded direct turn. */
+	memory?: MemoryTask;
 }) {
 	/**
 	 * Send or edit the worker's progress message and return the new checkpoint. A phone without `worker_progress` (an
@@ -599,6 +602,7 @@ export function createWorkerTask(deps: {
 								...(lines === undefined || lines.length === 0 ? {} : { tools: toolLines(lines) }),
 								source: "live",
 							});
+							if (deps.memory !== undefined) await queueMemory(tx, deps.memory, runtime.conversationId, runtime.now());
 						}
 						// Only while the topic still talks to this worker: /new or a new /direct choice has moved on.
 						if (settings.direct?.worker === task.input.worker) {

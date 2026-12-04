@@ -10,6 +10,7 @@ import type { TelegramPort } from "../telegram/port.ts";
 import { createRenameTopicTool } from "../telegram/rename-topic.ts";
 import { createSendFileTool } from "../telegram/send-file.ts";
 import { ChatSettings } from "./docs.ts";
+import type { MemoryTask } from "./memory.ts";
 import type { NotesTask } from "./notes.ts";
 import { createSearchChatsTool } from "./search-chats.ts";
 import { createSetProjectTool } from "./set-project.ts";
@@ -41,6 +42,8 @@ export function createTelegramExtension(options: {
 	harness: () => Harness;
 	/** Writes each direct topic's notebook from its finished turns. */
 	notes: NotesTask;
+	/** Writes each direct topic's memory from its recorded turns. */
+	memory: MemoryTask;
 }): Extension {
 	const sendFile = createSendFileTool({
 		port: options.port,
@@ -65,8 +68,10 @@ export function createTelegramExtension(options: {
 				rich: options.rich === true,
 				drafts: options.drafts !== false,
 				notes,
+				memory: options.memory,
 			}),
 			notes,
+			options.memory,
 		],
 		tools: [sendFile, renameTopic, createSetProjectTool({ phoneProjects: options.phoneProjects }),
 			createSearchChatsTool({ harness: options.harness }),

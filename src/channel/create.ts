@@ -25,6 +25,7 @@ import { ConversationDirectory, type StoredChoice } from "./conversations.ts";
 import { createDirectTask } from "./direct.ts";
 import { createTelegramExtension } from "./extension.ts";
 import { handleUpdate } from "./handlers.ts";
+import { createMemoryTask } from "./memory.ts";
 import { createNotesTask } from "./notes.ts";
 import { importNotes } from "./notes-import.ts";
 import { importTurns } from "./turns-import.ts";
@@ -168,6 +169,7 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 	const compactReport = createCompactReportTask(deps);
 	const direct = createDirectTask({ port: () => port, log, phoneProjects: options.phoneProjects });
 	const notes = createNotesTask({ models: options.models, model: options.model, port: () => port, log });
+	const memory = createMemoryTask({ models: options.models, model: options.model, log });
 	const stopImport = new AbortController();
 	const extension = createTelegramExtension({
 		deliver,
@@ -183,6 +185,7 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 		allowed: new Set(options.allowedUserIds),
 		topicNames: options.topicNames ?? "auto",
 		notes,
+		memory,
 		...(options.limits?.uploadBytes === undefined ? {} : { uploadLimit: options.limits.uploadBytes }),
 	});
 	const lifecycle = new Lifecycle({ options, catalog, log, onFatal, bot, port, deliver, compactReport, direct, hooks });
@@ -196,7 +199,7 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 			await lifecycle.start(opened, context, startOptions?.polling ?? true, plugins);
 			if (options.dataDir !== undefined) {
 				void importNotes(opened, options.dataDir, notes, log, withAbortSignal(stopImport.signal, BG));
-				void importTurns(opened, options.dataDir, log, withAbortSignal(stopImport.signal, BG));
+				void importTurns(opened, options.dataDir, log, withAbortSignal(stopImport.signal, BG), memory);
 			}
 		},
 		stop: () => {

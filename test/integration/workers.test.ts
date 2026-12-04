@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
 import { ChatMap, ChatSettings, chatKey, TopicNames } from "../../src/channel/docs.ts";
 import { Notes } from "../../src/channel/notes.ts";
+import { Memory } from "../../src/channel/memory.ts";
 import { type TurnData, TurnEntry } from "../../src/channel/turns.ts";
 import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpers/agent.ts";
 import { waitFor } from "../helpers/env.ts";
@@ -642,6 +643,8 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 		"each turn is kept whole as a tg.turn entry",
 	);
 	assert.ok(entries.filter((entry) => TurnEntry.is(entry)).every((entry) => entry.model === undefined), "the bot's model never reads them");
+	const memory = await t.agent.harness.snapshot(Memory, conversation, BG);
+	assert.ok(memory?.taskId !== undefined && (memory.due ?? 0) > Date.now(), "the topic's memory waits for the topic to go quiet");
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 30, "kun dansk"));
 	await waitFor(() => port.textsIn(CHAT).includes("↪ Added to the running turn."), { what: "the steer note" });
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/status"));

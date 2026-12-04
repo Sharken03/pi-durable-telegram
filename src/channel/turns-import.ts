@@ -3,6 +3,7 @@ import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { type ConversationId, defineDoc, type Harness } from "@earendil-works/pi-durable";
 import { errorSummary, type Logger } from "../runtime/log.ts";
+import { type MemoryTask, queueMemory } from "./memory.ts";
 import { recordTurn, type TurnData, toolLines } from "./turns.ts";
 
 /** The import directory, in the bot's data directory: one `<name>.json` per topic. */
@@ -26,9 +27,15 @@ type ImportFile = { conversation: number; turns: TurnData[] };
  * holds `{ conversation, turns: [TurnData] }`, oldest first, made by `ops/turns-export.py`. Each batch of turns goes
  * into the topic's conversation as `tg.turn` entries in one commit with the count of turns done, so a restart goes on
  * where it stopped and adds no turn twice. The file is deleted when all its turns are in. Errors are logged; the file
- * stays for the next start.
+ * stays for the next start. The topic's memory reads the turns once the import has been quiet for its wait.
  */
-export async function importTurns(harness: Harness, dataDir: string, log: Logger, context: Context): Promise<void> {
+export async function importTurns(
+	harness: Harness,
+	dataDir: string,
+	log: Logger,
+	context: Context,
+	memory?: MemoryTask,
+): Promise<void> {
 	const dir = join(dataDir, TURNS_IMPORT_DIR);
 	const names = await readdir(dir).catch(() => [] as string[]);
 	for (const name of names.filter((each) => each.endsWith(".json")).sort()) {
@@ -48,6 +55,7 @@ export async function importTurns(harness: Harness, dataDir: string, log: Logger
 				await harness.commit(async (tx) => {
 					for (const turn of batch) await recordTurn(tx, conversation, turn);
 					(await tx.doc(TurnsImported)).files[name] = next;
+					if (memory !== undefined) await queueMemory(tx, memory, conversation, Date.now());
 				}, context);
 				done = next;
 				if (context.abortSignal?.aborted === true) return;
