@@ -70,4 +70,6 @@ test("bot turns: each run in a topic is a tg.turn, the memory waits for it, and 
 	assert.ok(text.includes("Svar altid kort"));
 	assert.ok(text.includes("Spørgsmål 1 "), "the compacted turn the memory has not read is word for word");
 	assert.ok(!text.includes("Spørgsmål 3 "), "a kept turn is not in the summary");
+	const line = t.logs.find((each) => each.includes("compaction_summary"));
+	assert.match(line ?? "", / by=memory unread=1 /, "the log tells that the memory wrote the summary");
 });

@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { ConversationId, EntryId, EntryRecord } from "@earendil-works/pi-durable";
 import { EMPTY_NUDGE } from "../../src/agent/empty-answer.ts";
-import { type BotTurn, botTurn, memorySummary, OLDER_HEAD, SUMMARY_HEAD, UNREAD_CHARS } from "../../src/channel/bot-turns.ts";
+import {
+	type BotTurn,
+	botTurn,
+	type CompactionSummary,
+	memorySummary,
+	OLDER_HEAD,
+	SUMMARY_HEAD,
+	UNREAD_CHARS,
+} from "../../src/channel/bot-turns.ts";
 import type { MemoryDoc } from "../../src/channel/memory.ts";
 
 const CONVERSATION = 5 as ConversationId;
@@ -23,6 +31,7 @@ const turn = (id: number, from: number, to: number, q: string): BotTurn => ({
 	id,
 	turn: { at: 3_000 + id, q, a: `svar på ${q}`, model: "deepseek/deepseek-v4", source: "bot", from, to },
 });
+const text = (result: CompactionSummary) => (result.by === "memory" ? result.summary : undefined);
 const memory = (cursor: number): MemoryDoc => ({
 	items: [{ id: 1, kind: "rule", text: "Svar altid på dansk", date: "2026-12-04", source: 3 }],
 	nextId: 2,
@@ -56,7 +65,9 @@ test("botTurn: the user's messages without time stamps, the final answer, its mo
 test("memorySummary: the memory and the unread compacted turns stand in, when every compacted message is in a turn", () => {
 	const entries = [system(1), user(2, "a"), assistant(3, [{ type: "text", text: "svar på a" }]), user(5, "b"), assistant(6, [{ type: "text", text: "svar på b" }])];
 	const turns = [turn(4, 2, 3, "a"), turn(7, 5, 6, "b"), turn(10, 8, 9, "c")];
-	const summary = memorySummary(entries, 8, turns, memory(4));
+	const result = memorySummary(entries, 8, turns, memory(4));
+	assert.equal(result.by === "memory" && result.unread, 1);
+	const summary = text(result);
 	assert.ok(summary !== undefined);
 	assert.ok(summary.startsWith(SUMMARY_HEAD));
 	assert.match(summary, /\nMemory:\nRules \(the user's words\):\n- "Svar altid på dansk" \(2026-12-04, #3\)\n/);
@@ -65,22 +76,34 @@ test("memorySummary: the memory and the unread compacted turns stand in, when ev
 	assert.doesNotMatch(summary, /User:\na\n/, "a turn the memory has read is in the memory");
 	assert.doesNotMatch(summary, /User:\nc\n/, "a kept turn is not in the summary");
 
-	assert.equal(memorySummary(entries, 8, turns.slice(1), memory(4)), undefined, "a message in no turn: the model summarizes");
-	assert.equal(memorySummary(entries, 8, turns, { ...memory(4), items: [] }), undefined, "an empty memory: the model summarizes");
+	assert.deepEqual(
+		memorySummary(entries, 8, turns.slice(1), memory(4)),
+		{ by: "model", why: "unrecorded", entry: 2 },
+		"a message in no turn: the model summarizes",
+	);
+	assert.deepEqual(
+		memorySummary(entries, 8, turns, { ...memory(4), items: [] }),
+		{ by: "model", why: "no memory" },
+		"an empty memory: the model summarizes",
+	);
 	const long = (n: number) => Array.from({ length: n }, (_, i) => ({ ...turn(20 + i, 10 + i, 10 + i, "x"), turn: { ...turn(20 + i, 10 + i, 10 + i, "x").turn, a: "x".repeat(20_000) } }));
-	const some = memorySummary(entries, 100, [...turns.slice(0, 2), ...long(2)], memory(4));
+	const some = text(memorySummary(entries, 100, [...turns.slice(0, 2), ...long(2)], memory(4)));
 	assert.match(some ?? "", /\n… cut: 20000 characters; history_open 20\n/, "a cut turn names the bot's tool");
 	const all = [...turns.slice(0, 2), ...long(Math.ceil(UNREAD_CHARS / 8_000))];
-	assert.equal(memorySummary(entries, 100, all, memory(4)), undefined, "too many unread turns: the model summarizes");
+	assert.deepEqual(
+		memorySummary(entries, 100, all, memory(4)),
+		{ by: "model", why: "too many unread" },
+		"too many unread turns: the model summarizes",
+	);
 });
 
 test("memorySummary: a model's summary before the memory is carried on, once, under its own line", () => {
 	const turns = [turn(4, 2, 3, "a")];
-	const first = memorySummary([summaryEntry(1, "Tidligere: brugeren byggede X."), user(2, "a"), assistant(3, [])], 5, turns, memory(4));
+	const first = text(memorySummary([summaryEntry(1, "Tidligere: brugeren byggede X."), user(2, "a"), assistant(3, [])], 5, turns, memory(4)));
 	assert.ok(first?.endsWith(`\n${OLDER_HEAD}\nTidligere: brugeren byggede X.`));
-	const again = memorySummary([summaryEntry(1, first ?? ""), user(2, "a"), assistant(3, [])], 5, turns, memory(4));
+	const again = text(memorySummary([summaryEntry(1, first ?? ""), user(2, "a"), assistant(3, [])], 5, turns, memory(4)));
 	assert.equal(again?.split(OLDER_HEAD).length, 2, "the older summary is there once");
 	assert.ok(again?.endsWith(`\n${OLDER_HEAD}\nTidligere: brugeren byggede X.`));
-	const own = memorySummary([summaryEntry(1, `${SUMMARY_HEAD} x]\nMemory:\n- y`), user(2, "a"), assistant(3, [])], 5, turns, memory(4));
+	const own = text(memorySummary([summaryEntry(1, `${SUMMARY_HEAD} x]\nMemory:\n- y`), user(2, "a"), assistant(3, [])], 5, turns, memory(4)));
 	assert.ok(own !== undefined && !own.includes(OLDER_HEAD), "a summary the memory wrote is not carried on");
 });

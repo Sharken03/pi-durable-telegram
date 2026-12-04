@@ -71,7 +71,7 @@ export function createTelegramExtension(options: {
 			options.memory,
 			botTurn,
 		],
-		hooks: botTurnHooks(botTurn),
+		hooks: botTurnHooks(botTurn, options.log),
 		tools: [sendFile, renameTopic, createSetProjectTool({ phoneProjects: options.phoneProjects }),
 			createSearchChatsTool({ harness: options.harness }),
 		],

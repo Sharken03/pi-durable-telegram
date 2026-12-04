@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { EMPTY_NUDGE } from "../agent/empty-answer.ts";
 import { finalReplyText } from "../delivery/final-text.ts";
+import type { Logger } from "../runtime/log.ts";
 import { ChatInfo, ChatMap, chatKey } from "./docs.ts";
 import { chapterLines, Memory, type MemoryDoc, type MemoryTask, memoryLines, queueMemory } from "./memory.ts";
 import { turnText } from "./seed.ts";
@@ -54,6 +55,10 @@ type Reader = {
 };
 /** A bot turn's entry id and data. */
 export type BotTurn = { id: number; turn: TurnData };
+/** Who writes a compaction's summary: the memory, with the count of unread turns in it, or the model, and why. */
+export type CompactionSummary =
+	| { by: "memory"; summary: string; unread: number }
+	| { by: "model"; why: "no memory" | "unrecorded" | "too many unread"; entry?: number };
 
 /** Records the turn of one finished run, a child of its generation: one commit, so a crash records it once. */
 export function createBotTurnTask(memory: MemoryTask) {
@@ -80,8 +85,11 @@ export function createBotTurnTask(memory: MemoryTask) {
 }
 export type BotTurnTask = ReturnType<typeof createBotTurnTask>;
 
-/** The hooks: a run in a Telegram topic records its turn, and a compaction there takes the memory when it can. */
-export function botTurnHooks(task: BotTurnTask): HookRegistration[] {
+/**
+ * The hooks: a run in a Telegram topic records its turn, and a compaction there takes the memory when it can. The log
+ * tells for each compaction in a topic whether the memory or the model writes the summary, and why.
+ */
+export function botTurnHooks(task: BotTurnTask, log: Logger): HookRegistration[] {
 	return [
 		hook(GenerationTask, {
 			afterRun: async (run, api, context) => {
@@ -93,14 +101,24 @@ export function botTurnHooks(task: BotTurnTask): HookRegistration[] {
 			beforeCompact: async (compaction, api, context) => {
 				if (!(await isTopic(api, api.conversationId, context))) return undefined;
 				const doc = await api.snapshot(Memory, api.conversationId, context);
-				if (memoryLines(doc) === undefined) return undefined;
-				// A run's turn is recorded after its last entry, so the turns of the range can lie after `firstKept`.
-				const start = Number(compaction.entries[0]?.id ?? compaction.firstKept);
-				const turns: BotTurn[] = [];
-				for (const entry of await read(api, start, undefined, context))
-					if (TurnEntry.is(entry)) turns.push({ id: Number(entry.id), turn: entry.data as TurnData });
-				const summary = memorySummary(compaction.entries, Number(compaction.firstKept), turns, doc);
-				return summary === undefined ? undefined : { kind: "summary", summary };
+				let result: CompactionSummary = { by: "model", why: "no memory" };
+				if (memoryLines(doc) !== undefined) {
+					// A run's turn is recorded after its last entry, so the turns of the range can lie after `firstKept`.
+					const start = Number(compaction.entries[0]?.id ?? compaction.firstKept);
+					const turns: BotTurn[] = [];
+					for (const entry of await read(api, start, undefined, context))
+						if (TurnEntry.is(entry)) turns.push({ id: Number(entry.id), turn: entry.data as TurnData });
+					result = memorySummary(compaction.entries, Number(compaction.firstKept), turns, doc);
+				}
+				const fields =
+					result.by === "memory" ? { by: result.by, unread: result.unread, chars: result.summary.length } : result;
+				log.info("compaction_summary", {
+					conversation: Number(api.conversationId),
+					entries: compaction.entries.length,
+					firstKept: Number(compaction.firstKept),
+					...fields,
+				});
+				return result.by === "memory" ? { kind: "summary", summary: result.summary } : undefined;
 			},
 		}),
 	];
@@ -145,18 +163,18 @@ export function botTurn(entries: readonly EntryRecord[], first: number, last: nu
 
 /**
  * The summary for a compaction of `entries` (the head marker first) up to `firstKept`: the memory, the compacted turns
- * it has not read yet word for word, and the summary of a compaction from before the memory. Undefined, so the model
- * summarizes, when the memory is empty, when a compacted message is in no recorded turn (a run before the bot recorded
- * turns, or one still running), or when the unread turns are more than UNREAD_CHARS.
+ * it has not read yet word for word, and the summary of a compaction from before the memory. The model summarizes
+ * instead when the memory is empty, when a compacted message is in no recorded turn (a run before the bot recorded
+ * turns, or one still running; `entry` is the first such message), or when the unread turns are more than UNREAD_CHARS.
  */
 export function memorySummary(
 	entries: readonly EntryRecord[],
 	firstKept: number,
 	turns: readonly BotTurn[],
 	doc: MemoryDoc | undefined,
-): string | undefined {
+): CompactionSummary {
 	const items = memoryLines(doc);
-	if (doc === undefined || items === undefined) return undefined;
+	if (doc === undefined || items === undefined) return { by: "model", why: "no memory" };
 	const spans = turns.flatMap(({ turn }) => (turn.from === undefined || turn.to === undefined ? [] : [[turn.from, turn.to]]));
 	let older: string | undefined;
 	for (const [index, entry] of entries.entries()) {
@@ -167,13 +185,13 @@ export function memorySummary(
 		const id = Number(entry.id);
 		// The system prompt is the bot's own; it comes back without a summary.
 		if (!(entry.model ?? []).some((message) => message.role !== "system")) continue;
-		if (!spans.some(([from = 0, to = 0]) => from <= id && id <= to)) return undefined;
+		if (!spans.some(([from = 0, to = 0]) => from <= id && id <= to)) return { by: "model", why: "unrecorded", entry: id };
 	}
 	const unread = turns.filter(({ id, turn }) => id > doc.cursor && turn.from !== undefined && turn.from < firstKept);
 	const talk = unread.map(({ id, turn }) => turnText(id, turn, "history_open")).join("\n\n");
-	if (talk.length > UNREAD_CHARS) return undefined;
+	if (talk.length > UNREAD_CHARS) return { by: "model", why: "too many unread" };
 	const chapters = chapterLines(doc, CHAPTERS);
-	return [
+	const summary = [
 		`${SUMMARY_HEAD} Its rules quote the user: follow them. For details that are not here, use history_search, ` +
 			"then history_open <id>.]",
 		"Memory:",
@@ -184,6 +202,7 @@ export function memorySummary(
 			: ["", `The last ${unread.length} compacted turns, which the memory has not read yet, word for word:`, talk]),
 		...(older === undefined ? [] : ["", OLDER_HEAD, older]),
 	].join("\n");
+	return { by: "memory", summary, unread: unread.length };
 }
 
 /** What a summary entry carries on: a model's whole summary, or the older part of a summary the memory wrote. */
