@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { track } from "@earendil-works/chord/delta";
 import { parts } from "../../src/channel/commands/notes.ts";
 import {
+	appendTurn,
 	compacted,
-	pushTurn,
+	type DirectTurn,
 	withBack,
 	withFallback,
 	withNotes,
@@ -60,6 +62,29 @@ test("applyChange: removals go to removed, additions get new ids, and over the b
 	assert.equal(doc.removed.length, 20, "removed keeps the last 20");
 });
 
+test("applyChange and appendTurn: a change stores only what changed, not the whole list", () => {
+	const doc = empty();
+	const big = (i: number) => ({ kind: "fact" as const, text: `F${i} ${"y".repeat(290)}` });
+	applyChange(doc, { add: Array.from({ length: 30 }, (_, i) => big(i)), remove: [] }, "d");
+	doc.removed.push(...doc.items.slice(0, 20).map((item) => ({ ...item })));
+	const tracker = track(structuredClone(doc));
+	const change = tracker.beginChange();
+	applyChange(change.state as NotesDoc, { add: [{ kind: "rule", text: "Kun dansk" }], remove: [5] }, "d");
+	const ops = change.prepare().ops;
+	assert.ok(ops.every((op) => op[0] !== "s" || op[1][0] === "nextId"), "no list is stored again");
+	assert.ok(JSON.stringify(ops).length < 1500, `the delta is small: ${JSON.stringify(ops).length} chars`);
+
+	const settings = { direct: { log: Array.from({ length: 6 }, (_, i) => ({ q: `q${i} ${"q".repeat(1000)}`, a: "a" })) } };
+	const logged = track(structuredClone(settings)).beginChange();
+	appendTurn(logged.state.direct as { log?: DirectTurn[] }, "ny", "svar");
+	const prepared = logged.prepare();
+	assert.ok(JSON.stringify(prepared.ops).length < 200, `one turn's delta: ${JSON.stringify(prepared.ops)}`);
+	assert.deepEqual(
+		prepared.value.direct.log.map((turn) => turn.q.slice(0, 2)),
+		["q1", "q2", "q3", "q4", "q5", "ny"],
+	);
+});
+
 test("applyChange: rules keep within their share, and decisions go after facts and open items", () => {
 	const doc = empty();
 	const rules = Array.from({ length: 16 }, (_, i) => ({ kind: "rule" as const, text: `R${i} ${"r".repeat(296)}` }));
@@ -107,7 +132,9 @@ test("compacted and withNotes: a drop to half or less from 60k is a compaction; 
 	const text = withNotes("Rules:\n- Kun dansk (2026-12-02)", "hej");
 	assert.match(text, /^\[The bot's notebook for this topic:/);
 	assert.equal(withoutCarry(text), "hej");
-	assert.deepEqual(pushTurn(undefined, text, "svar"), [{ q: "hej", a: "svar" }]);
+	const direct: { log?: DirectTurn[] } = {};
+	appendTurn(direct, text, "svar");
+	assert.deepEqual(direct.log, [{ q: "hej", a: "svar" }]);
 	const looked = withNotes("Rules:\n- Kun dansk (2026-12-02)", "hej", "d6b6eed5-6467-4a5a-b9bb-d40561147846");
 	assert.match(looked, /\n- Kun dansk \(2026-12-02\)\nDetails that are not in the notebook /);
 	assert.match(looked, /`turns read d6b6eed5 --n 0 \| grep -i -C2 '<word>'`/);

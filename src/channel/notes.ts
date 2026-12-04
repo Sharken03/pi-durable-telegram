@@ -339,25 +339,34 @@ export function applyChange(
 	change: NoteChange,
 	date: string,
 ): { added: number; removed: number; trimmed: number } {
+	// Every change is a splice or a push on the stored arrays: the document's delta then holds only the items that
+	// changed, not the whole notebook.
 	const gone = new Set(change.remove);
-	const removed = doc.items.filter((item) => gone.has(item.id));
-	doc.items = doc.items.filter((item) => !gone.has(item.id));
+	const removed: NoteItem[] = [];
+	const take = (index: number) => {
+		const [item] = doc.items.splice(index, 1);
+		if (item !== undefined) removed.push({ ...item });
+	};
+	for (let index = 0; index < doc.items.length; ) {
+		if (gone.has(doc.items[index]?.id ?? -1)) take(index);
+		else index++;
+	}
 	for (const add of change.add) doc.items.push({ id: doc.nextId++, kind: add.kind, text: add.text, date });
 	let trimmed = 0;
 	while (used(doc.items.filter((item) => item.kind === "rule")) > RULE_CHARS) {
-		const index = doc.items.findIndex((item) => item.kind === "rule");
-		removed.push(...doc.items.splice(index, 1));
+		take(doc.items.findIndex((item) => item.kind === "rule"));
 		trimmed++;
 	}
 	for (const kind of ["fact", "open", "decision"] as const) {
 		while (used(doc.items) > BUDGET_CHARS) {
 			const index = doc.items.findIndex((item) => item.kind === kind);
 			if (index < 0) break;
-			removed.push(...doc.items.splice(index, 1));
+			take(index);
 			trimmed++;
 		}
 	}
-	doc.removed = [...doc.removed, ...removed].slice(-REMOVED_KEEP);
+	doc.removed.push(...removed);
+	if (doc.removed.length > REMOVED_KEEP) doc.removed.splice(0, doc.removed.length - REMOVED_KEEP);
 	return { added: change.add.length, removed: change.remove.length, trimmed };
 }
 

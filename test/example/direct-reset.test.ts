@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { pushTurn, withCarry, withoutCarry, withReset } from "../../src/channel/direct-carry.ts";
+import { appendTurn, type DirectTurn, withCarry, withoutCarry, withReset } from "../../src/channel/direct-carry.ts";
 import { IDLE_RESET_MS, idleReset, RESET_MIN_CONTEXT } from "../../src/channel/direct.ts";
 import type { DirectMode } from "../../src/channel/docs.ts";
 
@@ -33,8 +33,9 @@ test("idle reset: the stored turn end and context when the phone no longer knows
 });
 
 test("reset block: the old session, how to read it, the last four turns, then the message; the log strips it", () => {
-	let log = pushTurn(undefined, "q1", "a1");
-	for (const n of [2, 3, 4, 5]) log = pushTurn(log, `q${n}`, `a${n}`);
+	const direct: { log?: DirectTurn[] } = {};
+	for (const n of [1, 2, 3, 4, 5]) appendTurn(direct, `q${n}`, `a${n}`);
+	const log = direct.log;
 	const text = withReset({ session: "abcdef12-3456", idleMin: 75, context: 123_456 }, log, "Hej igen");
 	assert.ok(text.startsWith("[New Claude Code session. This topic's previous session (abcdef12-3456) was idle for 75 min with 123k"));
 	assert.ok(text.includes("`turns read abcdef12`"));
@@ -42,5 +43,7 @@ test("reset block: the old session, how to read it, the last four turns, then th
 	assert.ok(text.endsWith("[The user's new message:]\nHej igen"));
 	assert.equal(withoutCarry(text), "Hej igen");
 	assert.equal(withoutCarry(withReset({ session: "s", idleMin: 61, context: 50_000 }, log, withCarry(["User: x"], "Hej"))), "Hej");
-	assert.deepEqual(pushTurn(undefined, text, "svar"), [{ q: "Hej igen", a: "svar" }]);
+	const fresh: { log?: DirectTurn[] } = {};
+	appendTurn(fresh, text, "svar");
+	assert.deepEqual(fresh.log, [{ q: "Hej igen", a: "svar" }]);
 });

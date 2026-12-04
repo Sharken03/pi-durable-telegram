@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT as BG, type Context } from "@earendil-works/chord/context";
 import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
-import { compacted, pushTurn, withFallback, withoutCarry } from "../../channel/direct-carry.ts";
+import { appendTurn, compacted, withFallback, withoutCarry } from "../../channel/direct-carry.ts";
 import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
 import { Notes, type NotesTask, notesLines, queueNoteTurn } from "../../channel/notes.ts";
@@ -578,7 +578,7 @@ export function createWorkerTask(deps: {
 							if (account !== undefined && CLAUDE_ACCOUNTS.has(account)) settings.direct.account = account;
 							// The bot's model reads these turns after /direct off.
 							if (answer !== undefined && trouble(status?.status) === undefined) {
-								settings.direct.log = pushTurn(settings.direct.log, entry.task, answer);
+								appendTurn(settings.direct, entry.task, answer);
 								if (!claude && settings.direct.fallback !== undefined) settings.direct.fallback.turns++;
 								if (deps.notes !== undefined) {
 									const turn = { q: withoutCarry(entry.task), a: answer };

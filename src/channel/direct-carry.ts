@@ -26,9 +26,18 @@ function cut(text: string): string {
 	return clean.length <= TURN_CHARS ? clean : `${clean.slice(0, TURN_CHARS)} …`;
 }
 
-/** The log with one more turn, keeping the newest LOG_TURNS. */
-export function pushTurn(log: readonly DirectTurn[] | undefined, q: string, a: string): DirectTurn[] {
-	return [...(log ?? []), { q: cut(withoutCarry(q)), a: cut(a) }].slice(-LOG_TURNS);
+/**
+ * Add a turn to a stored log in place, keeping the newest LOG_TURNS: a push and a splice, so the document's delta
+ * holds the new turn only, not the whole log again.
+ */
+export function appendTurn(holder: { log?: DirectTurn[] }, q: string, a: string): void {
+	const turn = { q: cut(withoutCarry(q)), a: cut(a) };
+	if (holder.log === undefined) {
+		holder.log = [turn];
+		return;
+	}
+	holder.log.push(turn);
+	if (holder.log.length > LOG_TURNS) holder.log.splice(0, holder.log.length - LOG_TURNS);
 }
 
 /** A message for Claude Code without the carried-over blocks (the reset block, the bot's talk) in front of it. */
