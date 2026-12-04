@@ -127,3 +127,29 @@ test("stray topic: New topic handles the messages where they are; a named new to
 	const sent = port.calls.filter((call) => call.method === "sendMessage" && call.text?.startsWith("New topic."));
 	assert.equal(sent.length, 1, "only the stray topic got a prompt");
 });
+
+test("stray topic: More topics shows every topic in the same prompt, and an older one can be chosen", async () => {
+	const { t, port } = await setup();
+	const names = ["Varmehub", "Indkøb", "Julegaver", "Bil", "Spotify"];
+	for (const [index, name] of names.entries()) {
+		await created(t, HEAT + index, name, false);
+		await ask(t, port, HEAT + index, 2 + index, `spørgsmål ${index}`);
+	}
+
+	await created(t, STRAY, "Hvad med radiatoren...", true);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 20, "Hvad med radiatoren", { threadId: STRAY }));
+	const prompt = await waitFor(() => prompts(port)[0], { what: "the prompt" });
+	assert.deepEqual(labels(prompt), ["Spotify", "Bil", "Julegaver", "More topics…", "New topic"]);
+
+	await t.agent.channel.handleUpdate(callbackUpdate(CHAT, prompt.id, `mv:${STRAY}:more`, { threadId: STRAY }));
+	const rows = (port.messages.get(prompt.id)?.buttons ?? []).map((row) => row.map((button) => button.text));
+	assert.deepEqual(rows, [["Spotify", "Bil"], ["Julegaver", "Indkøb"], ["Varmehub"], ["New topic"]], "all topics, two in a row");
+	assert.equal(prompts(port).length, 1, "the same prompt, not a new one");
+
+	const varmehub = port.messages.get(prompt.id)?.buttons?.[2]?.[0]?.data ?? "";
+	assert.equal(varmehub, `mv:${STRAY}:${HEAT}`);
+	await t.agent.channel.handleUpdate(callbackUpdate(CHAT, prompt.id, varmehub, { threadId: STRAY }));
+	const moved = await waitFor(() => port.created(CHAT).find((m) => m.text === "Svar: Hvad med radiatoren"), { what: "answer" });
+	assert.equal(moved.threadId, HEAT);
+	assert.deepEqual(port.deletedTopics, [{ chatId: CHAT, threadId: STRAY }]);
+});

@@ -28,12 +28,19 @@ export const StrayTopics = defineDoc<{ topics: Record<string, StrayTopic> }>({
 	initial: () => ({ topics: {} }),
 });
 
-/** Callback data of a choice: `mv:<new topic>:<target topic>`; target 0 keeps the messages in the new topic. */
+/**
+ * Callback data of a choice: `mv:<new topic>:<target topic>`; target 0 keeps the messages in the new topic, and
+ * `more` shows all of the chat's other topics in the same prompt.
+ */
 export const STRAY_DATA = "mv:";
+const MORE = "more";
 const CHOICES = 3;
+/** Topic buttons in each row once the prompt shows all topics. */
+const ALL_PER_ROW = 2;
 const LABEL_CHARS = 40;
 const PROMPT = "New topic. Does this message belong in one of these topics? It waits for your choice.";
 const STAY_LABEL = "New topic";
+const MORE_LABEL = "More topics…";
 
 /** Handles one message in its chat or topic, as if it came now: `route` in handlers.ts. */
 export type RouteMessage = (rt: ChannelRuntime, message: Message, updateId: number) => Promise<void>;
@@ -71,12 +78,12 @@ export async function parkInNewTopic(rt: ChannelRuntime, message: Message, updat
 		topics[key] ??= { chatId, threadId, messages: [] };
 		topics[key].messages.push({ updateId, message: stored });
 	}, BG);
-	const buttons: InlineButton[][] = [
-		...targets.map((target) => [{ text: label(target.name), data: `${STRAY_DATA}${threadId}:${target.threadId}` }]),
-		[{ text: STAY_LABEL, data: `${STRAY_DATA}${threadId}:0` }],
-	];
 	try {
-		const promptId = await rt.port.sendMessage(chatId, PROMPT, { threadId, replyTo: message.message_id, buttons });
+		const promptId = await rt.port.sendMessage(chatId, PROMPT, {
+			threadId,
+			replyTo: message.message_id,
+			buttons: promptButtons(threadId, targets, false),
+		});
 		await rt.harness.commit(async (tx) => {
 			const topic = (await tx.doc(StrayTopics)).topics[key];
 			if (topic !== undefined) topic.promptId = promptId;
@@ -90,18 +97,29 @@ export async function parkInNewTopic(rt: ChannelRuntime, message: Message, updat
 
 /**
  * The user's choice: forward the waiting messages to the chosen topic, handle them there and delete the new topic;
- * or handle them in the new topic. A second tap finds nothing left and does nothing. When a forward fails, the
- * messages stay in the new topic.
+ * or handle them in the new topic; or show all topics to choose from. A second tap finds nothing left and does
+ * nothing. When a forward fails, the messages stay in the new topic.
  */
 export async function strayTap(rt: ChannelRuntime, query: CallbackQuery, route: RouteMessage): Promise<void> {
 	await rt.port.answerCallbackQuery(query.id).catch((error: unknown) => {
 		rt.log.debug("callback_answer_failed", telegramErrorSummary(error));
 	});
 	const prompt = query.message;
-	const [threadId, target] = (query.data ?? "").slice(STRAY_DATA.length).split(":").map(Number);
-	if (prompt === undefined || threadId === undefined || target === undefined || !(threadId > 0)) return;
+	const [thread, choice] = (query.data ?? "").slice(STRAY_DATA.length).split(":");
+	const threadId = Number(thread);
+	const target = Number(choice);
+	if (prompt === undefined || !(threadId > 0)) return;
 	const chatId = prompt.chat.id;
 	const key = chatKey(chatId, threadId);
+	if (choice === MORE) {
+		if ((await rt.harness.snapshot(StrayTopics, BG))?.topics[key] === undefined) return;
+		const buttons = promptButtons(threadId, await recentTopics(rt, chatId, threadId), true);
+		await rt.port
+			.editMessageText(chatId, prompt.message_id, PROMPT, { buttons })
+			.catch((error: unknown) => rt.log.debug("stray_prompt_edit_failed", telegramErrorSummary(error)));
+		return;
+	}
+	if (!(target >= 0)) return;
 	const topic = await rt.harness.commit(async (tx) => {
 		const topics = (await tx.doc(StrayTopics)).topics;
 		const found = topics[key];
@@ -176,6 +194,24 @@ async function removeTopic(
 	}
 }
 
+/**
+ * The prompt's buttons: the CHOICES most recently used topics, one in each row, and "More topics…" when there are
+ * more; or, with `all`, every topic, ALL_PER_ROW in each row. "New topic" is last.
+ */
+function promptButtons(threadId: number, targets: readonly Target[], all: boolean): InlineButton[][] {
+	const button = (target: Target) => ({ text: label(target.name), data: `${STRAY_DATA}${threadId}:${target.threadId}` });
+	const rows: InlineButton[][] = [];
+	if (all) {
+		for (let at = 0; at < targets.length; at += ALL_PER_ROW)
+			rows.push(targets.slice(at, at + ALL_PER_ROW).map(button));
+	} else {
+		rows.push(...targets.slice(0, CHOICES).map((target) => [button(target)]));
+		if (targets.length > CHOICES) rows.push([{ text: MORE_LABEL, data: `${STRAY_DATA}${threadId}:${MORE}` }]);
+	}
+	rows.push([{ text: STAY_LABEL, data: `${STRAY_DATA}${threadId}:0` }]);
+	return rows;
+}
+
 /** The chat's other topics that have a conversation, the most recently used first. */
 async function recentTopics(rt: ChannelRuntime, chatId: number, except: number): Promise<Target[]> {
 	const map = (await rt.harness.snapshot(ChatMap, BG))?.chats ?? {};
@@ -191,10 +227,7 @@ async function recentTopics(rt: ChannelRuntime, chatId: number, except: number):
 		if (last === undefined) continue;
 		found.push({ threadId, name: names[key]?.name ?? `Topic ${threadId}`, last: Number(last.id) });
 	}
-	return found
-		.sort((a, b) => b.last - a.last)
-		.slice(0, CHOICES)
-		.map(({ threadId, name }) => ({ threadId, name }));
+	return found.sort((a, b) => b.last - a.last).map(({ threadId, name }) => ({ threadId, name }));
 }
 
 function label(name: string): string {
