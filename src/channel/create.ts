@@ -26,8 +26,6 @@ import { createDirectTask } from "./direct.ts";
 import { createTelegramExtension } from "./extension.ts";
 import { handleUpdate } from "./handlers.ts";
 import { createMemoryTask } from "./memory.ts";
-import { createNotesTask } from "./notes.ts";
-import { importNotes } from "./notes-import.ts";
 import { importTurns } from "./turns-import.ts";
 import { ChannelHookSet } from "./hooks.ts";
 import type { ChannelRuntime } from "./scope.ts";
@@ -64,7 +62,7 @@ export type TelegramChannelOptions = {
 	readonly limits?: { readonly downloadBytes?: number; readonly uploadBytes?: number };
 	/** Used by /status for the context window and auth state. */
 	readonly models?: Models;
-	/** The bot's data directory: old turns for the notebooks wait in its `notes-import/`. */
+	/** The bot's data directory: old turns for the turns import wait in it. */
 	readonly dataDir?: string;
 	/** PI_CONTEXT_CAP: context use is shown against it when it is below the model's window. */
 	readonly contextCap?: number;
@@ -168,7 +166,6 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 	const deliver = createDeliverTask(deps);
 	const compactReport = createCompactReportTask(deps);
 	const direct = createDirectTask({ port: () => port, log, phoneProjects: options.phoneProjects });
-	const notes = createNotesTask({ models: options.models, model: options.model, port: () => port, log });
 	const memory = createMemoryTask({ models: options.models, model: options.model, log });
 	const stopImport = new AbortController();
 	const extension = createTelegramExtension({
@@ -184,7 +181,6 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 		harness: deps.harness,
 		allowed: new Set(options.allowedUserIds),
 		topicNames: options.topicNames ?? "auto",
-		notes,
 		memory,
 		...(options.limits?.uploadBytes === undefined ? {} : { uploadLimit: options.limits.uploadBytes }),
 	});
@@ -210,7 +206,6 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 			const plugins = startOptions?.plugins ?? { loaded: [], problems: [] };
 			await lifecycle.start(opened, context, startOptions?.polling ?? true, plugins);
 			if (options.dataDir !== undefined) {
-				void importNotes(opened, options.dataDir, notes, log, withAbortSignal(stopImport.signal, BG));
 				void importTurns(opened, options.dataDir, log, withAbortSignal(stopImport.signal, BG), memory);
 			}
 		},
