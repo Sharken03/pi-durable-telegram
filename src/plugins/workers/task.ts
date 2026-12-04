@@ -655,7 +655,11 @@ export function createWorkerTask(deps: {
 							if (moved !== undefined) {
 								settings.direct.worker = moved.id;
 								if (isClaude(moved.model)) settings.direct.account = moved.model.split("/", 1)[0] ?? "claude";
-								else settings.direct.fallback = { model: moved.model, turns: settings.direct.fallback?.turns ?? 0 };
+								else {
+									settings.direct.fallback = { model: moved.model, turns: settings.direct.fallback?.turns ?? 0 };
+									// Claude's context compared with the stand-in's would look like a compaction (see direct.ts).
+									delete settings.direct.context;
+								}
 								await watchIn(tx, runtime.registry, runtime.conversationId, {
 									worker: moved.id,
 									task: entry.task,

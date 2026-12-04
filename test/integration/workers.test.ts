@@ -1054,6 +1054,7 @@ test("direct fallback: with no Claude account with room the next free model answ
 					model: pi ? "deepseek/deepseek-flash" : "claude/opus",
 					session: pi ? "pi-session" : SESSION,
 					effort: pi ? undefined : "high",
+					usage: { used: pi ? 20_000 : 150_000 },
 				};
 			},
 			agent_result: (args) =>
@@ -1090,6 +1091,8 @@ test("direct fallback: with no Claude account with room the next free model answ
 	let now = await waitFor(async () => ((await direct())?.fallback?.turns === 1 ? await direct() : undefined));
 	assert.equal(now?.session, SESSION, "the topic keeps Claude's session");
 	assert.equal(now?.account, "claude");
+	assert.equal(now?.notes, undefined, "the stand-in's small context after Claude's large one is no compaction");
+	assert.equal(now?.context, 20_000);
 
 	// Still no room: Claude is tried first, then the stand-in goes on.
 	piAnswer = "DeepSeek 2";

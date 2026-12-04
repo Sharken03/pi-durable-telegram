@@ -420,6 +420,9 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 							delete doc.direct.cold;
 							const account = done.model?.split("/", 1)[0];
 							if (account !== undefined && isClaude(done.model)) doc.direct.account = account;
+							// The stored context is the other model's: compared with this one's, it would look like a compaction
+							// and send the notebook again, which the stand-in's seed (or Claude's own session) already holds.
+							if (done.fallback !== undefined) delete doc.direct.context;
 							// A new stand-in after the old one was lost keeps the count of turns Claude missed.
 							if (typeof done.fallback === "string")
 								doc.direct.fallback = { model: done.fallback, turns: doc.direct.fallback?.turns ?? 0 };
