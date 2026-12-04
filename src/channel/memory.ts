@@ -52,7 +52,8 @@ export const Memory = defineDoc<MemoryDoc>({
 	checkpointWhen: () => false,
 	scope: "conversation",
 	history: "rewindable",
-	fork: "inherit",
+	// A fork of the topic gets the memory as it was at the fork's entry.
+	fork: "asOf",
 	initial: () => ({ items: [], nextId: 1, removed: [], chapters: [], cursor: 0 }),
 });
 
