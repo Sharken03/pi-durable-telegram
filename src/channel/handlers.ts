@@ -44,6 +44,7 @@ import { draftScope } from "./draft-stop.ts";
 import { admit, type DuplicateReason, knownAs } from "./intake.ts";
 import { forwardMarker } from "./provenance.ts";
 import { type ChannelRuntime, type MessageScope, reply } from "./scope.ts";
+import { isStrayData, parkInNewTopic, strayTap } from "./stray-topics.ts";
 import { handleTap } from "./tap.ts";
 import { withTimeStamp } from "./time-stamp.ts";
 import { rememberTopicName } from "./topic-names.ts";
@@ -52,7 +53,8 @@ const MB = 1024 * 1024;
 
 /**
  * Handle one update: access gate, then a button tap, or a duplicate check and a command, text, attachment or voice
- * path that ends by admitting a delivery task. A draft's stop button runs /stop. Whatever an allowed user sends reaches the model: a file is saved and named, anything
+ * path that ends by admitting a delivery task. A message in a new topic from the main view waits for the user to pick
+ * its topic (stray-topics.ts). A draft's stop button runs /stop. Whatever an allowed user sends reaches the model: a file is saved and named, anything
  * else is described; the model decides what to do with it. Never awaits a model run; long commands run detached.
  * Never throws.
  */
@@ -71,15 +73,24 @@ async function route(rt: ChannelRuntime, update: Update): Promise<void> {
 		rt.log.info("update_ignored", access.fields);
 		return;
 	}
-	if (update.callback_query !== undefined) return handleTap(rt, update.callback_query);
+	if (update.callback_query !== undefined) {
+		if (isStrayData(update.callback_query.data)) return strayTap(rt, update.callback_query, routeMessage);
+		return handleTap(rt, update.callback_query);
+	}
 	if (update.stopped_message_generation !== undefined) {
 		const draft = update.stopped_message_generation;
 		return stopFromDraft(rt, access.chatId, draft.draft_id, update.update_id);
 	}
 	const message = update.message as Message;
 	if (isTopicServiceOnly(message)) return rememberTopicName(rt.harness, message, BG);
-	const scope = await scopeFor(rt, message, update.update_id);
-	const reason = await knownAs(rt.harness, scope.conversation, scope.key, update.update_id, BG);
+	if (await parkInNewTopic(rt, message, update.update_id)) return;
+	await routeMessage(rt, message, update.update_id);
+}
+
+/** Handle one message in its chat or topic: its conversation, the duplicate check, then its kind's handler. */
+async function routeMessage(rt: ChannelRuntime, message: Message, updateId: number): Promise<void> {
+	const scope = await scopeFor(rt, message, updateId);
+	const reason = await knownAs(rt.harness, scope.conversation, scope.key, updateId, BG);
 	if (reason !== undefined) return logDuplicate(scope, reason);
 	await dispatch(scope);
 }

@@ -48,6 +48,16 @@ export interface TelegramPort {
 	removeButtons(chatId: number, messageId: number, signal?: AbortSignal): Promise<void>;
 	/** Rename this topic; optional for transports that do not support topic management. */
 	renameTopic?(chatId: number, threadId: number, name: string, signal?: AbortSignal): Promise<void>;
+	/** Delete a topic of a private chat with all its messages; optional like `renameTopic`. */
+	deleteTopic?(chatId: number, threadId: number, signal?: AbortSignal): Promise<void>;
+	/** Forward a message of `fromChatId` into a topic of `chatId`; the forward's message id. Optional. */
+	forwardMessage?(
+		chatId: number,
+		fromChatId: number,
+		messageId: number,
+		threadId?: number,
+		signal?: AbortSignal,
+	): Promise<number>;
 	/** Show or update the ephemeral rich draft `draftId` (private chats), without a stop button. */
 	sendDraft(chatId: number, draftId: number, markdown: string, signal?: AbortSignal, threadId?: number): Promise<void>;
 	/** Stop the loading state of a tapped inline button. */

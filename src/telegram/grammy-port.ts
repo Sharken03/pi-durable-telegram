@@ -61,6 +61,16 @@ export function createGrammyPort(options: GrammyPortOptions): TelegramPort {
 					return;
 				throw error;
 			}),
+		deleteTopic: (chatId, threadId, signal) =>
+			guard("deleteForumTopic", async () => {
+				await api.deleteForumTopic(chatId, threadId, gs(signal));
+			}),
+		forwardMessage: (chatId, fromChatId, messageId, threadId, signal) =>
+			guard(
+				"forwardMessage",
+				async () =>
+					(await api.forwardMessage(chatId, fromChatId, messageId, threadExtra(threadId), gs(signal))).message_id,
+			),
 		sendDraft: (chatId, draftId, markdown, signal, threadId) =>
 			guard("sendRichMessageDraft", async () => {
 				// No stop button: the Telegram app kept showing it in place of the send button long after the answer came.

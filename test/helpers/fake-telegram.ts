@@ -45,6 +45,7 @@ export class FakeTelegram implements TelegramPort {
 	/** Draft frames shown, in order, per chat. */
 	readonly drafts: { chatId: number; threadId?: number; draftId: number; markdown: string }[] = [];
 	readonly renamedTopics: { chatId: number; threadId: number; name: string }[] = [];
+	readonly deletedTopics: { chatId: number; threadId: number }[] = [];
 	readonly answeredQueries: string[] = [];
 	commands: readonly BotCommandSpec[] = [];
 	#nextId = 1000;
@@ -143,6 +144,35 @@ export class FakeTelegram implements TelegramPort {
 	async renameTopic(chatId: number, threadId: number, name: string, signal?: AbortSignal): Promise<void> {
 		await this.#enter({ method: "renameTopic", chatId, threadId, text: name }, signal);
 		this.renamedTopics.push({ chatId, threadId, name });
+	}
+
+	/** Deletes a message the bot sent; the user's messages are not kept, so deleting one only records the call. */
+	async deleteMessage(chatId: number, messageId: number, signal?: AbortSignal): Promise<void> {
+		await this.#enter({ method: "deleteMessage", chatId, messageId }, signal);
+		if (this.messages.get(messageId)?.chatId === chatId) this.messages.delete(messageId);
+	}
+
+	/** Deletes the topic's messages that the fake knows. */
+	async deleteTopic(chatId: number, threadId: number, signal?: AbortSignal): Promise<void> {
+		await this.#enter({ method: "deleteTopic", chatId, threadId }, signal);
+		this.deletedTopics.push({ chatId, threadId });
+		for (const [id, message] of this.messages)
+			if (message.chatId === chatId && message.threadId === threadId) this.messages.delete(id);
+	}
+
+	/** The fake does not know the user's messages: a forward is a message with the text `forward of <id>`. */
+	async forwardMessage(
+		chatId: number,
+		fromChatId: number,
+		messageId: number,
+		threadId?: number,
+		signal?: AbortSignal,
+	): Promise<number> {
+		await this.#enter({ method: "forwardMessage", chatId, messageId, ...threadExtra(threadId) }, signal);
+		const id = this.#nextId++;
+		const text = `forward of ${fromChatId}/${messageId}`;
+		this.messages.set(id, { id, chatId, ...threadExtra(threadId), text, html: false, kind: "text" });
+		return id;
 	}
 
 	async answerCallbackQuery(queryId: string): Promise<void> {
