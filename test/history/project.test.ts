@@ -3,6 +3,7 @@ import { test } from "node:test";
 import {
 	cap,
 	EXTRACT_VERSION,
+	fullText,
 	exactTokens,
 	normalize,
 	originOf,
@@ -124,4 +125,30 @@ test("H-cap: a long text keeps its head and tail; the version is recorded", () =
 	assert.ok(capped.length <= TEXT_CAP + 3);
 	assert.ok(capped.endsWith("КОНЕЦ"));
 	assert.equal(typeof EXTRACT_VERSION, "number");
+});
+
+test("H-extract-turn: a direct turn gives the message (say), the answer (reply) and its tool lines (call)", () => {
+	const data = {
+		at: Date.UTC(2026, 11, 4, 9, 5),
+		started: Date.UTC(2026, 11, 4, 9, 1),
+		q: "Hvad koster ovnen?",
+		a: "Den koster 4.999 kr. hos Proshop.",
+		model: "claude/opus",
+		tools: ["Read: notes/ovn.md", "WebFetch: https://proshop.dk/ovn"],
+	};
+	const record = JSON.stringify({ kind: "tg.turn", data });
+	const docs = project({ id: 900, conversationId: 7, record }, fresh());
+	assert.deepEqual(
+		docs.map((d) => [d.part, d.author, d.origin, d.tool, d.ts]),
+		[
+			["say", "user", "human", null, data.started],
+			["reply", "pi", null, "claude/opus", data.at],
+			["call", "pi", null, "Read,WebFetch", data.at],
+		],
+	);
+	assert.ok(docs[2]?.exact.includes("notes/ovn.md"), "a path in a tool line is an exact token");
+	const full = fullText(record);
+	assert.equal(full.kind, "tg.turn");
+	assert.match(full.text, /^User: Hvad koster ovnen\?\n\nAnswer: Den koster 4\.999 kr\. hos Proshop\.\n\nTools:\nRead: notes\/ovn\.md/);
+	assert.equal(EXTRACT_VERSION, 6);
 });

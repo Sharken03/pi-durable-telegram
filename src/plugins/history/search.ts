@@ -69,7 +69,7 @@ export const DEFAULT_SETTINGS: Settings = {
 	variants: true,
 	thesaurus: true,
 	dedup: true,
-	weights: { say: 1.5, call: 1, result: 1, system: 0.7, quote: 1.5 },
+	weights: { say: 1.5, call: 1, result: 1, system: 0.7, quote: 1.5, reply: 1.5 },
 	perTier: 60,
 	minShare: 0,
 	minIdf: 0.4,
@@ -77,9 +77,9 @@ export const DEFAULT_SETTINGS: Settings = {
 
 const SNIPPET = 260;
 const PARTS: Record<Mode, readonly Part[]> = {
-	talk: ["say", "quote"],
+	talk: ["say", "quote", "reply"],
 	work: ["call", "result"],
-	all: ["say", "quote", "call", "result", "system"],
+	all: ["say", "quote", "reply", "call", "result", "system"],
 };
 const SHORT = new Set(["и", "в", "на", "не", "что", "а", "с", "по", "к", "у", "о", "за", "из", "то", "же", "ли", "бы"]);
 
@@ -409,7 +409,8 @@ const COLUMNS = "d.rowid, d.entry_id, d.conversation_id, d.ts, d.part, d.origin,
 function weightSql(settings: Settings): string {
 	const w = settings.weights;
 	const quote = +(w.quote ?? w.say);
-	return `case d.part when 'say' then ${+w.say} when 'quote' then ${quote} when 'call' then ${+w.call} when 'result' then ${+w.result} else ${+w.system} end`;
+	const reply = +(w.reply ?? w.say);
+	return `case d.part when 'say' then ${+w.say} when 'quote' then ${quote} when 'reply' then ${reply} when 'call' then ${+w.call} when 'result' then ${+w.result} else ${+w.system} end`;
 }
 
 function ftsRows(index: HistoryIndex, expr: string, filter: Filter, settings: Settings): Row[] {

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# pd: search the Telegram bot's history (direct turns and its own talk) from the phone. It runs on the bot host
+# over ssh; each argument is passed on as one word. Usage: pd search <words…> [--topic N] | pd open <id> | pd topics
+set -euo pipefail
+quoted=""
+for arg in "$@"; do
+	quoted+=" '${arg//\'/\'\\\'\'}'"
+done
+exec ssh -o BatchMode=yes pi-ork "app/ops/pd-host.sh$quoted"

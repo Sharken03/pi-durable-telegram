@@ -7,6 +7,7 @@ import type { ConversationId, EntryRecord, Harness } from "@earendil-works/pi-du
 import { ChatMap, chatKey } from "../../src/channel/docs.ts";
 import { type TurnData, TurnEntry } from "../../src/channel/turns.ts";
 import { parseTurns, TurnsImported } from "../../src/channel/turns-import.ts";
+import { main as pd } from "../../src/plugins/history/pd.ts";
 import { CHAT, newFaux, startTestAgent, tempDir } from "../helpers/agent.ts";
 import { waitFor } from "../helpers/env.ts";
 import { FakeTelegram } from "../helpers/fake-telegram.ts";
@@ -76,6 +77,15 @@ test("turns import: old turns become tg.turn entries in order, the file is delet
 	await waitFor(async () => !(await stat(file).catch(() => undefined)), { what: "the file is gone again", timeoutMs: 30_000 });
 	kept = await turnsIn(t.agent.harness, conversation);
 	assert.equal(kept.length, 120, "no turn twice");
+
+	// pd finds a turn by its words and opens it whole.
+	const env = { PI_DATA_DIR: dataDir, PI_TIMEZONE: "UTC" };
+	const found = pd(["search", "spørgsmål", "17", "--topic", String(conversation)], env);
+	const row = /^#(\d+) · 2026-11-20 12:17 · user · topic \d+ · = · spørgsmål 17$/m.exec(found);
+	assert.ok(row !== null, found);
+	const opened = pd(["open", row[1] ?? ""], env);
+	assert.match(opened, /tg\.turn · claude-opus · topic \d+\n.*\n---\nUser: spørgsmål 17\n\nAnswer: svar 17\n---/);
+	assert.match(pd(["topics"], env), new RegExp(`^topic ${conversation} · 120 turns · 2026-11-20 12:00 … 2026-11-20 13:59$`));
 });
 
 test("parseTurns: only turns with a time, both texts and a model; optional fields only when set", () => {

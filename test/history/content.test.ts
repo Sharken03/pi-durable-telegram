@@ -140,7 +140,7 @@ const PASTED_RICH = richMessage([
 ]);
 
 test("H-rich-pasted: the text after the first empty paragraph is its own quote document, pasted, never the human's", () => {
-	assert.equal(EXTRACT_VERSION, 5, "the human's rule and the reply tail of a rich message change extraction");
+	assert.equal(EXTRACT_VERSION, 6, "the human's rule, the reply tail of a rich message and direct turns change extraction");
 	const docs = project(row(userRecord(54, PASTED_RICH)), context);
 	assert.deepEqual(
 		docs.map((d) => [d.part, d.origin, d.author]),

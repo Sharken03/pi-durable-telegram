@@ -135,9 +135,9 @@ test("compacted and withNotes: a drop to half or less from 60k is a compaction; 
 	const direct: { log?: DirectTurn[] } = {};
 	appendTurn(direct, text, "svar");
 	assert.deepEqual(direct.log, [{ q: "hej", a: "svar" }]);
-	const looked = withNotes("Rules:\n- Kun dansk (2026-12-02)", "hej", "d6b6eed5-6467-4a5a-b9bb-d40561147846");
+	const looked = withNotes("Rules:\n- Kun dansk (2026-12-02)", "hej", 1531);
 	assert.match(looked, /\n- Kun dansk \(2026-12-02\)\nDetails that are not in the notebook /);
-	assert.match(looked, /`turns read d6b6eed5 --n 0 \| grep -i -C2 '<word>'`/);
+	assert.match(looked, /`pd search <words> --topic 1531`, then `pd open <id>`/);
 	assert.equal(withoutCarry(looked), "hej");
 });
 

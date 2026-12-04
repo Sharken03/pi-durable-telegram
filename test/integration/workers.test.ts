@@ -1280,7 +1280,7 @@ test("direct notes: a new session and a session that just compacted read the top
 	};
 
 	await say(2, "første", 1);
-	assert.match(String(tasks()[0]), /^\[The bot's notebook for this topic:.*\nRules:\n- Svar altid på dansk \(2026-12-02\)\n\[End of the notebook\. The user's message:\]\nførste$/s);
+	assert.match(String(tasks()[0]), /^\[The bot's notebook for this topic:.*\nRules:\n- Svar altid på dansk \(2026-12-02\)\n.*`pd search <words> --topic \d+`.*\n\[End of the notebook\. The user's message:\]\nførste$/s);
 	used = 160_000;
 	await say(3, "anden", 2);
 	assert.equal(tasks()[1], "anden", "a session that goes on reads no notebook");

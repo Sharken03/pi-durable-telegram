@@ -1,14 +1,17 @@
 import { createHash } from "node:crypto";
 
 /** Bumped whenever extraction changes: an index built by another version is rebuilt. */
-export const EXTRACT_VERSION = 5;
+export const EXTRACT_VERSION = 6;
 /** A document's text is capped: head and tail kept, the middle cut. */
 export const TEXT_CAP = 20_000;
 const TAIL = 4_000;
 const MAX_EXACT = 64;
 
-/** `quote`: text a human pasted into a message (a rich message's part after the human's own paragraphs). */
-export type Part = "say" | "call" | "result" | "system" | "quote";
+/**
+ * `quote`: text a human pasted into a message (a rich message's part after the human's own paragraphs). `reply`: the
+ * answer of a direct turn (`tg.turn`), whose question is the same entry's `say`.
+ */
+export type Part = "say" | "call" | "result" | "system" | "quote" | "reply";
 export type Origin = "human" | "reminder" | "guard" | "helper_assignment" | "forwarded" | "pasted" | "unknown";
 export type Author = "user" | "pi" | "system";
 export type SourceRow = { readonly id: number; readonly conversationId: number; readonly record: string };
@@ -40,7 +43,12 @@ type ModelMessage = {
 	toolName?: string;
 	sections?: Record<string, unknown>;
 };
-type EntryRecord = { kind?: string; model?: ModelMessage[] };
+type EntryRecord = { kind?: string; model?: ModelMessage[]; data?: unknown };
+/** The fields of a direct turn's entry (`src/channel/turns.ts`) the index reads. */
+type TurnFields = { at?: unknown; started?: unknown; q?: unknown; a?: unknown; model?: unknown; tools?: unknown };
+
+/** A direct turn's entry kind: one whole turn of a Claude Code session, kept by the bot. */
+export const TURN_KIND = "tg.turn";
 
 /**
  * One normaliser for the index and the query: NFC, lower case, ё→е. Keeps the length when it can, so an offset in the
@@ -376,6 +384,7 @@ function systemDoc(row: SourceRow, message: ModelMessage, ts: number, context: P
 export function project(row: SourceRow, context: ProjectContext): Doc[] {
 	const record = JSON.parse(row.record) as EntryRecord;
 	const kind = record.kind ?? "";
+	if (kind === TURN_KIND) return turnDocs(row, record.data);
 	const message = record.model?.[0];
 	if (message === undefined) return [];
 	const ts = typeof message.timestamp === "number" ? message.timestamp : 0;
@@ -391,6 +400,31 @@ export function project(row: SourceRow, context: ProjectContext): Doc[] {
 }
 
 const PASTED = { part: "quote", origin: "pasted", author: "user", tool: null } as const;
+
+/**
+ * A direct turn's documents: the user's message (`say`), the answer (`reply`, written by Claude Code or its stand-in,
+ * indexed as pi's) and its tool lines (`call`). The message has the time it was sent, the answer and calls the end.
+ */
+function turnDocs(row: SourceRow, data: unknown): Doc[] {
+	const turn = (data ?? {}) as TurnFields;
+	const end = typeof turn.at === "number" ? turn.at : 0;
+	const start = typeof turn.started === "number" ? turn.started : end;
+	const q = typeof turn.q === "string" ? turn.q : "";
+	const a = typeof turn.a === "string" ? turn.a : "";
+	const tools = Array.isArray(turn.tools) ? turn.tools.filter((line): line is string => typeof line === "string") : [];
+	const out: Doc[] = [];
+	if (q.trim() !== "")
+		out.push(doc(row, TURN_KIND, start, { part: "say", origin: originOf(q, false), author: "user", tool: null, ...body(q) }));
+	if (a.trim() !== "") {
+		const model = typeof turn.model === "string" ? turn.model : null;
+		out.push(doc(row, TURN_KIND, end, { part: "reply", origin: null, author: "pi", tool: model, ...body(a) }));
+	}
+	if (tools.length > 0) {
+		const names = [...new Set(tools.map((line) => (line.split(":", 1)[0] ?? "?").trim()))].join(",");
+		out.push(doc(row, TURN_KIND, end, { part: "call", origin: null, author: "pi", tool: names, ...body(tools.join("\n")) }));
+	}
+	return out;
+}
 
 function plainFields(kind: string, text: string, message: ModelMessage, context: ProjectContext) {
 	if (kind === "pi.user")
@@ -412,6 +446,7 @@ function rawText(record: string): { kind: string; ts: number; text: string; tool
 	const kind = parsed.kind ?? "";
 	const message = parsed.model?.[0];
 	const ts = typeof message?.timestamp === "number" ? message.timestamp : 0;
+	if (kind === TURN_KIND) return turnText(parsed.data);
 	if (message === undefined) return { kind, ts, text: "", tool: null };
 	if (kind === "pi.assistant") {
 		const parts = blocks(message.content).flatMap((b) =>
@@ -426,4 +461,18 @@ function rawText(record: string): { kind: string; ts: number; text: string; tool
 		return { kind, ts, text: [textOf(message.content), ...sections].filter(Boolean).join("\n\n"), tool: null };
 	}
 	return { kind, ts, text: textOf(message.content), tool: message.toolName ?? null };
+}
+
+/** A direct turn as one text: the message, the answer and the tool lines. */
+function turnText(data: unknown): { kind: string; ts: number; text: string; tool: string | null } {
+	const turn = (data ?? {}) as TurnFields;
+	const ts = typeof turn.at === "number" ? turn.at : 0;
+	const tools = Array.isArray(turn.tools) ? turn.tools.filter((line): line is string => typeof line === "string") : [];
+	const parts = [
+		typeof turn.q === "string" ? `User: ${turn.q}` : "",
+		typeof turn.a === "string" ? `Answer: ${turn.a}` : "",
+		tools.length === 0 ? "" : ["Tools:", ...tools].join("\n"),
+	];
+	const model = typeof turn.model === "string" ? turn.model : null;
+	return { kind: TURN_KIND, ts, text: parts.filter(Boolean).join("\n\n"), tool: model };
 }
