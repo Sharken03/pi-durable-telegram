@@ -72,7 +72,10 @@ export type SeedSource = {
 };
 
 /** The seed for a message of `text`: the memory goes in front of it only when both fit in the phone's limit. */
-export async function seedFor(source: SeedSource, text: string): Promise<Seed | undefined> {
+export async function seedFor(
+	source: Pick<SeedSource, "reader" | "memory" | "context">,
+	text: string,
+): Promise<Seed | undefined> {
 	return buildSeed(await source.memory(), await newestTurns(source.reader, source.context), TASK_ROOM - text.length);
 }
 
