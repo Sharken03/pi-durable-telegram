@@ -5,7 +5,7 @@ import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { defineTask, type TaskId, type TaskRuntime } from "@earendil-works/pi-durable";
 import type { WorkerClient } from "../plugins/workers/rpc.ts";
 import { PUT_LIMIT_BYTES } from "../plugins/workers/save-to-phone.ts";
-import { isClaude, NO_ROOM, phoneClient, WORKER_TASK, watchIn } from "../plugins/workers/task.ts";
+import { isClaude, NO_ROOM, ownWords, phoneClient, WORKER_TASK, watchIn } from "../plugins/workers/task.ts";
 import { errorSummary, type Logger } from "../runtime/log.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
 import type { TelegramPort } from "../telegram/port.ts";
@@ -352,6 +352,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 							cwd: done.cwd ?? cwd,
 							model: done.model ?? direct.model,
 							direct: true,
+							q: ownWords(text),
 						});
 					}
 					return { status: "terminal", outcome: { status: "completed", result: null } };

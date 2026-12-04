@@ -18,9 +18,23 @@ import type { WorkerClient } from "./rpc.ts";
 
 /**
  * A worker the bot started and is waiting for: what `worker_status` lists and the wake removes. `direct`: the worker is
- * a direct topic's session (`/direct`), so its answer goes to the chat as it is and never to the bot's model.
+ * a direct topic's session (`/direct`), so its answer goes to the chat as it is and never to the bot's model. `task`
+ * is cut to 500 characters for the progress message; `q` holds a direct turn's own words whole, for the turn's record.
  */
-export type Watched = { worker: string; task: string; cwd: string; model: string; started: number; direct?: boolean };
+export type Watched = {
+	worker: string;
+	task: string;
+	cwd: string;
+	model: string;
+	started: number;
+	direct?: boolean;
+	q?: string;
+};
+
+/** A direct turn's own words, without the blocks the bot put in front; the phone takes at most 20,000 characters. */
+export function ownWords(task: string): string {
+	return withoutCarry(task).slice(0, 20_000);
+}
 
 /** The workers this chat watches, by task id. A watcher is a durable task, so a restart keeps waiting. */
 export const WorkerWatch = defineDoc<{ items: Record<string, Watched> }>({
@@ -71,6 +85,8 @@ export async function watchIn(
 	if (known !== undefined) {
 		// A watcher that waits for the worker's background jobs follows the new turn too.
 		known.task = item.task.slice(0, 500);
+		if (item.q === undefined) delete known.q;
+		else known.q = item.q;
 		known.started = Date.now();
 		return;
 	}
@@ -552,11 +568,14 @@ export function createWorkerTask(deps: {
 					const app = moved === undefined ? await toApp(state, runtime, task.input.worker, status, context) : undefined;
 					// Background jobs that will wake the worker: keep watching for the answer they bring.
 					const waits = moved === undefined && app === undefined && (status?.background ?? 0) > 0;
+					// An entry from before `q` was kept has the cut task only.
+					const q = entry.q ?? withoutCarry(entry.task);
 					await runtime.commit(async (tx) => {
 						const items = (await tx.doc(WorkerWatch, runtime.conversationId)).items;
 						const kept = waits ? items[task.input.worker] : undefined;
 						if (kept !== undefined) {
 							kept.task = BACKGROUND_TASK;
+							delete kept.q;
 							kept.started = Date.now();
 						}
 						else delete items[task.input.worker];
@@ -569,7 +588,7 @@ export function createWorkerTask(deps: {
 							await recordTurn(tx, runtime.conversationId, {
 								at: runtime.now(),
 								started: entry.started,
-								q: withoutCarry(entry.task),
+								q,
 								a: answer,
 								model,
 								...(account !== undefined && isClaude(model) ? { account } : {}),
@@ -599,10 +618,10 @@ export function createWorkerTask(deps: {
 							if (account !== undefined && CLAUDE_ACCOUNTS.has(account)) settings.direct.account = account;
 							// The bot's model reads these turns after /direct off.
 							if (answer !== undefined && trouble(status?.status) === undefined) {
-								appendTurn(settings.direct, entry.task, answer);
+								appendTurn(settings.direct, q, answer);
 								if (!claude && settings.direct.fallback !== undefined) settings.direct.fallback.turns++;
 								if (deps.notes !== undefined) {
-									const turn = { q: withoutCarry(entry.task), a: answer };
+									const turn = { q, a: answer };
 									await queueNoteTurn(tx, deps.notes, runtime.conversationId, turn, runtime.now());
 								}
 							}
@@ -623,6 +642,7 @@ export function createWorkerTask(deps: {
 									cwd: entry.cwd,
 									model: moved.model,
 									direct: true,
+									q,
 								});
 							}
 						}

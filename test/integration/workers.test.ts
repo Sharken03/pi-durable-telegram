@@ -613,9 +613,11 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 	assert.match(answer, /claude\/opus · \d+s/, "a footer names the model and the turn time");
 	assert.doesNotMatch(answer, /worker_log/);
 
-	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "og en brugt?"));
+	// Longer than the 500 characters the progress message keeps: the record keeps all of it.
+	const long = `og en brugt? ${"med flere detaljer ".repeat(40)}`.trim();
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, long));
 	await waitFor(() => fake.calls.some((call) => call.name === "send_to_agent"), { what: "the second message" });
-	assert.deepEqual(fake.calls.find((call) => call.name === "send_to_agent")?.args, { worker_id: "w1", text: "og en brugt?" });
+	assert.deepEqual(fake.calls.find((call) => call.name === "send_to_agent")?.args, { worker_id: "w1", text: long });
 	await waitFor(() => port.textsIn(CHAT).filter((text) => text.includes("fra Opus")).length === 2, { what: "the second answer" });
 	assert.equal(fake.calls.filter((call) => call.name === "start_agent").length, 1, "one session for the topic");
 	assert.ok(!port.textsIn(CHAT).includes("↪ Added to the running turn."), "a new turn needs no note");
@@ -625,7 +627,7 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 		notes?.pending.map(({ q, a }) => [q, a]),
 		[
 			["hvad koster en ovn?", "**Hej** fra Opus"],
-			["og en brugt?", "**Hej** fra Opus"],
+			[long, "**Hej** fra Opus"],
 		],
 		"the notebook waits for the topic to go quiet",
 	);
@@ -635,7 +637,7 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 		turns.map(({ q, a, model, worker, source }) => ({ q, a, model, worker, source })),
 		[
 			{ q: "hvad koster en ovn?", a: "**Hej** fra Opus", model: "claude/opus", worker: "w1", source: "live" },
-			{ q: "og en brugt?", a: "**Hej** fra Opus", model: "claude/opus", worker: "w1", source: "live" },
+			{ q: long, a: "**Hej** fra Opus", model: "claude/opus", worker: "w1", source: "live" },
 		],
 		"each turn is kept whole as a tg.turn entry",
 	);
