@@ -1142,12 +1142,7 @@ test("direct rotation: after a long pause a large session starts over from the s
 	);
 	assert.ok(task.includes(`\nBefore you answer, read /phone/projekter/chats/.seeds/${topic}.md with your Read tool`));
 	assert.ok(task.endsWith("\n[End of the seed. The user's message:]\nanden"));
-	assert.ok(
-		has(
-			"🔄 New Claude Code session: the old one was idle for 120 min with 120k tokens of context. It starts from the " +
-				"topic's memory and last turns. /direct back goes on in the old one.",
-		),
-	);
+	assert.ok(!port.textsIn(CHAT).some((text) => text.startsWith("🔄")), "no message tells of the new session");
 	const after = await waitFor(async () => ((await direct())?.session === NEW ? await direct() : undefined));
 	assert.deepEqual(after.previous, { session: OLD, account: "claude" });
 	assert.equal(after.worker, "w2");

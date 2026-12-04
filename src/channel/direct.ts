@@ -308,8 +308,8 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 				deps.log.warn("direct_stop_failed", { worker, error: errorSummary(error) });
 			});
 		}
+		// Only the log tells of it: the answer is the same, and /direct back goes on in the old session.
 		deps.log.info("direct_rotated", { chat: input.chatId, session, why: due.why, context: due.context, seed: seed.tokens });
-		await tell(input, `🔄 New Claude Code session: the old one ${due.why}. ${FROM_SEED}`);
 		return { direct: next, seed, why: `This topic's previous session (${session}) ${due.why}, so the bot started this one.` };
 	}
 
