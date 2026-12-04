@@ -623,15 +623,6 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 	assert.equal(fake.calls.filter((call) => call.name === "start_agent").length, 1, "one session for the topic");
 	assert.ok(!port.textsIn(CHAT).includes("↪ Added to the running turn."), "a new turn needs no note");
 	const conversation = (await t.agent.harness.snapshot(ChatMap, BG))?.chats[String(CHAT)] as ConversationId;
-	const notes = await t.agent.harness.snapshot(Notes, conversation, BG);
-	assert.deepEqual(
-		notes?.pending.map(({ q, a }) => [q, a]),
-		[
-			["hvad koster en ovn?", "**Hej** fra Opus"],
-			[long, "**Hej** fra Opus"],
-		],
-		"the notebook waits for the topic to go quiet",
-	);
 	const entries = (await (await t.agent.harness.conversation(conversation, BG))?.entries({ order: "ascending" }, 100, undefined, BG))?.items ?? [];
 	const turns = entries.filter((entry) => TurnEntry.is(entry)).map((entry) => entry.data as TurnData);
 	assert.deepEqual(
@@ -1473,6 +1464,4 @@ test("direct notes: a new session and a session that just compacted read the top
 	assert.match(String(tasks()[3]), /^\[The bot's notebook.*\nfjerde$/s, "after the compaction it reads the notebook once");
 	await say(6, "femte", 5);
 	assert.equal(tasks()[4], "femte");
-	const pending = (await t.agent.harness.snapshot(Notes, conversation, BG))?.pending.map((turn) => turn.q);
-	assert.deepEqual(pending, ["første", "anden", "tredje", "fjerde", "femte"], "the notebook reads the user's own words");
 });

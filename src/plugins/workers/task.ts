@@ -4,7 +4,7 @@ import { appendTurn, compacted, withoutCarry, withoutSeed } from "../../channel/
 import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
 import { Memory, type MemoryTask, queueMemory } from "../../channel/memory.ts";
-import { Notes, type NotesTask, notesLines, queueNoteTurn } from "../../channel/notes.ts";
+import { Notes, notesLines } from "../../channel/notes.ts";
 import { STAND_IN, seeded } from "../../channel/seed.ts";
 import { normalizeTopicName } from "../../channel/topic-names.ts";
 import { recordTurn, toolLines } from "../../channel/turns.ts";
@@ -233,8 +233,6 @@ export function createWorkerTask(deps: {
 	rich?: boolean;
 	/** Whether a rich answer streams as a native draft; this watch no longer sends one, but the plugin passes it. */
 	drafts?: boolean;
-	/** The topic's notebook reads each finished direct turn. */
-	notes?: NotesTask;
 	/** The topic's memory reads each recorded direct turn. */
 	memory?: MemoryTask;
 	/** The projects folder on the phone, where a stand-in's seed file goes. */
@@ -642,10 +640,6 @@ export function createWorkerTask(deps: {
 							if (answer !== undefined && trouble(status?.status) === undefined) {
 								appendTurn(settings.direct, q, answer);
 								if (!claude && settings.direct.fallback !== undefined) settings.direct.fallback.turns++;
-								if (deps.notes !== undefined) {
-									const turn = { q, a: answer };
-									await queueNoteTurn(tx, deps.notes, runtime.conversationId, turn, runtime.now());
-								}
 							}
 							if (app !== undefined) {
 								delete settings.direct.worker;

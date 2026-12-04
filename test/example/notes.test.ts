@@ -13,69 +13,9 @@ import {
 	withoutSeed,
 } from "../../src/channel/direct-carry.ts";
 import { withSeed } from "../../src/channel/seed.ts";
-import {
-	applyChange,
-	BUDGET_CHARS,
-	type NotesDoc,
-	notesText,
-	parseChange,
-	RULE_CHARS,
-} from "../../src/channel/notes.ts";
+import { type NotesDoc, notesText } from "../../src/channel/notes.ts";
 
-const empty = (): NotesDoc => ({ items: [], nextId: 1, pending: [], removed: [] });
-
-test("parseChange: the JSON object in the answer; unknown kinds become facts; bad parts are dropped", () => {
-	assert.deepEqual(parseChange('```json\n{"add":[{"kind":"rule","text":" Svar på dansk "}],"remove":[3]}\n```'), {
-		add: [{ kind: "rule", text: "Svar på dansk" }],
-		remove: [3],
-	});
-	assert.deepEqual(parseChange('{"add":[{"kind":"wish","text":"x"},{"text":""},{"kind":"open"}],"remove":["a",2.5,4]}'), {
-		add: [{ kind: "fact", text: "x" }],
-		remove: [4],
-	});
-	assert.deepEqual(parseChange('{"add":[],"remove":[]}'), { add: [], remove: [] });
-	assert.equal(parseChange("no change"), undefined);
-	assert.equal(parseChange("{not json}"), undefined);
-});
-
-test("applyChange: removals go to removed, additions get new ids, and over the budget facts go before rules", () => {
-	const doc = empty();
-	applyChange(doc, { add: [{ kind: "rule", text: "Kun dansk" }, { kind: "fact", text: "Pi 3B+" }], remove: [] }, "2026-12-02");
-	assert.deepEqual(
-		doc.items.map((item) => [item.id, item.kind, item.text, item.date]),
-		[
-			[1, "rule", "Kun dansk", "2026-12-02"],
-			[2, "fact", "Pi 3B+", "2026-12-02"],
-		],
-	);
-	const counts = applyChange(doc, { add: [{ kind: "fact", text: "Pi 4" }], remove: [2, 99] }, "2026-12-03");
-	assert.deepEqual(counts, { added: 1, removed: 2, trimmed: 0 });
-	assert.deepEqual(doc.items.map((item) => item.id), [1, 3]);
-	assert.deepEqual(doc.removed.map((item) => item.text), ["Pi 3B+"]);
-
-	const big = "x".repeat(300);
-	const many = Array.from({ length: 60 }, () => ({ kind: "fact" as const, text: big }));
-	const trimmed = applyChange(doc, { add: [{ kind: "decision", text: "Ingen pauseregel" }, ...many], remove: [] }, "d");
-	assert.ok(trimmed.trimmed > 0);
-	assert.ok(doc.items.reduce((sum, item) => sum + item.text.length, 0) <= BUDGET_CHARS);
-	assert.ok(doc.items.some((item) => item.text === "Kun dansk"), "the rule stays");
-	assert.ok(doc.items.some((item) => item.text === "Ingen pauseregel"), "the decision stays");
-	assert.ok(!doc.items.some((item) => item.text === "Pi 4"), "the oldest fact goes first");
-	assert.equal(doc.removed.length, 20, "removed keeps the last 20");
-});
-
-test("applyChange and appendTurn: a change stores only what changed, not the whole list", () => {
-	const doc = empty();
-	const big = (i: number) => ({ kind: "fact" as const, text: `F${i} ${"y".repeat(290)}` });
-	applyChange(doc, { add: Array.from({ length: 30 }, (_, i) => big(i)), remove: [] }, "d");
-	doc.removed.push(...doc.items.slice(0, 20).map((item) => ({ ...item })));
-	const tracker = track(structuredClone(doc));
-	const change = tracker.beginChange();
-	applyChange(change.state as NotesDoc, { add: [{ kind: "rule", text: "Kun dansk" }], remove: [5] }, "d");
-	const ops = change.prepare().ops;
-	assert.ok(ops.every((op) => op[0] !== "s" || op[1][0] === "nextId"), "no list is stored again");
-	assert.ok(JSON.stringify(ops).length < 1500, `the delta is small: ${JSON.stringify(ops).length} chars`);
-
+test("appendTurn: a turn stores only the new turn, not the whole log", () => {
 	const settings = { direct: { log: Array.from({ length: 6 }, (_, i) => ({ q: `q${i} ${"q".repeat(1000)}`, a: "a" })) } };
 	const logged = track(structuredClone(settings)).beginChange();
 	appendTurn(logged.state.direct as { log?: DirectTurn[] }, "ny", "svar");
@@ -87,39 +27,21 @@ test("applyChange and appendTurn: a change stores only what changed, not the who
 	);
 });
 
-test("applyChange: rules keep within their share, and decisions go after facts and open items", () => {
-	const doc = empty();
-	const rules = Array.from({ length: 16 }, (_, i) => ({ kind: "rule" as const, text: `R${i} ${"r".repeat(296)}` }));
-	applyChange(doc, { add: rules, remove: [] }, "d");
-	const ruleChars = doc.items.filter((item) => item.kind === "rule").reduce((sum, item) => sum + item.text.length, 0);
-	assert.ok(ruleChars <= RULE_CHARS, "the rules stay within their share");
-	assert.ok(!doc.items.some((item) => item.text.startsWith("R0 ")), "the oldest rule goes");
-	assert.ok(doc.items.some((item) => item.text.startsWith("R15 ")), "the newest rule stays");
-
-	const item = (kind: "decision" | "open" | "fact", i: number) => ({ kind, text: `${kind}${i} ${"z".repeat(290)}` });
-	const decisions = Array.from({ length: 30 }, (_, i) => item("decision", i));
-	applyChange(doc, { add: [...decisions, item("open", 0), item("fact", 0)], remove: [] }, "d");
-	const size = doc.items.reduce((sum, each) => sum + each.text.length, 0);
-	assert.ok(size <= BUDGET_CHARS, "the notebook has a fixed size");
-	assert.ok(!doc.items.some((each) => each.kind === "fact" || each.kind === "open"), "facts and open items go first");
-	assert.ok(!doc.items.some((each) => each.text.startsWith("decision0 ")), "then the oldest decisions");
-	assert.ok(doc.items.some((each) => each.text.startsWith("decision29 ")), "the newest decision stays");
-	assert.ok(doc.items.some((each) => each.text.startsWith("R15 ")), "the rules stay");
-});
-
 test("notesText and parts: items by kind with dates, cut into messages between lines", () => {
 	assert.match(notesText(undefined), /The notebook is empty/);
-	const doc = empty();
-	applyChange(doc, { add: [{ kind: "open", text: "Push 3c75299" }, { kind: "rule", text: "Kun dansk" }], remove: [] }, "2026-12-02");
-	doc.pending.push({ q: "q", a: "a", at: 1 });
+	const doc: NotesDoc = {
+		items: [
+			{ id: 1, kind: "open", text: "Push 3c75299", date: "2026-12-02" },
+			{ id: 2, kind: "rule", text: "Kun dansk", date: "2026-12-02" },
+		],
+		nextId: 3,
+		pending: [],
+		removed: [],
+	};
 	assert.equal(
 		notesText(doc),
-		"Notebook: 2 items, 21 of 12000 characters.\n\nRules:\n- Kun dansk (2026-12-02)\n\nOpen:\n" +
-			"- Push 3c75299 (2026-12-02)\n\n1 turn(s) wait for the next update.",
+		"Notebook: 2 items, 21 of 12000 characters.\n\nRules:\n- Kun dansk (2026-12-02)\n\nOpen:\n- Push 3c75299 (2026-12-02)",
 	);
-	doc.failures = 1;
-	doc.lastError = "the answer was cut at 8000 output tokens";
-	assert.match(notesText(doc), /\nThe last update failed \(1 time\(s\)\): the answer was cut at 8000 output tokens$/);
 	const long = Array.from({ length: 30 }, (_, i) => `${i} ${"y".repeat(300)}`).join("\n");
 	const cut = parts(long);
 	assert.ok(cut.length > 1 && cut.every((part) => part.length <= 4000));

@@ -10,6 +10,7 @@ import { FileCredentialStore } from "../auth/credential-store.ts";
 import { RESERVED } from "../channel/commands/list.ts";
 import { createTelegramChannel, type TelegramChannel } from "../channel/create.ts";
 import { ChannelHookSet } from "../channel/hooks.ts";
+import { endNotesTasks } from "../channel/notes.ts";
 import type { Config } from "../config/schema.ts";
 import { createDeepgramStt, deepgramEndpoint } from "../media/deepgram.ts";
 import { createOpenAiStt, withFallback } from "../media/openai-stt.ts";
@@ -184,6 +185,8 @@ export async function openAgent(config: Config, deps: OpenAgentDeps = {}): Promi
 		},
 		BG,
 	).catch(failed);
+	// The old notes task has no definition now; its stored tasks end before the check below refuses them.
+	await endNotesTasks(harness, log, BG);
 	await checkTasks(harness).catch(failed);
 	return { harness, models, channel, config, plugins };
 }
