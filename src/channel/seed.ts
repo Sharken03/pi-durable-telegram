@@ -1,0 +1,165 @@
+import { posix } from "node:path";
+import type { Context } from "@earendil-works/chord/context";
+import type { Cursor, EntryQuery, EntryRecord, Page } from "@earendil-works/pi-durable";
+import { chapterLines, type MemoryDoc, memoryLines } from "./memory.ts";
+import { type TurnData, TurnEntry } from "./turns.ts";
+
+/**
+ * The seed: what a new session of a direct topic starts from, built from what the bot keeps: the topic's memory and
+ * its whole turns. The phone takes a task of at most 20,000 characters, so the newest turns go into a file on the
+ * phone that the session reads first, and the memory goes in front of the user's message. Every model that answers in
+ * the topic gets the same seed.
+ */
+export const SEED_START = "[New session for this topic.";
+export const SEED_END = "[End of the seed. The user's message:]";
+/** About 20k tokens of the newest turns, word for word. */
+export const SEED_TALK_CHARS = 60_000;
+/** Claude Code's Read takes at most 2,000 lines at once. */
+const SEED_LINES = 1_800;
+/** One message or answer in the file; a longer one is cut and names its entry for `pd open`. */
+const TURN_CHARS = 8_000;
+/** The memory in front of the message when it fits; the phone's limit leaves the rest for the user's message. */
+const INLINE_CHARS = 14_000;
+/** Claude Code's own start in a direct session (system prompt, tools), measured 2/12: about 17k tokens. */
+export const START_TOKENS = 17_000;
+const CHARS_PER_TOKEN = 3.5;
+const CHAPTERS = 3;
+
+export type Seed = {
+	/** The file: the newest turns, oldest first, and the memory when it does not fit inline. */
+	file: string;
+	/** The memory and the newest chapters, when they fit in front of the message. */
+	inline?: string;
+	/** Turns in the file, and the time the oldest of them ended. */
+	turns: number;
+	from?: number;
+	/** About how many tokens a new session holds once it has read the seed. */
+	tokens: number;
+};
+
+/** The conversation's entries, as a task runtime reads them. */
+type Reader = {
+	entries(
+		query: Omit<EntryQuery, "conversationId">,
+		limit: number,
+		cursor: Cursor | undefined,
+		context: Context,
+	): Promise<Page<EntryRecord, Cursor>>;
+};
+
+/** Where the topic's seed file is on the phone: one file per topic, written again at each new session. */
+export function seedPath(phoneProjects: string, conversation: number): string {
+	return posix.join(phoneProjects, "chats", ".seeds", `${conversation}.md`);
+}
+
+/**
+ * The newest turns that fit in SEED_TALK_CHARS and SEED_LINES as the file shows them, oldest first, with their entry
+ * ids. Imported turns have newer ids than their time: the turns are sorted by the time they ended.
+ */
+export async function newestTurns(reader: Reader, context: Context): Promise<{ id: number; turn: TurnData }[]> {
+	const out: { id: number; turn: TurnData }[] = [];
+	let chars = 0;
+	let lines = 0;
+	let cursor: Cursor | undefined;
+	for (;;) {
+		const page = await reader.entries({ order: "descending" }, 50, cursor, context);
+		for (const entry of page.items) {
+			if (!TurnEntry.is(entry)) continue;
+			const turn = entry.data as TurnData;
+			const text = turnText(Number(entry.id), turn);
+			const count = text.split("\n").length + 1;
+			if (out.length > 0 && (chars + text.length > SEED_TALK_CHARS || lines + count > SEED_LINES))
+				return out.sort((a, b) => a.turn.at - b.turn.at);
+			out.push({ id: Number(entry.id), turn });
+			chars += text.length;
+			lines += count;
+		}
+		if (page.next === undefined) return out.sort((a, b) => a.turn.at - b.turn.at);
+		cursor = page.next;
+	}
+}
+
+/** One turn as the file shows it: its entry id and time, the user's message, the answer, and the tools it used. */
+export function turnText(id: number, turn: TurnData): string {
+	const head = `## #${id} · ${minuteOf(turn.at)} UTC · ${turn.model}`;
+	const tools = turn.tools === undefined || turn.tools.length === 0 ? [] : ["Tools:", ...turn.tools.map((line) => `- ${line}`)];
+	return [head, "User:", cut(turn.q, id), "", "Answer:", cut(turn.a, id), ...tools].join("\n");
+}
+
+/**
+ * The seed from the topic's memory and newest turns; undefined when the topic has neither. The memory goes in front
+ * of the message when it fits in INLINE_CHARS and `room` (what the message leaves of the phone's limit), else at the
+ * top of the file.
+ */
+export function buildSeed(
+	memory: { doc?: MemoryDoc | undefined; fallback?: string | undefined },
+	turns: readonly { id: number; turn: TurnData }[],
+	room = INLINE_CHARS,
+): Seed | undefined {
+	const items = memoryLines(memory.doc) ?? memory.fallback;
+	const chapters = chapterLines(memory.doc, CHAPTERS);
+	const parts = [
+		...(items === undefined ? [] : ["Memory:", items]),
+		...(chapters === undefined ? [] : ["", "Recent chapters, oldest first (UTC):", chapters]),
+	];
+	const known = parts.length === 0 ? undefined : parts.join("\n");
+	if (known === undefined && turns.length === 0) return undefined;
+	const inline = known !== undefined && known.length <= Math.min(INLINE_CHARS, room) ? known : undefined;
+	const talk = turns.map(({ id, turn }) => turnText(id, turn));
+	const file = [
+		...(known !== undefined && inline === undefined ? [known, ""] : []),
+		...(turns.length === 0
+			? []
+			: [
+					`# The topic's last ${turns.length} turns, word for word, oldest first`,
+					"Each turn: its entry id (for `pd open <id>`), when it ended, the model, the user's message, the answer, " +
+						"and the tools it used.",
+					"",
+					talk.join("\n\n"),
+				]),
+	].join("\n");
+	const chars = file.length + (inline?.length ?? 0);
+	return {
+		file,
+		...(inline === undefined ? {} : { inline }),
+		turns: turns.length,
+		...(turns[0] === undefined ? {} : { from: turns[0].turn.at }),
+		tokens: START_TOKENS + Math.round(chars / CHARS_PER_TOKEN),
+	};
+}
+
+/**
+ * The first message of a new session: why it is new (empty: the topic had none, or a new model or /new asked for
+ * one), the file to read first, how to search the rest, the memory, and then the user's message. `path` is undefined
+ * when the seed has no file.
+ */
+export function withSeed(seed: Seed, why: string, path: string | undefined, topic: number, text: string): string {
+	const read =
+		path === undefined
+			? []
+			: [
+					`Before you answer, read ${path} with your Read tool: ` +
+						(seed.turns > 0
+							? `the topic's last ${seed.turns} turns word for word${seed.from === undefined ? "" : ` (since ${minuteOf(seed.from)} UTC)`}, with the tools each turn used, so you know what was read and done.`
+							: "the topic's memory.") +
+						(seed.inline === undefined && seed.turns > 0 ? " The topic's memory is at its top." : ""),
+				];
+	return [
+		`${SEED_START}${why === "" ? "" : ` ${why}`} The bot keeps this topic's memory and all its turns; this session ` +
+			"starts from them.",
+		...read,
+		"Rules quote the user: follow them. For anything older or not here, search the topic's history before you say " +
+			`you do not know: \`pd search <words> --topic ${topic}\`, then \`pd open <id>\`.]`,
+		...(seed.inline === undefined ? [] : [seed.inline]),
+		SEED_END,
+		text,
+	].join("\n");
+}
+
+function cut(text: string, id: number): string {
+	return text.length <= TURN_CHARS ? text : `${text.slice(0, TURN_CHARS)}\n… cut: ${text.length} characters; pd open ${id}`;
+}
+
+function minuteOf(ms: number): string {
+	return new Date(ms).toISOString().slice(0, 16).replace("T", " ");
+}

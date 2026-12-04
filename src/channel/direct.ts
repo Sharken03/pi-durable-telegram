@@ -5,15 +5,17 @@ import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { defineTask, type TaskId, type TaskRuntime } from "@earendil-works/pi-durable";
 import type { WorkerClient } from "../plugins/workers/rpc.ts";
 import { PUT_LIMIT_BYTES } from "../plugins/workers/save-to-phone.ts";
-import { isClaude, NO_ROOM, ownWords, phoneClient, WORKER_TASK, watchIn } from "../plugins/workers/task.ts";
+import { CLAUDE_ACCOUNTS, isClaude, NO_ROOM, ownWords, phoneClient, WORKER_TASK, watchIn } from "../plugins/workers/task.ts";
 import { errorSummary, type Logger } from "../runtime/log.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
 import type { TelegramPort } from "../telegram/port.ts";
 import { sendLag } from "../telegram/trace.ts";
-import { talkSince, withBack, withCarry, withFallback, withNotes, withReset } from "./direct-carry.ts";
+import { talkSince, withBack, withCarry, withNotes } from "./direct-carry.ts";
 import { ChatInfo, ChatSettings, type DirectMode } from "./docs.ts";
 import { recordIn } from "./intake.ts";
+import { Memory, memoryLines } from "./memory.ts";
 import { Notes, notesLines } from "./notes.ts";
+import { buildSeed, newestTurns, type Seed, seedPath, withSeed } from "./seed.ts";
 import { type ChannelRuntime, type CommandScope, type MessageScope, reply } from "./scope.ts";
 
 /** The folder of a direct topic without a project, inside the phone's projects directory. */
@@ -33,8 +35,11 @@ type Runtime = TaskRuntime<DirectInput, State, null, object>;
 
 /** `delivery`: what the phone did with a message sent while a session exists (steer, redirect or next_turn). */
 type Sent = { id?: string; cwd?: string; model?: string; delivery?: string };
-/** `fallback`: the next free model took over (its name), or Claude is back (null). */
-type Delivered = Sent & { id: string; fallback?: string | null };
+/**
+ * `fallback`: the next free model took over (its name), or Claude is back (null). `rotated`: the session that a new
+ * one from the seed replaced, because its account had no room.
+ */
+type Delivered = Sent & { id: string; fallback?: string | null; rotated?: string };
 
 /** A short, silent reply when a message went into a running turn, as Claude Code shows a message sent mid-turn. */
 export const DELIVERY_NOTES: Record<string, string> = {
@@ -74,35 +79,60 @@ const TYPING_MS = 4_000;
 /** The phone's words for a worker it no longer knows: then the topic starts a new session. */
 const UNKNOWN_WORKER = /unknown worker/i;
 
-/**
- * The idle reset: after this pause the prompt cache has expired, so the next turn writes the whole context again. A
- * session with more context than RESET_MIN_CONTEXT then costs less as a new session that reads its last turns.
- */
+/** After this pause the prompt cache has expired, so the next turn writes the session's whole context again. */
 export const IDLE_RESET_MS = 60 * 60_000;
-export const RESET_MIN_CONTEXT = 40_000;
+/** A new session pays off when the old one would write at least this much more than the seed into a cold cache. */
+export const ROTATE_MARGIN = 10_000;
+/** Above this the next message starts a new session from the seed, warm cache or not. */
+export const ROTATE_MAX = 200_000;
+/** The phone takes a task of at most 20,000 characters; the seed's own lines need some of it. */
+const TASK_ROOM = 18_500;
 
-/** What the phone says about a worker, as far as the idle reset reads it. */
+/** What the phone says about a worker, as far as the rotation reads it. */
 type WorkerView = { turn_active?: boolean; background?: number; last_used_s?: number | null; usage?: { used?: number | null } | null };
 
 /**
- * Whether the topic's session gets an idle reset before this message, and the numbers for the notice. Only in a topic
- * with `/direct keep off`. The phone's view wins over the stored values, which are the fallback when the phone no
- * longer knows the worker. Never while a turn or a background job runs.
+ * Whether the topic's session may start over from the seed before this message: why, its context, and whether its
+ * cache is cold (then the caller compares the context with the seed). Not with `/direct keep on`, in the Claude app,
+ * or while a turn or a background job runs. The phone's view wins over the stored values, which are the fallback when
+ * the phone no longer knows the worker.
  */
-export function idleReset(
+export function rotation(
 	direct: DirectMode,
 	view: WorkerView | undefined,
 	now: number,
-): { idleMin: number; context: number } | undefined {
-	if (direct.reset !== true || direct.session === undefined || direct.app === true) return undefined;
+): { why: string; context: number; cold: boolean } | undefined {
+	if (direct.keep === true || direct.session === undefined || direct.app === true) return undefined;
 	if (view?.turn_active === true || (view?.background ?? 0) > 0) return undefined;
-	const usedS = view?.last_used_s;
-	const idleMs = typeof usedS === "number" ? usedS * 1000 : direct.lastTurnAt === undefined ? undefined : now - direct.lastTurnAt;
 	const seen = view?.usage?.used;
 	const context = typeof seen === "number" ? seen : direct.context;
-	if (idleMs === undefined || context === undefined) return undefined;
-	if (idleMs <= IDLE_RESET_MS || context <= RESET_MIN_CONTEXT) return undefined;
-	return { idleMin: Math.round(idleMs / 60_000), context };
+	if (context === undefined) return undefined;
+	const size = `${Math.round(context / 1000)}k tokens of context`;
+	if (context > ROTATE_MAX) return { why: `had grown to ${size}`, context, cold: false };
+	const usedS = view?.last_used_s;
+	const idleMs = typeof usedS === "number" ? usedS * 1000 : direct.lastTurnAt === undefined ? undefined : now - direct.lastTurnAt;
+	if (idleMs !== undefined && idleMs > IDLE_RESET_MS)
+		return { why: `was idle for ${Math.round(idleMs / 60_000)} min with ${size}`, context, cold: true };
+	if (direct.cold === true) return { why: `had ${size} at another effort level`, context, cold: true };
+	return undefined;
+}
+
+/** A new session from the seed costs less than the old session's cold cache, or the old one is too large. */
+export function seedPays(due: { context: number; cold: boolean }, seed: Pick<Seed, "tokens">): boolean {
+	return !due.cold || due.context > seed.tokens + ROTATE_MARGIN;
+}
+
+/** The end of the notice when a new session starts from the seed. */
+const FROM_SEED = "It starts from the topic's memory and last turns. /direct back goes on in the old one.";
+
+/** Why a stand-in answers: the first line of its seed. */
+const STAND_IN =
+	"No Claude account has room now, so you answer in Claude Code's place in this Telegram topic. Claude Code's " +
+	"session stays on the phone and goes on when an account has room again. Work on the phone with your own tools.";
+
+/** The other Claude accounts, for a start that must go on with the session on its own account. */
+function otherAccounts(account: string): string[] {
+	return [...CLAUDE_ACCOUNTS].filter((each) => each !== account);
 }
 
 /**
@@ -138,15 +168,17 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 
 	/**
 	 * The message to the topic's worker. With no Claude account with room, the next free model in the phone's order
-	 * answers, with the notebook and the last turns; each later message tries Claude first, and Claude goes on in its
-	 * session with the turns it missed.
+	 * answers from the seed; each later message tries Claude first, and Claude goes on in its session with the turns it
+	 * missed. A session whose worker is gone goes on on its own account; when that account has no room and the session
+	 * is large, a new session starts from the seed (`rotated`). `seeded` gives the user's message behind the seed, or
+	 * undefined when the topic has none or `pays` says no.
 	 */
 	async function deliver(
 		client: WorkerClient,
 		direct: DirectMode,
 		cwd: string,
 		text: string,
-		notes: () => Promise<string | undefined>,
+		seeded: (why: string, pays?: (seed: Seed) => boolean) => Promise<string | undefined>,
 	): Promise<Delivered> {
 		// A window that is gone already is fine: the session file is what the start below resumes.
 		if (direct.app === true && direct.session !== undefined)
@@ -168,18 +200,20 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 			const { delivery: _first, ...fresh } = started;
 			return fresh;
 		};
-		// The phone picks the first Claude account with room, and goes on with the topic's session when it has one.
-		const claude = (task: string) =>
+		// The phone picks the first Claude account with room that is not in `avoid`, and goes on with the topic's session
+		// unless `resume` is false.
+		const claude = (task: string, avoid: string[] = [], resume = true) =>
 			start({
 				task,
 				model: direct.model,
 				any_account: true,
+				...(avoid.length === 0 ? {} : { avoid }),
 				...(direct.effort === undefined ? {} : { effort: direct.effort }),
-				...(direct.session === undefined ? {} : { resume_session: direct.session }),
+				...(direct.session === undefined || !resume ? {} : { resume_session: direct.session }),
 			});
 		const next = async (): Promise<Delivered> => {
 			const started = await start({
-				task: withFallback(await notes(), direct.log, text),
+				task: (await seeded(STAND_IN)) ?? text,
 				model: "auto",
 				// The topic's level goes to the stand-in too: the phone turns it into the model that has it.
 				...(direct.effort === undefined ? {} : { effort: direct.effort }),
@@ -202,10 +236,45 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 		const sent = await send();
 		if (sent !== undefined) return sent;
 		try {
+			const { session, account, context } = direct;
+			if (session !== undefined && account !== undefined && context !== undefined && CLAUDE_ACCOUNTS.has(account) &&
+				direct.keep !== true && direct.app !== true) {
+				// Another account would write the session's whole context again, uncached.
+				try {
+					return await claude(text, otherAccounts(account));
+				} catch (error) {
+					if (!roomless(error)) throw error;
+				}
+				const fresh = await seeded(
+					`This topic's previous session (${session}) is on a Claude account that has no room now, and another ` +
+						`account would read its ${Math.round(context / 1000)}k tokens of context again uncached, so the bot ` +
+						"started this one.",
+					(seed) => seedPays({ context, cold: true }, seed),
+				);
+				if (fresh !== undefined) return { ...(await claude(fresh, [], false)), rotated: session };
+			}
 			return await claude(text);
 		} catch (error) {
 			if (!roomless(error)) throw error;
 			return await next();
+		}
+	}
+
+	/** Put the seed's file on the phone: its path, or undefined when the seed has no file or the put failed (logged). */
+	async function writeSeed(client: WorkerClient, topic: number, seed: Seed, input: DirectInput): Promise<string | undefined> {
+		const sizes = { turns: seed.turns, file: seed.file.length, inline: seed.inline?.length ?? 0, tokens: seed.tokens };
+		deps.log.info("direct_seed", { chat: input.chatId, ...sizes });
+		if (seed.file === "") return undefined;
+		try {
+			const put = await client.json<{ path: string }>("put_project_file", {
+				path: seedPath(deps.phoneProjects, topic),
+				content_base64: Buffer.from(seed.file).toString("base64"),
+				overwrite: true,
+			});
+			return put.path;
+		} catch (error) {
+			deps.log.warn("direct_seed_failed", { chat: input.chatId, error: errorSummary(error) });
+			return undefined;
 		}
 	}
 
@@ -222,25 +291,28 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 	}
 
 	/**
-	 * The idle reset (see `idleReset`): the old worker stops, the topic forgets its session and keeps it as `previous`
-	 * for `/direct back`, and the user gets a notice. The claim is one commit that checks the session is still the same,
-	 * so two messages after one pause reset it once. The topic's new setting and the old session's numbers, or
-	 * undefined when there is no reset.
+	 * Start the topic over from the seed when `rotation` says so and the seed costs less: the old worker stops, the topic
+	 * forgets its session and keeps it as `previous` for `/direct back`, and the user gets a notice. The claim is one
+	 * commit that checks the session is still the same, so two messages after one pause start over once. The topic's new
+	 * setting, the seed and the reason, or undefined when the session goes on.
 	 */
-	async function resetIfIdle(
+	async function rotateIfDue(
 		client: WorkerClient,
 		direct: DirectMode,
 		input: DirectInput,
 		runtime: Runtime,
 		context: Context,
-	): Promise<{ direct: DirectMode; old: { session: string; idleMin: number; context: number } } | undefined> {
+		seedNow: () => Promise<Seed | undefined>,
+	): Promise<{ direct: DirectMode; seed: Seed; why: string } | undefined> {
 		const session = direct.session;
-		if (session === undefined || direct.reset !== true) return undefined;
+		if (session === undefined || direct.keep === true || direct.app === true) return undefined;
 		let view: WorkerView | undefined;
 		if (direct.worker !== undefined)
 			view = await client.json<WorkerView>("agent_status", { worker_id: direct.worker }).catch(() => undefined);
-		const reset = idleReset(direct, view, Date.now());
-		if (reset === undefined) return undefined;
+		const due = rotation(direct, view, Date.now());
+		if (due === undefined) return undefined;
+		const seed = await seedNow();
+		if (seed === undefined || !seedPays(due, seed)) return undefined;
 		let next: DirectMode | undefined;
 		await runtime.commit(async (tx) => {
 			const doc = await tx.doc(ChatSettings, runtime.conversationId);
@@ -250,7 +322,9 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 			delete doc.direct.session;
 			delete doc.direct.lastTurnAt;
 			delete doc.direct.context;
-			next = structuredClone(doc.direct);
+			delete doc.direct.cold;
+			// The doc is a tracked proxy that structuredClone refuses; the topic's setting is plain JSON.
+			next = JSON.parse(JSON.stringify(doc.direct)) as DirectMode;
 			return undefined;
 		}, context);
 		if (next === undefined) return undefined;
@@ -260,13 +334,9 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 				deps.log.warn("direct_stop_failed", { worker, error: errorSummary(error) });
 			});
 		}
-		deps.log.info("direct_idle_reset", { chat: input.chatId, session, idle_min: reset.idleMin, context: reset.context });
-		await tell(
-			input,
-			`🔄 New Claude Code session: the old one was idle ${reset.idleMin} min with ${Math.round(reset.context / 1000)}k ` +
-				"tokens of context. It reads the last turns. /direct back goes on in the old session.",
-		);
-		return { direct: next, old: { session, ...reset } };
+		deps.log.info("direct_rotated", { chat: input.chatId, session, why: due.why, context: due.context, seed: seed.tokens });
+		await tell(input, `🔄 New Claude Code session: the old one ${due.why}. ${FROM_SEED}`);
+		return { direct: next, seed, why: `This topic's previous session (${session}) ${due.why}, so the bot started this one.` };
 	}
 
 	return defineTask<DirectInput, State, null>({
@@ -294,27 +364,51 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 						// The first message after /direct again also tells what was said with the bot's model meanwhile.
 						if (direct.carryFrom !== undefined)
 							text = withCarry(await talkSince(runtime, direct.carryFrom, context), text);
-						const fresh = await resetIfIdle(client, direct, input, runtime, context);
+						const message = text;
+						const topic = Number(runtime.conversationId);
+						// The memory before its first update is the old notebook.
+						const memory = async () => ({
+							doc: await runtime.snapshot(Memory, runtime.conversationId, context),
+							fallback: notesLines(await runtime.snapshot(Notes, runtime.conversationId, context)),
+						});
+						const seedNow = async () =>
+							buildSeed(await memory(), await newestTurns(runtime, context), TASK_ROOM - message.length);
+						const seeded = async (why: string, pays?: (seed: Seed) => boolean) => {
+							const seed = await seedNow();
+							if (seed === undefined || (pays !== undefined && !pays(seed))) return undefined;
+							return withSeed(seed, why, await writeSeed(client, topic, seed, input), topic, message);
+						};
+						const fresh = await rotateIfDue(client, direct, input, runtime, context, seedNow);
 						if (fresh !== undefined) {
 							direct = fresh.direct;
-							text = withReset(fresh.old, fresh.direct.log, text);
-						}
-						const notes = async () => notesLines(await runtime.snapshot(Notes, runtime.conversationId, context));
-						// A new session, or one that just compacted, reads the notebook once.
-						if (direct.notes === true || (direct.worker === undefined && direct.session === undefined)) {
-							const items = await notes();
+							text = withSeed(fresh.seed, fresh.why, await writeSeed(client, topic, fresh.seed, input), topic, message);
+						} else if (direct.worker === undefined && direct.session === undefined) {
+							// The first message, a new model, or /new.
+							text = (await seeded("")) ?? message;
+						} else if (direct.notes === true) {
+							// The session just compacted: it reads the topic's memory once.
+							const { doc, fallback } = await memory();
+							const items = memoryLines(doc) ?? fallback;
 							if (items !== undefined) {
-								text = withNotes(items, text, Number(runtime.conversationId));
+								text = withNotes(items, message, topic);
 								deps.log.info("direct_notes_sent", { chat: input.chatId, chars: items.length });
 							}
 						}
-						done = await deliver(client, direct, cwd, text, notes);
+						done = await deliver(client, direct, cwd, text, seeded);
+						if (done.rotated !== undefined) {
+							deps.log.info("direct_rotated", { chat: input.chatId, session: done.rotated, why: "account" });
+							await tell(
+								input,
+								"🔄 New Claude Code session: the old one's account has no room, and the other account would read " +
+									`its whole context again. ${FROM_SEED}`,
+							);
+						}
 						if (typeof done.fallback === "string") {
 							deps.log.info("direct_fallback", { chat: input.chatId, model: done.fallback });
 							await tell(
 								input,
 								`↪ No Claude account has room. ${done.fallback} answers until one has; ` +
-									"it read the notebook and the last turns.",
+									"it read the topic's memory and last turns.",
 							);
 						} else if (done.fallback === null) {
 							deps.log.info("direct_fallback_back", { chat: input.chatId, model: done.model });
@@ -335,10 +429,19 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 						const doc = await tx.doc(ChatSettings, runtime.conversationId);
 						// Kept only while the topic still has the same model and effort: /direct with a new choice starts over.
 						if (doc.direct?.model === direct.model && doc.direct.effort === direct.effort) {
+							// A new session replaced the old one: /direct back goes on in it.
+							if (done.rotated !== undefined && doc.direct.session === done.rotated) {
+								const account = doc.direct.account;
+								doc.direct.previous = { session: done.rotated, ...(account === undefined ? {} : { account }) };
+								delete doc.direct.session;
+								delete doc.direct.lastTurnAt;
+								delete doc.direct.context;
+							}
 							doc.direct.worker = done.id;
 							delete doc.direct.app;
 							delete doc.direct.carryFrom;
 							delete doc.direct.notes;
+							delete doc.direct.cold;
 							const account = done.model?.split("/", 1)[0];
 							if (account !== undefined && isClaude(done.model)) doc.direct.account = account;
 							// A new stand-in after the old one was lost keeps the count of turns Claude missed.

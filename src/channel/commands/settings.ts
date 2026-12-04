@@ -112,7 +112,7 @@ export async function runVoice(scope: MessageScope, args: string): Promise<void>
 
 const DIRECT_HELP =
 	"/direct opus|sonnet [low|medium|high|xhigh|max] [rc], /direct off, /direct back or /direct keep on|off " +
-	"(rc: also in the Claude app; back: the earlier session; keep off: a new session after a pause of over 1 h)";
+	"(rc: also in the Claude app; back: the earlier session; keep on: never a new session from the topic's memory)";
 
 /** `Direct: claude/opus, effort high, session w…`, or that the bot's model answers. */
 export function directLine(direct: DirectMode | undefined): string {
@@ -121,7 +121,7 @@ export function directLine(direct: DirectMode | undefined): string {
 	if (direct.worker !== undefined) parts.push(`session ${direct.worker}`);
 	if (direct.account !== undefined) parts.push(`account ${direct.account === "claude2" ? 2 : 1}`);
 	if (direct.rc === true) parts.push("Remote Control: also in the Claude app between answers");
-	if (direct.reset === true) parts.push("keep off: a new session after a pause of over 1 h");
+	if (direct.keep === true) parts.push("keep on: the session keeps its context");
 	return `Direct: ${parts.join(", ")}`;
 }
 
@@ -163,8 +163,8 @@ export async function runDirect(scope: MessageScope, args: string): Promise<void
 }
 
 /**
- * /direct keep on|off: whether the topic's session keeps its context after a long pause (on, the default), or the idle
- * reset may start a new session that reads the last turns (off). The reply text.
+ * /direct keep on|off: whether the topic's session always keeps its context (on), or may start over from the topic's
+ * memory and last turns when its cache is cold or its context is large (off, the default). The reply text.
  */
 async function keepDirect(scope: MessageScope, options: string[]): Promise<string> {
 	const [choice] = options;
@@ -173,14 +173,16 @@ async function keepDirect(scope: MessageScope, options: string[]): Promise<strin
 	await save(scope, (doc) => {
 		if (doc.direct === undefined) return;
 		on = true;
-		if (choice === "off") doc.direct.reset = true;
-		else delete doc.direct.reset;
+		delete doc.direct.reset;
+		if (choice === "on") doc.direct.keep = true;
+		else delete doc.direct.keep;
 	});
 	if (!on) return "Direct mode is off in this topic.";
 	return choice === "on"
 		? "Keep: on. The Claude Code session keeps its context, also after a long pause."
-		: "Keep: off. After a pause of over 1 hour, the next message starts a new Claude Code session that reads " +
-				"the last turns. /direct back goes on in the old one.";
+		: "Keep: off. After a pause of over 1 hour, a new effort or another account, and above 200k tokens, the next " +
+				"message starts a new Claude Code session from the topic's memory and last turns. /direct back goes on in " +
+				"the old one.";
 }
 
 /** Direct mode off, as `/direct off`; the reply text. */
@@ -205,15 +207,18 @@ export async function chooseDirect(
 	await save(scope, (doc) => {
 		// The same model keeps the session; rc only changes where it is between answers.
 		const kept = doc.direct?.model === wanted.model ? { ...doc.direct } : undefined;
-		// A new effort goes on in the same session: the next message starts a worker at that level that resumes it.
+		// A new effort goes on in the same session: the next message starts a worker at that level that resumes it. The
+		// prompt cache does not carry over to another level, so a large session may start over from the seed instead.
 		if (kept !== undefined && kept.effort !== wanted.effort) {
 			delete kept.worker;
+			if (kept.session !== undefined) kept.cold = true;
 			if (wanted.effort === undefined) delete kept.effort;
 			else kept.effort = wanted.effort;
 		}
 		next = kept ?? (doc.direct === undefined ? resumed(wanted, doc.pausedDirect) : wanted);
-		// keep off belongs to the topic, not to the model: it stays when the model or effort changes.
-		if (doc.direct?.reset === true || doc.pausedDirect?.reset === true) next.reset = true;
+		// keep on belongs to the topic, not to the model: it stays when the model or effort changes.
+		delete next.reset;
+		if (doc.direct?.keep === true || doc.pausedDirect?.keep === true) next.keep = true;
 		delete doc.pausedDirect;
 		if (rc) next.rc = true;
 		else delete next.rc;

@@ -1090,6 +1090,180 @@ test("direct fallback: with no Claude account with room the next free model answ
 	assert.equal(after.session, SESSION);
 });
 
+test("direct rotation: after a long pause a large session starts over from the seed file; keep on goes on in it", async () => {
+	const OLD = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+	const NEW = "1a2b3c4d-5e6f-4081-92a3-b4c5d6e7f809";
+	let idleS = 30;
+	let starts = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			put_project_file: (args) => ({ path: args.path, bytes: 1, replaced: true }),
+			start_agent: () => {
+				starts += 1;
+				return { id: `w${starts}`, cwd: "/c", model: "claude/opus", status: "running" };
+			},
+			agent_status: (args) => ({
+				id: args.worker_id,
+				status: "idle",
+				model: "claude/opus",
+				session: args.worker_id === "w1" ? OLD : NEW,
+				last_used_s: idleS,
+				usage: { used: 120_000 },
+			}),
+			agent_result: (args) => `<worker_log>\nSvar fra ${String(args.worker_id)}\n</worker_log>`,
+			send_to_agent: (args) => ({ id: args.worker_id, status: "running" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	const conversation = async () => (await t.agent.harness.snapshot(ChatMap, BG))?.chats[String(CHAT)] as ConversationId;
+	const direct = async () => (await t.agent.harness.snapshot(ChatSettings, await conversation(), BG))?.direct;
+	const has = (part: string) => port.textsIn(CHAT).some((text) => text.includes(part));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "første"));
+	await waitFor(async () => (await direct())?.context === 120_000, { what: "the first turn's end" });
+	assert.equal(fake.calls.find((call) => call.name === "start_agent")?.args.task, "første", "an empty topic has no seed");
+
+	// Two hours later the cache is cold, and 120k tokens cost more than the seed.
+	idleS = 7200;
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "anden"));
+	await waitFor(() => has("Svar fra w2"), { what: "the new session's answer" });
+	assert.ok(fake.calls.some((call) => call.name === "stop_agent" && call.args.worker_id === "w1"), "the old worker stops");
+	const topic = Number(await conversation());
+	const put = fake.calls.find((call) => call.name === "put_project_file");
+	assert.equal(put?.args.path, `/phone/projekter/chats/.seeds/${topic}.md`);
+	assert.equal(put?.args.overwrite, true);
+	const file = Buffer.from(String(put?.args.content_base64), "base64").toString();
+	assert.match(file, /^# The topic's last 1 turns, word for word, oldest first\n/);
+	assert.match(file, /\nUser:\nførste\n\nAnswer:\nSvar fra w1$/);
+	const start = fake.calls.filter((call) => call.name === "start_agent")[1];
+	assert.equal(start?.args.resume_session, undefined, "a new session");
+	const task = String(start?.args.task);
+	assert.ok(
+		task.startsWith(
+			`[New session for this topic. This topic's previous session (${OLD}) was idle for 120 min with 120k tokens ` +
+				"of context, so the bot started this one. The bot keeps",
+		),
+	);
+	assert.ok(task.includes(`\nBefore you answer, read /phone/projekter/chats/.seeds/${topic}.md with your Read tool`));
+	assert.ok(task.endsWith("\n[End of the seed. The user's message:]\nanden"));
+	assert.ok(
+		has(
+			"🔄 New Claude Code session: the old one was idle for 120 min with 120k tokens of context. It starts from the " +
+				"topic's memory and last turns. /direct back goes on in the old one.",
+		),
+	);
+	const after = await waitFor(async () => ((await direct())?.session === NEW ? await direct() : undefined));
+	assert.deepEqual(after.previous, { session: OLD, account: "claude" });
+	assert.equal(after.worker, "w2");
+	const log = await (await t.agent.harness.conversation(await conversation(), BG))?.entries({ order: "ascending" }, 100, undefined, BG);
+	const asked = (log?.items ?? []).filter((entry) => TurnEntry.is(entry)).map((entry) => (entry.data as TurnData).q);
+	assert.deepEqual(asked, ["første", "anden"], "the turn keeps the user's own words, not the seed");
+
+	// With keep on the same pause goes on in the session.
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/direct keep on"));
+	await waitFor(() => has("Keep: on."));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 5, "tredje"));
+	await waitFor(() => fake.calls.some((call) => call.name === "send_to_agent" && call.args.text === "tredje"), {
+		what: "the third message",
+	});
+	assert.equal(fake.calls.filter((call) => call.name === "start_agent").length, 2);
+	assert.equal(fake.calls.filter((call) => call.name === "stop_agent").length, 1);
+});
+
+test("direct rotation: a gone worker goes on on its own account; with no room there a large session starts over, a small one moves", async () => {
+	const OLD = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
+	const NEW = "1a2b3c4d-5e6f-4081-92a3-b4c5d6e7f809";
+	let room = ["claude", "claude2"];
+	const gone = new Set<string>();
+	const workers: Record<string, { model: string; session: string; used: number }> = {};
+	let starts = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			put_project_file: (args) => ({ path: args.path, bytes: 1, replaced: true }),
+			start_agent: (args) => {
+				const avoid = (args.avoid as string[] | undefined) ?? [];
+				const account = room.find((each) => !avoid.includes(each));
+				if (account === undefined) throw new Error("no Claude account has room: claude: 5h 100 %; claude2: 5h 100 %");
+				starts += 1;
+				const id = `w${starts}`;
+				const session = typeof args.resume_session === "string" ? args.resume_session : starts === 1 ? OLD : NEW;
+				workers[id] = { model: `${account}/opus`, session, used: session === OLD ? 120_000 : 20_000 };
+				return { id, cwd: "/c", model: `${account}/opus`, status: "running" };
+			},
+			agent_status: (args) => {
+				const id = String(args.worker_id);
+				if (gone.has(id)) throw new Error(`unknown worker ${id}`);
+				const worker = workers[id];
+				return { id, status: "idle", model: worker?.model, session: worker?.session, usage: { used: worker?.used } };
+			},
+			agent_result: (args) => `<worker_log>\nSvar fra ${String(args.worker_id)}\n</worker_log>`,
+			send_to_agent: (args) => {
+				const id = String(args.worker_id);
+				if (gone.has(id)) throw new Error(`unknown worker ${id}`);
+				return { id, status: "running" };
+			},
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	const direct = async () => {
+		const id = (await t.agent.harness.snapshot(ChatMap, BG))?.chats[String(CHAT)];
+		return (await t.agent.harness.snapshot(ChatSettings, id as never, BG))?.direct;
+	};
+	const has = (part: string) => port.textsIn(CHAT).some((text) => text.includes(part));
+	const startArgs = () => fake.calls.filter((call) => call.name === "start_agent").map((call) => call.args);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "første"));
+	await waitFor(async () => (await direct())?.context === 120_000, { what: "the first turn's end" });
+
+	// The phone forgot the worker, and only the other account has room: 120k tokens uncached cost more than the seed.
+	gone.add("w1");
+	room = ["claude2"];
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "anden"));
+	await waitFor(() => has("Svar fra w2"), { what: "the new session's answer" });
+	const [, own, fresh] = startArgs();
+	assert.deepEqual(
+		{ task: own?.task, avoid: own?.avoid, resume: own?.resume_session },
+		{ task: "anden", avoid: ["claude2"], resume: OLD },
+		"first the session on its own account",
+	);
+	assert.equal(fresh?.resume_session, undefined);
+	assert.equal(fresh?.avoid, undefined);
+	assert.ok(
+		String(fresh?.task).startsWith(
+			`[New session for this topic. This topic's previous session (${OLD}) is on a Claude account that has no room ` +
+				"now, and another account would read its 120k tokens of context again uncached, so the bot started this one.",
+		),
+	);
+	assert.ok(String(fresh?.task).endsWith("\nanden"));
+	assert.ok(
+		has("🔄 New Claude Code session: the old one's account has no room, and the other account would read its whole context again."),
+	);
+	const moved = await waitFor(async () => {
+		const now = await direct();
+		return now?.session === NEW && now.context === 20_000 ? now : undefined;
+	});
+	assert.deepEqual(moved.previous, { session: OLD, account: "claude" });
+	assert.equal(moved.account, "claude2");
+
+	// A small session costs less to read again on the other account than a seed: it moves with its context.
+	gone.add("w2");
+	room = ["claude"];
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "tredje"));
+	await waitFor(() => has("Svar fra w3"), { what: "the moved session's answer" });
+	const [, , , own2, other] = startArgs();
+	assert.deepEqual(own2?.avoid, ["claude"], "its own account has no room");
+	assert.deepEqual(
+		{ task: other?.task, avoid: other?.avoid, resume: other?.resume_session },
+		{ task: "tredje", avoid: undefined, resume: NEW },
+	);
+	assert.equal(fake.calls.filter((call) => call.name === "put_project_file").length, 1, "no seed for the small session");
+	assert.equal(port.textsIn(CHAT).filter((text) => text.startsWith("🔄")).length, 1);
+});
+
 test("direct rc: after an answer the session moves to the Claude app, and the next message brings it back", async () => {
 	const SESSION = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
 	let starts = 0;
@@ -1218,7 +1392,8 @@ test("T-panel-direct: the panel says who answers, switches Bot and Claude Code, 
 		if (doc.direct !== undefined) Object.assign(doc.direct, { worker: "w1", session: "s-1" });
 	}, BG);
 	shown = await tap("ork:d:e:xhigh");
-	assert.deepEqual(await direct(), { model: "claude/opus", effort: "xhigh", session: "s-1" });
+	const cold = { model: "claude/opus", effort: "xhigh", session: "s-1", cold: true };
+	assert.deepEqual(await direct(), cold, "a new effort keeps the session; its cache is cold");
 	assert.equal(shown?.text, "Answers here: 📱 Claude Code · opus · xhigh");
 	assert.deepEqual(rows(shown)[3], ["high", "✅ xhigh", "max"]);
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "/direct opus max"));
@@ -1283,7 +1458,8 @@ test("direct notes: a new session and a session that just compacted read the top
 	};
 
 	await say(2, "første", 1);
-	assert.match(String(tasks()[0]), /^\[The bot's notebook for this topic:.*\nRules:\n- Svar altid på dansk \(2026-12-02\)\n.*`pd search <words> --topic \d+`.*\n\[End of the notebook\. The user's message:\]\nførste$/s);
+	// A new session starts from the seed; before the memory's first update, the notebook is its memory.
+	assert.match(String(tasks()[0]), /^\[New session for this topic\. The bot keeps.*`pd search <words> --topic \d+`.*\nMemory:\nRules:\n- Svar altid på dansk \(2026-12-02\)\n\[End of the seed\. The user's message:\]\nførste$/s);
 	used = 160_000;
 	await say(3, "anden", 2);
 	assert.equal(tasks()[1], "anden", "a session that goes on reads no notebook");

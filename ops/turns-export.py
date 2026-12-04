@@ -22,6 +22,7 @@ BLOCKS = [
     ("[While no Claude account had room,", "[End of those turns. The user's message:]"),
     ("[The bot's notebook for this topic:", "[End of the notebook. The user's message:]"),
     ("[New Claude Code session.", "[The user's new message:]"),
+    ("[New session for this topic.", "[End of the seed. The user's message:]"),
     ("[While direct mode was off, the user talked with the bot's own model in this topic:]",
      "[The user now writes to you again:]"),
 ]

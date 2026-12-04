@@ -4,6 +4,7 @@ import { AssistantEntry, UserEntry } from "@earendil-works/pi-durable";
 import { inputText } from "../delivery/answer-check.ts";
 import { finalReplyText } from "../delivery/final-text.ts";
 import { type EntryReader, readEntries } from "../delivery/run-entries.ts";
+import { SEED_END, SEED_START } from "./seed.ts";
 
 /**
  * What a topic carries over when it goes between direct mode and the bot's own model, so it reads as one talk: the
@@ -48,6 +49,7 @@ export function withoutCarry(text: string): string {
 		[BACK_START, BACK_END],
 		[NOTES_START, NOTES_END],
 		[RESET_START, RESET_END],
+		[SEED_START, SEED_END],
 		[CARRY_START, CARRY_END],
 	] as const) {
 		if (!rest.startsWith(start)) continue;
@@ -141,31 +143,11 @@ export function withNotes(items: string, text: string, topic?: number): string {
 	].join("\n");
 }
 
+/** The block that the idle reset put in front of a message before the seed replaced it; old tasks still have it. */
 const RESET_START = "[New Claude Code session.";
 const RESET_END = "[The user's new message:]";
-/** The turns a new session after an idle reset reads: about 3k tokens at most. */
+/** The turns a stand-in after a used-up account mid-turn reads: about 3k tokens at most. */
 const RESET_TURNS = 4;
-
-/**
- * The first message of a session that the idle reset started: who the old session was, how to read it, and its last
- * turns, then the user's message.
- */
-export function withReset(
-	old: { session: string; idleMin: number; context: number },
-	log: readonly DirectTurn[] | undefined,
-	text: string,
-): string {
-	const turns = (log ?? []).slice(-RESET_TURNS).map((turn) => `User: ${turn.q}\nYou: ${turn.a}`);
-	return [
-		`${RESET_START} This topic's previous session (${old.session}) was idle for ${old.idleMin} min with ` +
-			`${Math.round(old.context / 1000)}k tokens of context, so the bot started this one to save tokens. Its full ` +
-			`transcript is on the phone: \`turns read ${old.session.slice(0, 8)}\` or \`turns search "<words>"\`. Read it when ` +
-			"the user refers to something you do not have here. Its last turns, oldest first:]",
-		...turns,
-		RESET_END,
-		text,
-	].join("\n");
-}
 
 /** The block the bot's model reads before its next message: the last direct turns, oldest first. */
 export function handbackText(model: string, log: readonly DirectTurn[]): string {

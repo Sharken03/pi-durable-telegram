@@ -118,7 +118,7 @@ export function setWorkerPollMs(ms: number): void {
 }
 
 /** The phone's Claude accounts: account 1 and account 2. */
-const CLAUDE_ACCOUNTS = new Set(["claude", "claude2"]);
+export const CLAUDE_ACCOUNTS = new Set(["claude", "claude2"]);
 
 /** True for a model on one of the phone's Claude accounts, such as `claude2/opus`. */
 export function isClaude(model: string | undefined): boolean {

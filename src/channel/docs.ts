@@ -204,8 +204,12 @@ export type DirectMode = {
 	fallback?: { model: string; turns: number };
 	/** The session compacted in its last turn: the next message carries the topic's notebook. */
 	notes?: boolean;
-	/** `/direct keep off`: the idle reset may start a new session here. Absent: the session keeps its context. */
+	/** `/direct keep on`: the session keeps its context; it never starts over from the seed. */
+	keep?: boolean;
+	/** From `/direct keep off` before a new session was the default; it changes nothing now. */
 	reset?: boolean;
+	/** The prompt cache is cold for the next message although the pause was short: the effort changed. */
+	cold?: boolean;
 	/** The session the idle reset or `/new` left: `/direct back` goes on with it. */
 	previous?: { session: string; account?: string };
 };
