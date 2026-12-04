@@ -12,7 +12,7 @@ import {
 } from "../../src/media/attachments.ts";
 import { createDeepgramStt, kindForStatus, languageQuery, parseTranscript } from "../../src/media/deepgram.ts";
 import { SttError } from "../../src/media/stt.ts";
-import { DownloadError, downloadToFile } from "../../src/telegram/download.ts";
+import { DownloadError, downloadToFile, downloadToMemory } from "../../src/telegram/download.ts";
 import { tempDir } from "../helpers/agent.ts";
 import { FakeTelegram } from "../helpers/fake-telegram.ts";
 
@@ -92,6 +92,63 @@ test("download: part file renamed atomically; limits and HTTP errors are token-f
 		assert.deepEqual((await readdir(join(dir, "inbox", "d"))).sort(), ["1-a.bin"]);
 		port.downloadFile = async () => new Response("x", { status: 502 });
 		await assert.rejects(downloadToFile({ port, fileId: "f1" }, join(dir, "x")), /download failed: HTTP 502/);
+	} finally {
+		await cleanup();
+	}
+});
+
+test("download: a network error gets one more attempt after a pause; other failures do not", async () => {
+	const { dir, cleanup } = await tempDir();
+	try {
+		const port = new FakeTelegram();
+		port.files.set("f1", new Uint8Array([1, 2, 3]));
+		const real = port.downloadFile.bind(port);
+		const reset = () =>
+			new TypeError("fetch failed", { cause: Object.assign(new Error("read"), { code: "ECONNRESET" }) });
+		let calls = 0;
+		let failures = 1;
+		port.downloadFile = async (path, signal) => {
+			calls += 1;
+			if (failures-- > 0) throw reset();
+			return real(path, signal);
+		};
+		const retries: DownloadError[] = [];
+		const source = { port, fileId: "f1", retryDelayMs: 0, onRetry: (error: DownloadError) => retries.push(error) };
+		const dest = join(dir, "inbox", "d", "1-a.bin");
+		assert.equal(await downloadToFile(source, dest), 3);
+		assert.deepEqual([...(await readFile(dest))], [1, 2, 3]);
+		assert.equal(calls, 2);
+		assert.deepEqual(
+			retries.map((error) => [error.message, error.detail]),
+			[["download failed: network error", "ECONNRESET"]],
+		);
+		assert.deepEqual(await readdir(join(dir, "inbox", "d")), ["1-a.bin"], "no part file is left");
+
+		// The second attempt is the last one.
+		calls = 0;
+		failures = 5;
+		retries.length = 0;
+		await assert.rejects(downloadToMemory(source), (error: unknown) => {
+			assert.ok(error instanceof DownloadError);
+			assert.equal(error.network, true);
+			assert.equal(error.detail, "ECONNRESET");
+			return true;
+		});
+		assert.equal(calls, 2);
+		assert.equal(retries.length, 1);
+
+		// An HTTP error, a missing file and a file that is too big fail at once.
+		calls = 0;
+		retries.length = 0;
+		port.downloadFile = async () => {
+			calls += 1;
+			return new Response("x", { status: 502 });
+		};
+		await assert.rejects(downloadToMemory(source), /HTTP 502/);
+		await assert.rejects(downloadToMemory({ ...source, fileId: "gone" }), /invalid file_id/);
+		await assert.rejects(downloadToMemory({ ...source, limit: 1 }), /too big/);
+		assert.equal(calls, 1);
+		assert.equal(retries.length, 0);
 	} finally {
 		await cleanup();
 	}

@@ -324,12 +324,23 @@ async function handleAttachment(scope: MessageScope, note?: string): Promise<voi
 /** Download into the inbox; returns the reason when it fails. */
 async function saveAttachment(scope: MessageScope, attachment: Attachment, path: string): Promise<string | undefined> {
 	try {
-		await downloadToFile({ port: scope.rt.port, fileId: attachment.fileId, limit: scope.rt.downloadLimit }, path);
+		await downloadToFile(downloadSource(scope, attachment.fileId), path);
 		return undefined;
 	} catch (error) {
-		scope.rt.log.warn("download_failed", { chat: scope.chatId, error: errorSummary(error) });
+		scope.rt.log.warn("download_failed", { chat: scope.chatId, error: errorSummary(error), ...downloadDetail(error) });
 		return error instanceof DownloadError ? error.message : "the download failed";
 	}
+}
+
+/** A download of the file with the chat's limit; a second attempt after a network error goes to the log only. */
+function downloadSource(scope: MessageScope, fileId: string) {
+	const onRetry = (error: DownloadError) =>
+		scope.rt.log.info("download_retry", { chat: scope.chatId, error: error.message, ...downloadDetail(error) });
+	return { port: scope.rt.port, fileId, limit: scope.rt.downloadLimit, onRetry };
+}
+
+function downloadDetail(error: unknown): { detail?: string } {
+	return error instanceof DownloadError && error.detail !== undefined ? { detail: error.detail } : {};
 }
 
 /**
@@ -415,7 +426,7 @@ async function transcribeOnce(
 	attempt: number,
 ): Promise<Attempted> {
 	try {
-		const bytes = await downloadToMemory({ port: scope.rt.port, fileId, limit: scope.rt.downloadLimit });
+		const bytes = await downloadToMemory(downloadSource(scope, fileId));
 		const settings = await scope.rt.harness.snapshot(ChatSettings, scope.conversation.id, BG);
 		const transcript = await stt.transcribe(bytes, mime, AbortSignal.timeout(90_000), sttLanguage(settings?.voice));
 		return { ok: true, value: transcript.text === "" ? "no speech was recognized." : transcript };
