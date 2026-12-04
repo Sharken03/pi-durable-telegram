@@ -144,11 +144,14 @@ export async function newestTurns(reader: Reader, context: Context): Promise<{ i
 	}
 }
 
-/** One turn as the file shows it: its entry id and time, the user's message, the answer, and the tools it used. */
-export function turnText(id: number, turn: TurnData): string {
+/**
+ * One turn as the file shows it: its entry id and time, the user's message, the answer, and the tools it used. A cut
+ * text names the command that opens the whole turn: `pd open` on the phone, `history_open` for the bot.
+ */
+export function turnText(id: number, turn: TurnData, open = "pd open"): string {
 	const head = `## #${id} · ${minuteOf(turn.at)} UTC · ${turn.model}`;
 	const tools = turn.tools === undefined || turn.tools.length === 0 ? [] : ["Tools:", ...turn.tools.map((line) => `- ${line}`)];
-	return [head, "User:", cut(turn.q, id), "", "Answer:", cut(turn.a, id), ...tools].join("\n");
+	return [head, "User:", cut(turn.q, id, open), "", "Answer:", cut(turn.a, id, open), ...tools].join("\n");
 }
 
 /**
@@ -221,8 +224,8 @@ export function withSeed(seed: Seed, why: string, path: string | undefined, topi
 	].join("\n");
 }
 
-function cut(text: string, id: number): string {
-	return text.length <= TURN_CHARS ? text : `${text.slice(0, TURN_CHARS)}\n… cut: ${text.length} characters; pd open ${id}`;
+function cut(text: string, id: number, open: string): string {
+	return text.length <= TURN_CHARS ? text : `${text.slice(0, TURN_CHARS)}\n… cut: ${text.length} characters; ${open} ${id}`;
 }
 
 function minuteOf(ms: number): string {

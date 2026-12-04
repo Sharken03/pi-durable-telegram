@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
+import { MEMORY_TASK } from "../../src/channel/memory.ts";
 import { splitForTelegram } from "../../src/format/chunk.ts";
 import { TelegramApiError } from "../../src/telegram/errors.ts";
 import { CHAT, newFaux, startTestAgent, tempDir } from "../helpers/agent.ts";
@@ -95,7 +96,9 @@ test("T-upgrade-cancel: a reminder sleeping across reopen is cancelled immediate
 		const idle = newFaux();
 		const third = await startTestAgent({ dir, port, faux: idle, config, deps });
 		try {
-			assert.equal((await third.agent.harness.inspect(BG)).tasks.length, 0);
+			// The topic's memory still waits for the topic to go quiet; no other task is left.
+			const left = (await third.agent.harness.inspect(BG)).tasks.filter((t) => t.record.kind !== MEMORY_TASK);
+			assert.equal(left.length, 0);
 			assert.equal(idle.state.callCount, 0);
 		} finally {
 			await third.close();

@@ -504,6 +504,7 @@ test("T-helper-parked: while its child works, the helper task sleeps on its sett
 		),
 	);
 	const { t, port } = await setup(faux);
+	cleanups.push(() => t.close());
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "go"));
 	await waitFor(() => childStarted, { what: "helper running" });
 	const harness = t.agent.harness;

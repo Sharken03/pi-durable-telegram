@@ -2,9 +2,10 @@ import type { ConversationId, Tx } from "@earendil-works/pi-durable";
 import { defineEntry } from "@earendil-works/pi-durable";
 
 /**
- * One finished direct turn, kept whole in the topic's conversation: the user's message, the answer and what the turn
- * ran. The entry has no `model` messages, so the bot's own model never reads it; the history index and the seed of a
- * new Claude Code session read it. `source` "import": a turn read back from an old Claude Code transcript.
+ * One finished turn, kept whole in the topic's conversation: the user's message, the answer and what the turn ran.
+ * The entry has no `model` messages, so the bot's own model never reads it; the topic's memory, the history index and
+ * the seed of a new Claude Code session read it. `source` "live": a direct turn; "import": a turn read back from an old
+ * Claude Code transcript; "bot": a run of the bot's own model (bot-turns.ts).
  */
 export type TurnData = {
 	/** When the turn ended, ms. */
@@ -22,7 +23,10 @@ export type TurnData = {
 	context?: number;
 	/** One short line per tool call, as the phone shows them: `Read: src/a.ts`. */
 	tools?: string[];
-	source?: "live" | "import";
+	source?: "live" | "import" | "bot";
+	/** A bot turn's run: its first and last entry, whose messages the turn holds. */
+	from?: number;
+	to?: number;
 };
 
 export const TurnEntry = defineEntry<TurnData>("tg.turn");

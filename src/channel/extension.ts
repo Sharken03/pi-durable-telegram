@@ -9,6 +9,7 @@ import type { Logger } from "../runtime/log.ts";
 import type { TelegramPort } from "../telegram/port.ts";
 import { createRenameTopicTool } from "../telegram/rename-topic.ts";
 import { createSendFileTool } from "../telegram/send-file.ts";
+import { botTurnHooks, createBotTurnTask } from "./bot-turns.ts";
 import { ChatSettings } from "./docs.ts";
 import type { MemoryTask } from "./memory.ts";
 import { createSearchChatsTool } from "./search-chats.ts";
@@ -39,7 +40,7 @@ export function createTelegramExtension(options: {
 	phoneProjects: string;
 	/** The harness, once the channel has started: `search_chats` reads the chat's other conversations. */
 	harness: () => Harness;
-	/** Writes each direct topic's memory from its recorded turns. */
+	/** Writes each topic's memory from its recorded turns. */
 	memory: MemoryTask;
 }): Extension {
 	const sendFile = createSendFileTool({
@@ -50,6 +51,7 @@ export function createTelegramExtension(options: {
 	});
 	const topicNames = options.topicNames ?? "auto";
 	const renameTopic = createRenameTopicTool({ port: options.port, log: options.log, topicNames });
+	const botTurn = createBotTurnTask(options.memory);
 	return defineExtension({
 		name: "telegram",
 		tasks: [
@@ -67,7 +69,9 @@ export function createTelegramExtension(options: {
 				phoneProjects: options.phoneProjects,
 			}),
 			options.memory,
+			botTurn,
 		],
+		hooks: botTurnHooks(botTurn),
 		tools: [sendFile, renameTopic, createSetProjectTool({ phoneProjects: options.phoneProjects }),
 			createSearchChatsTool({ harness: options.harness }),
 		],

@@ -45,7 +45,15 @@ type ModelMessage = {
 };
 type EntryRecord = { kind?: string; model?: ModelMessage[]; data?: unknown };
 /** The fields of a direct turn's entry (`src/channel/turns.ts`) the index reads. */
-type TurnFields = { at?: unknown; started?: unknown; q?: unknown; a?: unknown; model?: unknown; tools?: unknown };
+type TurnFields = {
+	at?: unknown;
+	started?: unknown;
+	q?: unknown;
+	a?: unknown;
+	model?: unknown;
+	tools?: unknown;
+	source?: unknown;
+};
 
 /** A direct turn's entry kind: one whole turn of a Claude Code session, kept by the bot. */
 export const TURN_KIND = "tg.turn";
@@ -407,6 +415,8 @@ const PASTED = { part: "quote", origin: "pasted", author: "user", tool: null } a
  */
 function turnDocs(row: SourceRow, data: unknown): Doc[] {
 	const turn = (data ?? {}) as TurnFields;
+	// A bot turn repeats its run's own entries, which are indexed as they are.
+	if (turn.source === "bot") return [];
 	const end = typeof turn.at === "number" ? turn.at : 0;
 	const start = typeof turn.started === "number" ? turn.started : end;
 	const q = typeof turn.q === "string" ? turn.q : "";
