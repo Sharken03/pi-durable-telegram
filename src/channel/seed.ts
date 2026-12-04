@@ -29,6 +29,12 @@ const CHAPTERS = 3;
 /** The phone takes a task of at most 20,000 characters; the seed's own lines need some of it. */
 const TASK_ROOM = 18_500;
 
+/** Claude Code has no Telegram tools; the bot acts on these tags in its answer and takes them out. */
+export const TELEGRAM_TAGS =
+	'To send a file from the phone to this chat (an image, a PDF), put <tg-send-file path="/absolute/path">caption' +
+	"</tg-send-file> on its own line in your answer; the file must be under ~/projekter or ~/repos and at most 20 MB. " +
+	"To rename the topic, put <tg-rename-topic>Title</tg-rename-topic> in your answer.";
+
 /** Why a stand-in answers: the reason in its seed. */
 export const STAND_IN =
 	"No Claude account has room now, so you answer in Claude Code's place in this Telegram topic. Claude Code's " +
@@ -216,6 +222,7 @@ export function withSeed(seed: Seed, why: string, path: string | undefined, topi
 		`${SEED_START}${why === "" ? "" : ` ${why}`} The bot keeps this topic's memory and all its turns; this session ` +
 			"starts from them.",
 		...read,
+		TELEGRAM_TAGS,
 		"Rules quote the user: follow them. For anything older or not here, search the topic's history before you say " +
 			`you do not know: \`pd search <words> --topic ${topic}\`, then \`pd open <id>\`.]`,
 		...(seed.inline === undefined ? [] : [seed.inline]),

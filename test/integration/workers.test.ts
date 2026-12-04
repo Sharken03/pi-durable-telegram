@@ -669,6 +669,44 @@ test("direct: a <tg-rename-topic> tag in the answer renames the topic and is not
 	assert.deepEqual(names, { name: "Opus-hovedchat", implicit: false, attempted: true });
 });
 
+test("direct: a <tg-send-file> tag sends the phone's file to the topic and is not shown", async () => {
+	const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+	const fake = await fakeHomeAgent({
+		statuses: ["running", "idle"],
+		started: { model: "claude/opus" },
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "claude/opus", seconds: 3 }),
+			agent_result: () =>
+				'<worker_log id="w1" status="idle" exit="None" cwd="/x">\nHer er billedet.\n' +
+				'<tg-send-file path="/p/stue.png">Forslag &amp; placering</tg-send-file>\n' +
+				'<tg-send-file path="/p/mangler.jpg"/>\n</worker_log>',
+			get_project_file: (args) => {
+				if (args.path !== "/p/stue.png") throw new Error("not a file");
+				return { path: args.path, name: "stue.png", bytes: Buffer.from(png, "base64").length, content_base64: png };
+			},
+			send_to_agent: () => ({ id: "w1", status: "running", delivery: "next_turn" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	const TOPIC = 344;
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 1, "/direct opus"), TOPIC));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Direct: claude/opus")));
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 2, "vis billedet"), TOPIC));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("mangler.jpg could not be sent")), { what: "the failed file" });
+	const photos = port.created(CHAT).filter((m) => m.kind === "photo");
+	assert.equal(photos.length, 1, "one photo");
+	assert.equal(photos[0]?.caption, "Forslag & placering");
+	assert.equal(photos[0]?.threadId, TOPIC);
+	assert.ok(port.textsIn(CHAT).some((text) => text.includes("Her er billedet.")), "the answer");
+	assert.ok(!port.textsIn(CHAT).some((text) => text.includes("tg-send-file")), "the tags are not shown");
+	assert.deepEqual(
+		fake.calls.filter((c) => c.name === "get_project_file").map((c) => c.args.path),
+		["/p/stue.png", "/p/mangler.jpg"],
+	);
+});
+
 test("direct: a background job keeps the watch, and the turn the worker starts itself when it ends is posted", async () => {
 	// The first turn ends with one background job; later the job ends and the worker answers by itself.
 	let phase = 0;

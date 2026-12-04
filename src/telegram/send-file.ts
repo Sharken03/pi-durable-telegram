@@ -101,13 +101,13 @@ async function locate(path: string, cwd: string | undefined, workdir: string): P
 	}
 }
 
-type SendKind = "photo" | "animation" | "document";
+export type SendKind = "photo" | "animation" | "document";
 
 /**
  * How Telegram shows the file: a photo (not GIF, at most 10 MB, sides at most 10000 px together), an animation (a
  * GIF with more than one frame), else a document. A still GIF stays a document, as before.
  */
-async function sendKind(path: string, size: number): Promise<SendKind> {
+export async function sendKind(path: string, size: number): Promise<SendKind> {
 	const handle = await open(path, "r");
 	try {
 		const header = Buffer.alloc(GIF_SCAN_BYTES);
@@ -123,7 +123,7 @@ async function sendKind(path: string, size: number): Promise<SendKind> {
 	}
 }
 
-type Upload = {
+export type Upload = {
 	chatId: number;
 	/** The private-chat topic the file goes to; absent for the main chat. */
 	threadId?: number;
@@ -148,7 +148,7 @@ async function upload(job: Upload, deps: SendFileDeps, context: Context): Promis
 	}
 }
 
-async function sendOnce(
+export async function sendOnce(
 	port: TelegramPort,
 	job: Upload,
 	signal: AbortSignal | undefined,
@@ -167,7 +167,7 @@ async function sendOnce(
 	return "document";
 }
 
-function uploadFailureText(error: unknown): string {
+export function uploadFailureText(error: unknown): string {
 	const kind = classifyTelegramError(error);
 	if (kind.kind === "unknown") {
 		return "Send outcome unknown (network error): the file may or may not have been delivered. Do not resend blindly; ask the user.";
@@ -177,6 +177,6 @@ function uploadFailureText(error: unknown): string {
 	return "Sending failed: Telegram is unavailable. Try again later.";
 }
 
-function mb(bytes: number): string {
+export function mb(bytes: number): string {
 	return (bytes / 1_048_576).toFixed(1);
 }

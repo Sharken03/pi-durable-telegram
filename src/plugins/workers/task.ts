@@ -14,6 +14,7 @@ import { classifyTelegramError, telegramErrorSummary } from "../../telegram/erro
 import type { TelegramPort } from "../../telegram/port.ts";
 import { topicNotModified } from "../../telegram/rename-topic.ts";
 import { postAnswer, takeRename, trouble, unframe } from "./direct-answer.ts";
+import { sendPhoneFiles, takeFiles } from "./direct-files.ts";
 import { directFinal } from "./direct-view.ts";
 import { formatProgress, PROGRESS_LINES, turnActive, type WorkerView } from "./progress.ts";
 import type { WorkerClient } from "./rpc.ts";
@@ -459,7 +460,9 @@ export function createWorkerTask(deps: {
 		}
 		const turn = await turnOf(worker);
 		const rich = deps.rich === true;
-		const { answer, name } = takeRename(unframe(log));
+		const renamed = takeRename(unframe(log));
+		const { answer, files } = takeFiles(renamed.answer);
+		const name = renamed.name;
 		const { markdown, document } = directFinal(
 			{
 				answer,
@@ -481,6 +484,7 @@ export function createWorkerTask(deps: {
 		} catch (error) {
 			deps.log.warn("direct_answer_failed", { worker, ...telegramErrorSummary(error) });
 		}
+		await sendPhoneFiles(files, { client: phone, port: deps.port(), log: deps.log }, state.chat);
 		if (name !== undefined) await renameDirectTopic(runtime, state.chat, name);
 		return { answer, lines: turn.lines };
 	}
