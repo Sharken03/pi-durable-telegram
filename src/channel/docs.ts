@@ -165,13 +165,20 @@ export const VOICE_LANGUAGES: readonly VoiceLanguage[] = ["da", "da-en", "en"];
 export const DEFAULT_VOICE: VoiceLanguage = "da";
 /** Claude Code models a direct topic can talk to (`/direct`), as the phone names them. */
 export const DIRECT_MODELS = { opus: "claude/opus", sonnet: "claude/sonnet" } as const;
+/** Claude Code's effort levels, lowest first. */
+export const DIRECT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
+export type DirectEffort = (typeof DIRECT_EFFORTS)[number];
+
+export function isDirectEffort(word: string): word is DirectEffort {
+	return (DIRECT_EFFORTS as readonly string[]).includes(word);
+}
 /**
  * A topic in direct mode (`/direct`): its messages go to one Claude Code session on the phone instead of the bot's
  * model. `worker` is that session's worker id once started; `effort` absent: the phone's default.
  */
 export type DirectMode = {
 	model: (typeof DIRECT_MODELS)[keyof typeof DIRECT_MODELS];
-	effort?: "low" | "high";
+	effort?: DirectEffort;
 	worker?: string;
 	/** The Claude session the worker runs; a worker on the other account resumes it when one account is used up. */
 	session?: string;

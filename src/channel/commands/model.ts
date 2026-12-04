@@ -19,7 +19,7 @@ import {
 	refOf,
 } from "../../agent/choices.ts";
 import { TelegramApiError, telegramErrorSummary } from "../../telegram/errors.ts";
-import { ChatSettings, DIRECT_MODELS, type DirectMode, ModelUse } from "../docs.ts";
+import { ChatSettings, DIRECT_MODELS, type DirectEffort, type DirectMode, isDirectEffort, ModelUse } from "../docs.ts";
 import { recordKey } from "../intake.ts";
 import {
 	buttonDatas,
@@ -217,8 +217,8 @@ async function directTap(rt: ChannelRuntime, conversation: Conversation, tap: Pa
 	if (now === undefined) return;
 	if (what === "rc") await chooseDirect(scope, now.model, now.effort, now.rc !== true);
 	else if (what === "e:default") await chooseDirect(scope, now.model, undefined, now.rc === true);
-	else if (what === "e:low" || what === "e:high")
-		await chooseDirect(scope, now.model, what.slice(2) as "low" | "high", now.rc === true);
+	else if (what.startsWith("e:") && isDirectEffort(what.slice(2)))
+		await chooseDirect(scope, now.model, what.slice(2) as DirectEffort, now.rc === true);
 	rt.log.info("direct_chosen", { conversation: conversation.id, data: what });
 }
 

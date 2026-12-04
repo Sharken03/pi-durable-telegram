@@ -16,7 +16,7 @@ import {
 	sortByUse,
 } from "../agent/choices.ts";
 import type { InlineButton } from "../telegram/port.ts";
-import { DIRECT_MODELS, type DirectMode } from "./docs.ts";
+import { DIRECT_EFFORTS, DIRECT_MODELS, type DirectMode } from "./docs.ts";
 
 const PRESETS_PER_ROW = 3;
 const EFFORTS_PER_ROW = 4;
@@ -147,17 +147,20 @@ function directLine(direct: DirectMode): string {
 	return ["📱 Claude Code", name, direct.effort ?? "default effort", ...(direct.rc === true ? ["rc"] : [])].join(" · ");
 }
 
-/** Direct mode's Claude Code model, effort and rc (also in the Claude app). A tap does what `/direct` does. */
+/**
+ * Direct mode's Claude Code model and rc (also in the Claude app) in one row, then the effort levels, lowest first,
+ * in two rows of three. A tap does what `/direct` does.
+ */
 function directRows(direct: DirectMode): InlineButton[][] {
 	const models = Object.entries(DIRECT_MODELS).map(([name, model]) => ({
 		text: `${mark(direct.model === model)}${name[0]?.toUpperCase()}${name.slice(1)}`,
 		data: DIRECT_DATA + name,
 	}));
-	const efforts = (["default", "low", "high"] as const).map((level) => ({
+	const efforts = (["default", ...DIRECT_EFFORTS] as const).map((level) => ({
 		text: `${mark((direct.effort ?? "default") === level)}${level}`,
 		data: `${DIRECT_DATA}e:${level}`,
 	}));
-	return [models, [...efforts, { text: `${mark(direct.rc === true)}rc`, data: `${DIRECT_DATA}rc` }]];
+	return [[...models, { text: `${mark(direct.rc === true)}rc`, data: `${DIRECT_DATA}rc` }], ...rows(efforts, 3)];
 }
 
 /** `Model: <id> · <effort> (<preset>)`; a model without thinking gets the line `Effort: not supported` instead. */

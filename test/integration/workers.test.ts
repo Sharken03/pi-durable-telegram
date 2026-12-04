@@ -1188,10 +1188,30 @@ test("T-panel-direct: the panel says who answers, switches Bot and Claude Code, 
 	assert.equal(shown?.text, "Answers here: 📱 Claude Code · opus · default effort");
 	assert.deepEqual(rows(shown), [
 		["Bot", "✅ 📱 Claude Code"],
-		["✅ Opus", "Sonnet"],
-		["✅ default", "low", "high", "rc"],
+		["✅ Opus", "Sonnet", "rc"],
+		["✅ default", "low", "medium"],
+		["high", "xhigh", "max"],
 		["Bot model after a switch: faux-1 ›"],
 	]);
+
+	// A new level keeps the session: only the worker starts again, at that level.
+	await t.agent.harness.commit(async (tx) => {
+		const id = (await tx.doc(ChatMap)).chats[String(CHAT)] as never;
+		const doc = await tx.doc(ChatSettings, id);
+		if (doc.direct !== undefined) Object.assign(doc.direct, { worker: "w1", session: "s-1" });
+	}, BG);
+	shown = await tap("ork:d:e:xhigh");
+	assert.deepEqual(await direct(), { model: "claude/opus", effort: "xhigh", session: "s-1" });
+	assert.equal(shown?.text, "Answers here: 📱 Claude Code · opus · xhigh");
+	assert.deepEqual(rows(shown)[3], ["high", "✅ xhigh", "max"]);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "/direct opus max"));
+	await waitFor(async () => (await direct())?.effort === "max", { what: "/direct opus max" });
+	assert.equal((await direct())?.session, "s-1", "/direct with a new level keeps the session too");
+	await t.agent.harness.commit(async (tx) => {
+		const id = (await tx.doc(ChatMap)).chats[String(CHAT)] as never;
+		const doc = await tx.doc(ChatSettings, id);
+		if (doc.direct !== undefined) delete doc.direct.session;
+	}, BG);
 
 	await tap("ork:d:e:high");
 	await tap("ork:d:rc");

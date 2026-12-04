@@ -35,7 +35,10 @@ test("/direct: off by default; opus or sonnet with an effort; a bad choice is re
 	await say("/status", (text) => text.includes("\nDirect: claude/opus, effort high\n"));
 	await say("/direct sonnet", (text) => text.startsWith("Direct: claude/sonnet, effort phone default."));
 	await say("/direct gpt", (text) => text.startsWith('Unknown choice "gpt"'));
-	await say("/direct opus medium", (text) => text.startsWith('Unknown choice "opus medium"'));
+	await say("/direct opus ultra", (text) => text.startsWith('Unknown choice "opus ultra"'));
+	assert.deepEqual(await settings(), { model: "claude/sonnet" });
+	await say("/direct sonnet medium", (text) => text.startsWith("Direct: claude/sonnet, effort medium."));
+	await say("/direct sonnet", (text) => text === "Direct: claude/sonnet, effort phone default. Messages in this topic go to Claude Code on the phone.");
 	assert.deepEqual(await settings(), { model: "claude/sonnet" });
 	await say("/direct keep off", (text) => text.startsWith("Keep: off. After a pause of over 1 hour"));
 	assert.deepEqual(await settings(), { model: "claude/sonnet", reset: true });

@@ -5,7 +5,9 @@ import {
 	ChatSettings,
 	DEFAULT_VOICE,
 	DIRECT_MODELS,
+	type DirectEffort,
 	type DirectMode,
+	isDirectEffort,
 	type PausedDirect,
 	type StoredSettings,
 	VERBOSE_LEVELS,
@@ -109,7 +111,7 @@ export async function runVoice(scope: MessageScope, args: string): Promise<void>
 }
 
 const DIRECT_HELP =
-	"/direct opus|sonnet [low|high] [rc], /direct off, /direct back or /direct keep on|off " +
+	"/direct opus|sonnet [low|medium|high|xhigh|max] [rc], /direct off, /direct back or /direct keep on|off " +
 	"(rc: also in the Claude app; back: the earlier session; keep off: a new session after a pause of over 1 h)";
 
 /** `Direct: claude/opus, effort high, session w…`, or that the bot's model answers. */
@@ -124,16 +126,17 @@ export function directLine(direct: DirectMode | undefined): string {
 }
 
 /**
- * /direct [opus|sonnet [low|high] | off]: this topic's messages go to a Claude Code session on the phone, or back to
- * the bot's model. A new model or effort drops the session id, so the next message starts a new session.
+ * /direct [opus|sonnet [low|medium|high|xhigh|max] | off]: this topic's messages go to a Claude Code session on the
+ * phone, or back to the bot's model. A new model drops the session id, so the next message starts a new session; a new
+ * effort keeps it.
  */
 export async function runDirect(scope: MessageScope, args: string): Promise<void> {
 	if (!(await recordKey(scope.conversation, scope.key, BG, scope.updateId))) return;
 	const [name = "", ...options] = args.trim().toLowerCase().split(/\s+/).filter(Boolean);
-	const levels = options.filter((each) => each === "low" || each === "high");
-	const level = levels[0] ?? "";
+	const levels = options.filter(isDirectEffort);
+	const level = levels[0];
 	const rc = options.includes("rc");
-	const rest = options.filter((each) => each !== "rc" && each !== "low" && each !== "high");
+	const rest = options.filter((each) => each !== "rc" && !isDirectEffort(each));
 	if (name === "") {
 		await reply(scope, `${directLine((await stored(scope))?.direct)}. Use ${DIRECT_HELP}.`);
 		return;
@@ -155,7 +158,7 @@ export async function runDirect(scope: MessageScope, args: string): Promise<void
 		await reply(scope, `Unknown choice "${args.trim().slice(0, 30)}". Use ${DIRECT_HELP}.`);
 		return;
 	}
-	const next = await chooseDirect(scope, model, level === "" ? undefined : (level as "low" | "high"), rc);
+	const next = await chooseDirect(scope, model, level, rc);
 	await reply(scope, `${directLine(next)}. Messages in this topic go to Claude Code on the phone.`);
 }
 
@@ -188,21 +191,27 @@ export async function directOff(scope: CommandScope): Promise<string> {
 }
 
 /**
- * Direct mode on with this model, effort and rc, as `/direct`: the same model and effort keep the session, a paused
- * session goes on, another choice starts a new one. The stored mode.
+ * Direct mode on with this model, effort and rc, as `/direct`: the same model keeps the session, a paused session goes
+ * on, another model starts a new one. The stored mode.
  */
 export async function chooseDirect(
 	scope: CommandScope,
 	model: DirectMode["model"],
-	effort: "low" | "high" | undefined,
+	effort: DirectEffort | undefined,
 	rc: boolean,
 ): Promise<DirectMode> {
 	const wanted: DirectMode = { model, ...(effort === undefined ? {} : { effort }), ...(rc ? { rc } : {}) };
 	let next = wanted;
 	await save(scope, (doc) => {
-		// The same model and effort keep the session; rc only changes where it is between answers.
-		const kept = doc.direct?.model === wanted.model && doc.direct?.effort === wanted.effort ? doc.direct : undefined;
-		next = kept === undefined ? (doc.direct === undefined ? resumed(wanted, doc.pausedDirect) : wanted) : { ...kept };
+		// The same model keeps the session; rc only changes where it is between answers.
+		const kept = doc.direct?.model === wanted.model ? { ...doc.direct } : undefined;
+		// A new effort goes on in the same session: the next message starts a worker at that level that resumes it.
+		if (kept !== undefined && kept.effort !== wanted.effort) {
+			delete kept.worker;
+			if (wanted.effort === undefined) delete kept.effort;
+			else kept.effort = wanted.effort;
+		}
+		next = kept ?? (doc.direct === undefined ? resumed(wanted, doc.pausedDirect) : wanted);
 		// keep off belongs to the topic, not to the model: it stays when the model or effort changes.
 		if (doc.direct?.reset === true || doc.pausedDirect?.reset === true) next.reset = true;
 		delete doc.pausedDirect;
