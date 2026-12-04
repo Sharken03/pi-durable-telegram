@@ -8,6 +8,7 @@ import {
 	type TaskRuntime,
 	type Tx,
 } from "@earendil-works/pi-durable";
+import { everyFewDeltas } from "../../channel/checkpoint.ts";
 import { ChatInfo } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
 import { DELIVER_TASK, type DeliverTask } from "../../delivery/task.ts";
@@ -20,7 +21,7 @@ export type Reminder = { text: string; next: number; every?: Every; wall: string
 export const Reminders = defineDoc<{ items: Record<string, Reminder> }>({
 	kind: "tg.reminders",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",

@@ -1,5 +1,6 @@
 import type { JsonValue } from "@earendil-works/chord/json";
 import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
+import { always, everyFewDeltas } from "./checkpoint.ts";
 import type { DirectTurn } from "./direct-carry.ts";
 import { defineDoc } from "@earendil-works/pi-durable";
 
@@ -7,7 +8,7 @@ import { defineDoc } from "@earendil-works/pi-durable";
 export const ChatMap = defineDoc<{ chats: Record<string, number> }>({
 	kind: "tg.chats",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "session",
 	initial: () => ({ chats: {} }),
 });
@@ -16,7 +17,7 @@ export const ChatMap = defineDoc<{ chats: Record<string, number> }>({
 export const ChatInfo = defineDoc<{ chatId: number; threadId?: number }>({
 	kind: "tg.chat",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
@@ -34,7 +35,7 @@ export type TopicName = { name: string; implicit: boolean; attempted?: boolean }
 export const TopicNames = defineDoc<{ topics: Record<string, TopicName> }>({
 	kind: "tg.topic-names",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "session",
 	initial: () => ({ topics: {} }),
 });
@@ -47,7 +48,7 @@ export const TopicNames = defineDoc<{ topics: Record<string, TopicName> }>({
 export const Intake = defineDoc<{ keys: string[] }>({
 	kind: "tg.intake",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
@@ -65,7 +66,7 @@ export const Delivered = defineDoc<{
 }>({
 	kind: "tg.delivered",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
@@ -78,7 +79,7 @@ export const DELIVERED_RING_SIZE = 500;
 export const Buttons = defineDoc<{ messages: Record<string, string>; order: number[] }>({
 	kind: "tg.buttons",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
@@ -114,7 +115,7 @@ export type FileView = {
 export const FileViews = defineDoc<{ views: Record<string, FileView>; order: number[] }>({
 	kind: "tg.file-views",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
@@ -241,7 +242,7 @@ export type StoredSettings = {
 export const ChatSettings = defineDoc<StoredSettings>({
 	kind: "tg.settings",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: always,
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
@@ -263,7 +264,7 @@ export function viewOf(settings: StoredSettings | null | undefined): ChatView {
 export const ModelUse = defineDoc<{ counts: Record<string, number> }>({
 	kind: "tg.model-use",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "session",
 	initial: () => ({ counts: {} }),
 });
@@ -274,7 +275,7 @@ export type RetryRecord = { content: JsonValue; replyTo?: number };
 export const Retries = defineDoc<{ messages: Record<string, RetryRecord>; order: number[] }>({
 	kind: "tg.retries",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
@@ -301,7 +302,7 @@ export type DiffFile = { name: string; text: string };
 export const Diffs = defineDoc<{ messages: Record<string, DiffFile[]>; order: number[] }>({
 	kind: "tg.diffs",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
@@ -336,7 +337,7 @@ export function rememberDiffs(
 export const StopResume = defineDoc<{ ids: number[] }>({
 	kind: "tg.stop-resume",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",

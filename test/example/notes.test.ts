@@ -9,7 +9,14 @@ import {
 	withNotes,
 	withoutCarry,
 } from "../../src/channel/direct-carry.ts";
-import { applyChange, BUDGET_CHARS, type NotesDoc, notesText, parseChange } from "../../src/channel/notes.ts";
+import {
+	applyChange,
+	BUDGET_CHARS,
+	type NotesDoc,
+	notesText,
+	parseChange,
+	RULE_CHARS,
+} from "../../src/channel/notes.ts";
 
 const empty = (): NotesDoc => ({ items: [], nextId: 1, pending: [], removed: [] });
 
@@ -51,6 +58,26 @@ test("applyChange: removals go to removed, additions get new ids, and over the b
 	assert.ok(doc.items.some((item) => item.text === "Ingen pauseregel"), "the decision stays");
 	assert.ok(!doc.items.some((item) => item.text === "Pi 4"), "the oldest fact goes first");
 	assert.equal(doc.removed.length, 20, "removed keeps the last 20");
+});
+
+test("applyChange: rules keep within their share, and decisions go after facts and open items", () => {
+	const doc = empty();
+	const rules = Array.from({ length: 16 }, (_, i) => ({ kind: "rule" as const, text: `R${i} ${"r".repeat(296)}` }));
+	applyChange(doc, { add: rules, remove: [] }, "d");
+	const ruleChars = doc.items.filter((item) => item.kind === "rule").reduce((sum, item) => sum + item.text.length, 0);
+	assert.ok(ruleChars <= RULE_CHARS, "the rules stay within their share");
+	assert.ok(!doc.items.some((item) => item.text.startsWith("R0 ")), "the oldest rule goes");
+	assert.ok(doc.items.some((item) => item.text.startsWith("R15 ")), "the newest rule stays");
+
+	const item = (kind: "decision" | "open" | "fact", i: number) => ({ kind, text: `${kind}${i} ${"z".repeat(290)}` });
+	const decisions = Array.from({ length: 30 }, (_, i) => item("decision", i));
+	applyChange(doc, { add: [...decisions, item("open", 0), item("fact", 0)], remove: [] }, "d");
+	const size = doc.items.reduce((sum, each) => sum + each.text.length, 0);
+	assert.ok(size <= BUDGET_CHARS, "the notebook has a fixed size");
+	assert.ok(!doc.items.some((each) => each.kind === "fact" || each.kind === "open"), "facts and open items go first");
+	assert.ok(!doc.items.some((each) => each.text.startsWith("decision0 ")), "then the oldest decisions");
+	assert.ok(doc.items.some((each) => each.text.startsWith("decision29 ")), "the newest decision stays");
+	assert.ok(doc.items.some((each) => each.text.startsWith("R15 ")), "the rules stay");
 });
 
 test("notesText and parts: items by kind with dates, cut into messages between lines", () => {

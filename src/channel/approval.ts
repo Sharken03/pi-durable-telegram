@@ -1,5 +1,6 @@
 import { type ConversationId, defineDoc, defineSignal, type TaskId, type Tx } from "@earendil-works/pi-durable";
 import { bool, obj, opt, str } from "@earendil-works/pi-schema";
+import { everyFewDeltas } from "./checkpoint.ts";
 import { withoutTimeStamp } from "./time-stamp.ts";
 
 /**
@@ -21,7 +22,7 @@ export type PendingApproval = { messageId?: number; markdown?: string; until: nu
 export const ApprovalPending = defineDoc<{ items: Record<string, PendingApproval> }>({
 	kind: "tg.approval-pending",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",

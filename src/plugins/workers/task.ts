@@ -1,5 +1,6 @@
 import { BACKGROUND_CONTEXT as BG, type Context } from "@earendil-works/chord/context";
 import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
+import { everyFewDeltas } from "../../channel/checkpoint.ts";
 import { compacted, pushTurn, withFallback, withoutCarry } from "../../channel/direct-carry.ts";
 import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
@@ -25,7 +26,7 @@ export type Watched = { worker: string; task: string; cwd: string; model: string
 export const WorkerWatch = defineDoc<{ items: Record<string, Watched> }>({
 	kind: "tg.workers",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",

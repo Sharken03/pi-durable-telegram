@@ -15,6 +15,7 @@ import {
 import { obj, str } from "@earendil-works/pi-schema";
 import { resolveModel } from "../agent/models.ts";
 import { loadProvider } from "../agent/providers.ts";
+import { everyFewDeltas } from "../channel/checkpoint.ts";
 import { ChatInfo } from "../channel/docs.ts";
 import { THINKING_LEVELS } from "../config/schema.ts";
 import { HELPER_TASK, type HelperTask } from "./helper-task.ts";
@@ -28,7 +29,7 @@ type Launch = { id: TaskId; child: ConversationId };
 const HelperLaunch = defineDoc<{ launch?: Launch }>({
 	kind: "tg.helper-launch",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "task",
 	initial: () => ({}),
 });
@@ -36,7 +37,7 @@ const HelperLaunch = defineDoc<{ launch?: Launch }>({
 const HelperSlots = defineDoc<{ ids: TaskId[] }>({
 	kind: "tg.helper-slots",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: everyFewDeltas,
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",

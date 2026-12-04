@@ -12,11 +12,13 @@ import {
 import { errorSummary, type Logger } from "../runtime/log.ts";
 import { TelegramApiError } from "../telegram/errors.ts";
 import type { TelegramPort } from "../telegram/port.ts";
+import { always } from "./checkpoint.ts";
 import { ChatInfo } from "./docs.ts";
 
 /**
  * A direct topic's notebook: the rules, decisions, facts and open items worth keeping from its turns, written by the
- * bot's own model while the topic is quiet. It has a fixed size, so it never grows with the chat's age.
+ * bot's own model while the topic is quiet. It has a fixed size, so it never grows with the chat's age: rules have
+ * their own budget inside it, and over the budget the oldest items go.
  */
 export type NoteKind = "rule" | "decision" | "fact" | "open";
 export type NoteItem = { id: number; kind: NoteKind; text: string; date: string };
@@ -43,7 +45,7 @@ export type NotesDoc = {
 export const Notes = defineDoc<NotesDoc>({
 	kind: "tg.notes",
 	version: 1,
-	checkpointWhen: () => false,
+	checkpointWhen: always,
 	scope: "conversation",
 	history: "latest",
 	fork: "initial",
@@ -57,6 +59,8 @@ const RETRY_MS = 30 * 60_000;
 const MAX_FAILURES = 3;
 /** About 3,000 tokens: the notebook's fixed size. */
 export const BUDGET_CHARS = 12_000;
+/** The rules' share of the budget: the other kinds always keep room, and the rules can never fill it alone. */
+export const RULE_CHARS = 4_000;
 const ITEM_CHARS = 400;
 export const TURN_CHARS = 4_000;
 const PENDING_MAX = 40;
@@ -328,8 +332,8 @@ export function parseChange(text: string): NoteChange | undefined {
 }
 
 /**
- * Apply a change to the notebook: removals first (kept in `removed`), then additions with new ids. Over the budget,
- * the oldest facts go first and then the oldest open items; rules and decisions stay.
+ * Apply a change to the notebook: removals first (kept in `removed`), then additions with new ids. Rules over
+ * RULE_CHARS lose their oldest; then, over the budget, the oldest facts go first, then open items, then decisions.
  */
 export function applyChange(
 	doc: NotesDoc,
@@ -341,7 +345,12 @@ export function applyChange(
 	doc.items = doc.items.filter((item) => !gone.has(item.id));
 	for (const add of change.add) doc.items.push({ id: doc.nextId++, kind: add.kind, text: add.text, date });
 	let trimmed = 0;
-	for (const kind of ["fact", "open"] as const) {
+	while (used(doc.items.filter((item) => item.kind === "rule")) > RULE_CHARS) {
+		const index = doc.items.findIndex((item) => item.kind === "rule");
+		removed.push(...doc.items.splice(index, 1));
+		trimmed++;
+	}
+	for (const kind of ["fact", "open", "decision"] as const) {
 		while (used(doc.items) > BUDGET_CHARS) {
 			const index = doc.items.findIndex((item) => item.kind === kind);
 			if (index < 0) break;
