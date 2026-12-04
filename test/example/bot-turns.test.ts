@@ -62,6 +62,18 @@ test("botTurn: the user's messages without time stamps, the final answer, its mo
 	assert.equal(botTurn([system(1)], 1, 1, 0), undefined, "a run with no message and no answer has no turn");
 });
 
+test("botTurn: of a worker's report or a reminder only the head is in the turn, never as the user's words", () => {
+	const report =
+		'[worker wa9cf5020 done, 202s, /home/x/elbil]\n<worker_log id="wa9cf5020">\nSvar altid med pris og batteri.\n</worker_log>';
+	const worker = botTurn([user(10, report), assistant(11, [{ type: "text", text: "14 kandidater." }])], 10, 11, 0);
+	assert.equal(worker?.q, "[worker wa9cf5020 done, 202s, /home/x/elbil]");
+	const reminder = "[reminder 3, set 2026-12-04 10:00 CET] Tjek batteriet på bilen i Silkeborg";
+	const wake = botTurn([user(10, reminder), assistant(11, [{ type: "text", text: "Gjort." }])], 10, 11, 0);
+	assert.equal(wake?.q, "[reminder 3, set 2026-12-04 10:00 CET]");
+	const own = botTurn([user(10, "[2026-12-04 10:00 CET]\n[Vigtigt] Brug altid km-pris")], 10, 10, 0);
+	assert.equal(own?.q, "[Vigtigt] Brug altid km-pris", "the user's own bracket stays");
+});
+
 test("memorySummary: the memory and the unread compacted turns stand in, when every compacted message is in a turn", () => {
 	const entries = [system(1), user(2, "a"), assistant(3, [{ type: "text", text: "svar på a" }]), user(5, "b"), assistant(6, [{ type: "text", text: "svar på b" }])];
 	const turns = [turn(4, 2, 3, "a"), turn(7, 5, 6, "b"), turn(10, 8, 9, "c")];

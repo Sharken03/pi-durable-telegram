@@ -20,6 +20,7 @@ import {
 } from "@earendil-works/pi-durable";
 import { EMPTY_NUDGE } from "../agent/empty-answer.ts";
 import { finalReplyText } from "../delivery/final-text.ts";
+import { originOf } from "../plugins/history/project.ts";
 import type { Logger } from "../runtime/log.ts";
 import { ChatInfo, ChatMap, chatKey } from "./docs.ts";
 import { chapterLines, Memory, type MemoryDoc, type MemoryTask, memoryLines, queueMemory } from "./memory.ts";
@@ -126,7 +127,9 @@ export function botTurnHooks(task: BotTurnTask, log: Logger): HookRegistration[]
 
 /**
  * One run's turn from its entries: the user's messages without their time stamp lines, the final answer, the model
- * that wrote it and one line per tool call. Undefined for a run with neither a message nor an answer.
+ * that wrote it and one line per tool call. A worker's report or a reminder is not the user's words: only its
+ * head is in the turn, so the memory cannot quote it as a rule. Undefined for a run with neither a message nor an
+ * answer.
  */
 export function botTurn(entries: readonly EntryRecord[], first: number, last: number, now: number): TurnData | undefined {
 	const asks: string[] = [];
@@ -139,7 +142,7 @@ export function botTurn(entries: readonly EntryRecord[], first: number, last: nu
 		if (UserEntry.is(entry) && message.role === "user") {
 			started ??= message.timestamp;
 			const text = withoutTimeStamp(textOf(message.content)).trim();
-			if (text !== "" && text !== EMPTY_NUDGE) asks.push(text);
+			if (text !== "" && text !== EMPTY_NUDGE) asks.push(ownWords(text));
 		} else if (AssistantEntry.is(entry) && message.role === "assistant") {
 			for (const part of message.content) if (part.type === "toolCall") calls.push(callLine(part.name, part.arguments));
 			answer = message;
@@ -243,6 +246,17 @@ async function read(reader: Reader, first: number, last: number | undefined, con
 		cursor = page.next;
 	} while (cursor !== undefined);
 	return out;
+}
+
+/** A worker's report: `[worker <id> <state>, <time>, <directory>]` and then its log. */
+const WORKER_REPORT = /^\[worker [^\]\n]*\]/u;
+
+/** The text of a user message, or only the bracketed head of a worker's report or a reminder. */
+function ownWords(text: string): string {
+	const head = WORKER_REPORT.exec(text)?.[0];
+	if (head !== undefined) return head;
+	if (originOf(text, false) !== "reminder") return text;
+	return /^\[[^\]\n]*\]/u.exec(text)?.[0] ?? text;
 }
 
 function textOf(content: unknown): string {
