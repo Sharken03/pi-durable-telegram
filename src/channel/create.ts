@@ -27,6 +27,7 @@ import { createTelegramExtension } from "./extension.ts";
 import { handleUpdate } from "./handlers.ts";
 import { createNotesTask } from "./notes.ts";
 import { importNotes } from "./notes-import.ts";
+import { importTurns } from "./turns-import.ts";
 import { ChannelHookSet } from "./hooks.ts";
 import type { ChannelRuntime } from "./scope.ts";
 import type { TopicNamesMode } from "./topic-names.ts";
@@ -193,8 +194,10 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 			harness = opened;
 			const plugins = startOptions?.plugins ?? { loaded: [], problems: [] };
 			await lifecycle.start(opened, context, startOptions?.polling ?? true, plugins);
-			if (options.dataDir !== undefined)
+			if (options.dataDir !== undefined) {
 				void importNotes(opened, options.dataDir, notes, log, withAbortSignal(stopImport.signal, BG));
+				void importTurns(opened, options.dataDir, log, withAbortSignal(stopImport.signal, BG));
+			}
 		},
 		stop: () => {
 			stopImport.abort();
