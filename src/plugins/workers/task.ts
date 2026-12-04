@@ -1,10 +1,11 @@
 import { BACKGROUND_CONTEXT as BG, type Context } from "@earendil-works/chord/context";
 import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
-import { appendTurn, compacted, withFallback, withoutCarry } from "../../channel/direct-carry.ts";
+import { appendTurn, compacted, withoutCarry, withoutSeed } from "../../channel/direct-carry.ts";
 import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, viewOf } from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
-import { type MemoryTask, queueMemory } from "../../channel/memory.ts";
+import { Memory, type MemoryTask, queueMemory } from "../../channel/memory.ts";
 import { Notes, type NotesTask, notesLines, queueNoteTurn } from "../../channel/notes.ts";
+import { STAND_IN, seeded } from "../../channel/seed.ts";
 import { normalizeTopicName } from "../../channel/topic-names.ts";
 import { recordTurn, toolLines } from "../../channel/turns.ts";
 import { DELIVER_TASK, type DeliverTask } from "../../delivery/task.ts";
@@ -236,6 +237,8 @@ export function createWorkerTask(deps: {
 	notes?: NotesTask;
 	/** The topic's memory reads each recorded direct turn. */
 	memory?: MemoryTask;
+	/** The projects folder on the phone, where a stand-in's seed file goes. */
+	phoneProjects?: string;
 }) {
 	/**
 	 * Send or edit the worker's progress message and return the new checkpoint. A phone without `worker_progress` (an
@@ -321,8 +324,7 @@ export function createWorkerTask(deps: {
 	/**
 	 * A turn refused because its Claude account is used up: the phone starts the same turn on the other account, which
 	 * resumes the session. With no Claude account with room, the next free model in the phone's order takes the turn,
-	 * with the notebook and the last turns (`fallback` makes that message). The new worker, or the reason it could not
-	 * start.
+	 * with the topic's seed (`fallback` makes that message). The new worker, or the reason it could not start.
 	 */
 	async function otherAccount(
 		entry: Watched,
@@ -371,7 +373,7 @@ export function createWorkerTask(deps: {
 				model,
 				note:
 					`↪ Claude ${accountName(provider)} is used up (${why}), and no Claude account has room. ${model} answers ` +
-					"until one has; it read the notebook and the last turns.",
+					"until one has; it read the topic's memory and last turns.",
 			};
 		} catch (error) {
 			return { failed: error instanceof Error ? error.message : String(error) };
@@ -431,10 +433,26 @@ export function createWorkerTask(deps: {
 			(error: unknown) => `(the answer could not be read: ${error instanceof Error ? error.message : String(error)})`,
 		);
 		const where = state.chat.threadId === undefined ? {} : { threadId: state.chat.threadId };
+		const chatId = state.chat.chatId;
+		const phone = client;
 		const fallback = async (task: string) => {
-			const settings = await runtime.snapshot(ChatSettings, runtime.conversationId, BG);
-			const items = notesLines(await runtime.snapshot(Notes, runtime.conversationId, BG));
-			return withFallback(items, settings?.direct?.log, task);
+			// A seed or notebook block of Claude's turn gives way to the stand-in's own seed.
+			const text = withoutSeed(task);
+			if (deps.phoneProjects === undefined) return text;
+			const source = {
+				reader: runtime,
+				memory: async () => ({
+					doc: await runtime.snapshot(Memory, runtime.conversationId, BG),
+					fallback: notesLines(await runtime.snapshot(Notes, runtime.conversationId, BG)),
+				}),
+				topic: Number(runtime.conversationId),
+				phone,
+				phoneProjects: deps.phoneProjects,
+				log: deps.log,
+				chat: chatId,
+				context: BG,
+			};
+			return (await seeded(source, STAND_IN, text)) ?? text;
 		};
 		const moved = await otherAccount(entry, status, unframe(log), fallback);
 		if (moved !== undefined && "id" in moved) {

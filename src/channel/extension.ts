@@ -69,6 +69,7 @@ export function createTelegramExtension(options: {
 				drafts: options.drafts !== false,
 				notes,
 				memory: options.memory,
+				phoneProjects: options.phoneProjects,
 			}),
 			notes,
 			options.memory,

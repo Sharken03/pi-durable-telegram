@@ -41,17 +41,28 @@ export function appendTurn(holder: { log?: DirectTurn[] }, q: string, a: string)
 	if (holder.log.length > LOG_TURNS) holder.log.splice(0, holder.log.length - LOG_TURNS);
 }
 
-/** A message for Claude Code without the carried-over blocks (the reset block, the bot's talk) in front of it. */
+/** A message for Claude Code without the carried-over blocks (the seed, the bot's talk) in front of it. */
 export function withoutCarry(text: string): string {
-	let rest = text;
-	for (const [start, end] of [
+	return strip(withoutSeed(text), [[CARRY_START, CARRY_END]]);
+}
+
+/**
+ * A message without the block that a new seed takes the place of (a seed, the notebook, the turns a stand-in
+ * answered); the bot's talk stays, as the seed does not hold it.
+ */
+export function withoutSeed(text: string): string {
+	return strip(text, [
 		[FALLBACK_START, FALLBACK_END],
 		[BACK_START, BACK_END],
 		[NOTES_START, NOTES_END],
 		[RESET_START, RESET_END],
 		[SEED_START, SEED_END],
-		[CARRY_START, CARRY_END],
-	] as const) {
+	]);
+}
+
+function strip(text: string, blocks: readonly (readonly [string, string])[]): string {
+	let rest = text;
+	for (const [start, end] of blocks) {
 		if (!rest.startsWith(start)) continue;
 		const at = rest.indexOf(end);
 		if (at >= 0) rest = rest.slice(at + end.length).trimStart();
@@ -59,6 +70,7 @@ export function withoutCarry(text: string): string {
 	return rest;
 }
 
+/** The block a stand-in got before the seed replaced it; old tasks still have it. */
 const FALLBACK_START = "[No Claude account has room now, so you answer in Claude Code's place in this Telegram topic.";
 const FALLBACK_END = "[End of the topic so far. The user's message:]";
 const BACK_START = "[While no Claude account had room,";
@@ -73,25 +85,6 @@ function fitTurns(turns: readonly string[], build: (turns: readonly string[]) =>
 	let text = build(turns);
 	while (text.length > TASK_CHARS && from < turns.length) text = build(turns.slice(++from));
 	return text;
-}
-
-/**
- * The first message to the next free model when no Claude account has room: the topic's notebook and last turns,
- * then the user's message. A message that already carries the notebook does not get it twice.
- */
-export function withFallback(items: string | undefined, log: readonly DirectTurn[] | undefined, text: string): string {
-	const turns = (log ?? []).slice(-RESET_TURNS).map((turn) => `User: ${turn.q}\nAnswer: ${turn.a}`);
-	const notes = items === undefined || text.startsWith(NOTES_START) ? [] : ["The topic's notebook:", items];
-	return fitTurns(turns, (kept) =>
-		[
-			`${FALLBACK_START} Claude Code's session stays on the phone and goes on when an account has room again. ` +
-				"What you need from before is below; work on the phone with your own tools.]",
-			...notes,
-			...(kept.length === 0 ? [] : ["The last turns, oldest first:", ...kept]),
-			FALLBACK_END,
-			text,
-		].join("\n"),
-	);
 }
 
 /** Claude Code's message when it is back: the turns the other model answered meanwhile, then the user's message. */
@@ -146,8 +139,6 @@ export function withNotes(items: string, text: string, topic?: number): string {
 /** The block that the idle reset put in front of a message before the seed replaced it; old tasks still have it. */
 const RESET_START = "[New Claude Code session.";
 const RESET_END = "[The user's new message:]";
-/** The turns a stand-in after a used-up account mid-turn reads: about 3k tokens at most. */
-const RESET_TURNS = 4;
 
 /** The block the bot's model reads before its next message: the last direct turns, oldest first. */
 export function handbackText(model: string, log: readonly DirectTurn[]): string {

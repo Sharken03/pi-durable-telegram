@@ -1,6 +1,8 @@
 import { posix } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { Cursor, EntryQuery, EntryRecord, Page } from "@earendil-works/pi-durable";
+import type { WorkerClient } from "../plugins/workers/rpc.ts";
+import { errorSummary, type Logger } from "../runtime/log.ts";
 import { chapterLines, type MemoryDoc, memoryLines } from "./memory.ts";
 import { type TurnData, TurnEntry } from "./turns.ts";
 
@@ -24,6 +26,13 @@ const INLINE_CHARS = 14_000;
 export const START_TOKENS = 17_000;
 const CHARS_PER_TOKEN = 3.5;
 const CHAPTERS = 3;
+/** The phone takes a task of at most 20,000 characters; the seed's own lines need some of it. */
+const TASK_ROOM = 18_500;
+
+/** Why a stand-in answers: the reason in its seed. */
+export const STAND_IN =
+	"No Claude account has room now, so you answer in Claude Code's place in this Telegram topic. Claude Code's " +
+	"session stays on the phone and goes on when an account has room again. Work on the phone with your own tools.";
 
 export type Seed = {
 	/** The file: the newest turns, oldest first, and the memory when it does not fit inline. */
@@ -46,6 +55,59 @@ type Reader = {
 		context: Context,
 	): Promise<Page<EntryRecord, Cursor>>;
 };
+
+/** What a seed is built from, and where its file goes. */
+export type SeedSource = {
+	reader: Reader;
+	/** The topic's memory, and the old notebook's lines for a topic whose memory has had no update yet. */
+	memory: () => Promise<{ doc?: MemoryDoc | undefined; fallback?: string | undefined }>;
+	/** The topic's conversation: the seed file's name and the `pd --topic` of the lookup line. */
+	topic: number;
+	phone: WorkerClient;
+	phoneProjects: string;
+	log: Logger;
+	/** The chat, for the log lines. */
+	chat: number;
+	context: Context;
+};
+
+/** The seed for a message of `text`: the memory goes in front of it only when both fit in the phone's limit. */
+export async function seedFor(source: SeedSource, text: string): Promise<Seed | undefined> {
+	return buildSeed(await source.memory(), await newestTurns(source.reader, source.context), TASK_ROOM - text.length);
+}
+
+/** Put the seed's file on the phone: its path, or undefined when the seed has no file or the put failed (logged). */
+export async function writeSeed(source: SeedSource, seed: Seed): Promise<string | undefined> {
+	const sizes = { turns: seed.turns, file: seed.file.length, inline: seed.inline?.length ?? 0, tokens: seed.tokens };
+	source.log.info("direct_seed", { chat: source.chat, ...sizes });
+	if (seed.file === "") return undefined;
+	try {
+		const put = await source.phone.json<{ path: string }>("put_project_file", {
+			path: seedPath(source.phoneProjects, source.topic),
+			content_base64: Buffer.from(seed.file).toString("base64"),
+			overwrite: true,
+		});
+		return put.path;
+	} catch (error) {
+		source.log.warn("direct_seed_failed", { chat: source.chat, error: errorSummary(error) });
+		return undefined;
+	}
+}
+
+/**
+ * `text` behind the topic's seed, with its file on the phone; undefined when the topic has no memory and no turns, or
+ * `pays` says the seed costs more than it saves.
+ */
+export async function seeded(
+	source: SeedSource,
+	why: string,
+	text: string,
+	pays?: (seed: Seed) => boolean,
+): Promise<string | undefined> {
+	const seed = await seedFor(source, text);
+	if (seed === undefined || (pays !== undefined && !pays(seed))) return undefined;
+	return withSeed(seed, why, await writeSeed(source, seed), source.topic, text);
+}
 
 /** Where the topic's seed file is on the phone: one file per topic, written again at each new session. */
 export function seedPath(phoneProjects: string, conversation: number): string {

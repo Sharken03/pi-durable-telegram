@@ -1009,6 +1009,7 @@ test("direct fallback: with no Claude account with room the next free model answ
 	const fake = await fakeHomeAgent({
 		answers: {
 			make_project_dir: (args) => ({ path: args.path }),
+			put_project_file: (args) => ({ path: args.path, bytes: 1, replaced: true }),
 			start_agent: (args) => {
 				starts += 1;
 				const pi = { id: `p${starts}`, cwd: "/c", model: "deepseek/deepseek-flash", status: "running" };
@@ -1050,9 +1051,11 @@ test("direct fallback: with no Claude account with room the next free model answ
 	assert.ok(has("and no Claude account has room. deepseek/deepseek-flash answers until one has"));
 	const auto = fake.calls.find((call) => call.name === "start_agent" && call.args.model === "auto");
 	const task = String(auto?.args.task);
-	assert.match(task, /^\[No Claude account has room now/);
-	assert.match(task, /User: første\nAnswer: Svar 1/);
-	assert.ok(task.endsWith("\nanden"), "the user's message comes last");
+	assert.match(task, /^\[New session for this topic\. No Claude account has room now/);
+	assert.match(task, /\nBefore you answer, read \/phone\/projekter\/chats\/\.seeds\/\d+\.md with your Read tool/);
+	const seed = fake.calls.find((call) => call.name === "put_project_file");
+	assert.match(Buffer.from(String(seed?.args.content_base64), "base64").toString(), /\nUser:\nførste\n\nAnswer:\nSvar 1$/);
+	assert.ok(task.endsWith("\n[End of the seed. The user's message:]\nanden"), "the user's message comes last");
 	assert.equal(auto?.args.resume_session, undefined, "the stand-in gets no Claude session");
 	assert.equal(auto?.args.effort, "high", "the topic's level follows the stand-in");
 	let now = await waitFor(async () => ((await direct())?.fallback?.turns === 1 ? await direct() : undefined));

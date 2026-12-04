@@ -15,7 +15,7 @@ import { ChatInfo, ChatSettings, type DirectMode } from "./docs.ts";
 import { recordIn } from "./intake.ts";
 import { Memory, memoryLines } from "./memory.ts";
 import { Notes, notesLines } from "./notes.ts";
-import { buildSeed, newestTurns, type Seed, seedPath, withSeed } from "./seed.ts";
+import { STAND_IN, type Seed, type SeedSource, seeded, seedFor, withSeed, writeSeed } from "./seed.ts";
 import { type ChannelRuntime, type CommandScope, type MessageScope, reply } from "./scope.ts";
 
 /** The folder of a direct topic without a project, inside the phone's projects directory. */
@@ -85,9 +85,6 @@ export const IDLE_RESET_MS = 60 * 60_000;
 export const ROTATE_MARGIN = 10_000;
 /** Above this the next message starts a new session from the seed, warm cache or not. */
 export const ROTATE_MAX = 200_000;
-/** The phone takes a task of at most 20,000 characters; the seed's own lines need some of it. */
-const TASK_ROOM = 18_500;
-
 /** What the phone says about a worker, as far as the rotation reads it. */
 type WorkerView = { turn_active?: boolean; background?: number; last_used_s?: number | null; usage?: { used?: number | null } | null };
 
@@ -124,11 +121,6 @@ export function seedPays(due: { context: number; cold: boolean }, seed: Pick<See
 
 /** The end of the notice when a new session starts from the seed. */
 const FROM_SEED = "It starts from the topic's memory and last turns. /direct back goes on in the old one.";
-
-/** Why a stand-in answers: the first line of its seed. */
-const STAND_IN =
-	"No Claude account has room now, so you answer in Claude Code's place in this Telegram topic. Claude Code's " +
-	"session stays on the phone and goes on when an account has room again. Work on the phone with your own tools.";
 
 /** The other Claude accounts, for a start that must go on with the session on its own account. */
 function otherAccounts(account: string): string[] {
@@ -170,7 +162,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 	 * The message to the topic's worker. With no Claude account with room, the next free model in the phone's order
 	 * answers from the seed; each later message tries Claude first, and Claude goes on in its session with the turns it
 	 * missed. A session whose worker is gone goes on on its own account; when that account has no room and the session
-	 * is large, a new session starts from the seed (`rotated`). `seeded` gives the user's message behind the seed, or
+	 * is large, a new session starts from the seed (`rotated`). `seedWith` gives the user's message behind the seed, or
 	 * undefined when the topic has none or `pays` says no.
 	 */
 	async function deliver(
@@ -178,7 +170,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 		direct: DirectMode,
 		cwd: string,
 		text: string,
-		seeded: (why: string, pays?: (seed: Seed) => boolean) => Promise<string | undefined>,
+		seedWith: (why: string, pays?: (seed: Seed) => boolean) => Promise<string | undefined>,
 	): Promise<Delivered> {
 		// A window that is gone already is fine: the session file is what the start below resumes.
 		if (direct.app === true && direct.session !== undefined)
@@ -213,7 +205,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 			});
 		const next = async (): Promise<Delivered> => {
 			const started = await start({
-				task: (await seeded(STAND_IN)) ?? text,
+				task: (await seedWith(STAND_IN)) ?? text,
 				model: "auto",
 				// The topic's level goes to the stand-in too: the phone turns it into the model that has it.
 				...(direct.effort === undefined ? {} : { effort: direct.effort }),
@@ -245,7 +237,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 				} catch (error) {
 					if (!roomless(error)) throw error;
 				}
-				const fresh = await seeded(
+				const fresh = await seedWith(
 					`This topic's previous session (${session}) is on a Claude account that has no room now, and another ` +
 						`account would read its ${Math.round(context / 1000)}k tokens of context again uncached, so the bot ` +
 						"started this one.",
@@ -257,24 +249,6 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 		} catch (error) {
 			if (!roomless(error)) throw error;
 			return await next();
-		}
-	}
-
-	/** Put the seed's file on the phone: its path, or undefined when the seed has no file or the put failed (logged). */
-	async function writeSeed(client: WorkerClient, topic: number, seed: Seed, input: DirectInput): Promise<string | undefined> {
-		const sizes = { turns: seed.turns, file: seed.file.length, inline: seed.inline?.length ?? 0, tokens: seed.tokens };
-		deps.log.info("direct_seed", { chat: input.chatId, ...sizes });
-		if (seed.file === "") return undefined;
-		try {
-			const put = await client.json<{ path: string }>("put_project_file", {
-				path: seedPath(deps.phoneProjects, topic),
-				content_base64: Buffer.from(seed.file).toString("base64"),
-				overwrite: true,
-			});
-			return put.path;
-		} catch (error) {
-			deps.log.warn("direct_seed_failed", { chat: input.chatId, error: errorSummary(error) });
-			return undefined;
 		}
 	}
 
@@ -365,36 +339,38 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 						if (direct.carryFrom !== undefined)
 							text = withCarry(await talkSince(runtime, direct.carryFrom, context), text);
 						const message = text;
-						const topic = Number(runtime.conversationId);
-						// The memory before its first update is the old notebook.
-						const memory = async () => ({
-							doc: await runtime.snapshot(Memory, runtime.conversationId, context),
-							fallback: notesLines(await runtime.snapshot(Notes, runtime.conversationId, context)),
-						});
-						const seedNow = async () =>
-							buildSeed(await memory(), await newestTurns(runtime, context), TASK_ROOM - message.length);
-						const seeded = async (why: string, pays?: (seed: Seed) => boolean) => {
-							const seed = await seedNow();
-							if (seed === undefined || (pays !== undefined && !pays(seed))) return undefined;
-							return withSeed(seed, why, await writeSeed(client, topic, seed, input), topic, message);
+						const source: SeedSource = {
+							reader: runtime,
+							// The memory before its first update is the old notebook.
+							memory: async () => ({
+								doc: await runtime.snapshot(Memory, runtime.conversationId, context),
+								fallback: notesLines(await runtime.snapshot(Notes, runtime.conversationId, context)),
+							}),
+							topic: Number(runtime.conversationId),
+							phone: client,
+							phoneProjects: deps.phoneProjects,
+							log: deps.log,
+							chat: input.chatId,
+							context,
 						};
-						const fresh = await rotateIfDue(client, direct, input, runtime, context, seedNow);
+						const fresh = await rotateIfDue(client, direct, input, runtime, context, () => seedFor(source, message));
 						if (fresh !== undefined) {
 							direct = fresh.direct;
-							text = withSeed(fresh.seed, fresh.why, await writeSeed(client, topic, fresh.seed, input), topic, message);
+							const path = await writeSeed(source, fresh.seed);
+							text = withSeed(fresh.seed, fresh.why, path, source.topic, message);
 						} else if (direct.worker === undefined && direct.session === undefined) {
 							// The first message, a new model, or /new.
-							text = (await seeded("")) ?? message;
+							text = (await seeded(source, "", message)) ?? message;
 						} else if (direct.notes === true) {
 							// The session just compacted: it reads the topic's memory once.
-							const { doc, fallback } = await memory();
+							const { doc, fallback } = await source.memory();
 							const items = memoryLines(doc) ?? fallback;
 							if (items !== undefined) {
-								text = withNotes(items, message, topic);
+								text = withNotes(items, message, source.topic);
 								deps.log.info("direct_notes_sent", { chat: input.chatId, chars: items.length });
 							}
 						}
-						done = await deliver(client, direct, cwd, text, seeded);
+						done = await deliver(client, direct, cwd, text, (why, pays) => seeded(source, why, message, pays));
 						if (done.rotated !== undefined) {
 							deps.log.info("direct_rotated", { chat: input.chatId, session: done.rotated, why: "account" });
 							await tell(
