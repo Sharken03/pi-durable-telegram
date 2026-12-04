@@ -5,6 +5,7 @@ import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, viewOf } fr
 import { admitIn } from "../../channel/intake.ts";
 import { Notes, type NotesTask, notesLines, queueNoteTurn } from "../../channel/notes.ts";
 import { normalizeTopicName } from "../../channel/topic-names.ts";
+import { recordTurn, toolLines } from "../../channel/turns.ts";
 import { DELIVER_TASK, type DeliverTask } from "../../delivery/task.ts";
 import type { Logger } from "../../runtime/log.ts";
 import { classifyTelegramError, telegramErrorSummary } from "../../telegram/errors.ts";
@@ -405,7 +406,7 @@ export function createWorkerTask(deps: {
 		entry: Watched,
 		status: WorkerView | undefined,
 		view: ChatView,
-	): Promise<{ moved?: { id: string; model: string }; answer?: string }> {
+	): Promise<{ moved?: { id: string; model: string }; answer?: string; lines?: readonly string[] }> {
 		if (state.chat === undefined || state.chat.chatId === 0 || client === undefined) return {};
 		const log = await client.call("agent_result", { worker_id: worker, lines: 200, last_only: true }).catch(
 			(error: unknown) => `(the answer could not be read: ${error instanceof Error ? error.message : String(error)})`,
@@ -446,7 +447,7 @@ export function createWorkerTask(deps: {
 			deps.log.warn("direct_answer_failed", { worker, ...telegramErrorSummary(error) });
 		}
 		if (name !== undefined) await renameDirectTopic(runtime, state.chat, name);
-		return { answer };
+		return { answer, lines: turn.lines };
 	}
 
 	/**
@@ -546,7 +547,7 @@ export function createWorkerTask(deps: {
 				if (status !== undefined) await showProgress(state, task.input.worker, status, runtime.now(), true, verbose);
 				if (entry?.direct === true) {
 					// A crash between the post and the commit posts the answer again on the rerun: twice, never lost.
-					const { moved, answer } = await postDirect(state, runtime, task.input.worker, entry, status, view);
+					const { moved, answer, lines } = await postDirect(state, runtime, task.input.worker, entry, status, view);
 					const session = typeof status?.session === "string" ? status.session : undefined;
 					const app = moved === undefined ? await toApp(state, runtime, task.input.worker, status, context) : undefined;
 					// Background jobs that will wake the worker: keep watching for the answer they bring.
@@ -560,6 +561,26 @@ export function createWorkerTask(deps: {
 						}
 						else delete items[task.input.worker];
 						const settings = await tx.doc(ChatSettings, runtime.conversationId);
+						// Every answered turn is kept whole, also when the topic has moved on since: it was said.
+						if (answer !== undefined && trouble(status?.status) === undefined) {
+							const model = status?.model ?? entry.model;
+							const account = model.split("/", 1)[0];
+							const used = status?.usage?.used;
+							await recordTurn(tx, runtime.conversationId, {
+								at: runtime.now(),
+								started: entry.started,
+								q: withoutCarry(entry.task),
+								a: answer,
+								model,
+								...(account !== undefined && isClaude(model) ? { account } : {}),
+								...(typeof status?.effort === "string" ? { effort: status.effort } : {}),
+								...(session === undefined ? {} : { session }),
+								worker: task.input.worker,
+								...(typeof used === "number" ? { context: used } : {}),
+								...(lines === undefined || lines.length === 0 ? {} : { tools: toolLines(lines) }),
+								source: "live",
+							});
+						}
 						// Only while the topic still talks to this worker: /new or a new /direct choice has moved on.
 						if (settings.direct?.worker === task.input.worker) {
 							// Claude's session stays the topic's while the next free model stands in.

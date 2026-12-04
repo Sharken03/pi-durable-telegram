@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
 import { ChatMap, ChatSettings, chatKey, TopicNames } from "../../src/channel/docs.ts";
 import { Notes } from "../../src/channel/notes.ts";
+import { type TurnData, TurnEntry } from "../../src/channel/turns.ts";
 import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpers/agent.ts";
 import { waitFor } from "../helpers/env.ts";
 import { FakeTelegram, markupOf } from "../helpers/fake-telegram.ts";
@@ -628,6 +629,17 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 		],
 		"the notebook waits for the topic to go quiet",
 	);
+	const entries = (await (await t.agent.harness.conversation(conversation, BG))?.entries({ order: "ascending" }, 100, undefined, BG))?.items ?? [];
+	const turns = entries.filter((entry) => TurnEntry.is(entry)).map((entry) => entry.data as TurnData);
+	assert.deepEqual(
+		turns.map(({ q, a, model, worker, source }) => ({ q, a, model, worker, source })),
+		[
+			{ q: "hvad koster en ovn?", a: "**Hej** fra Opus", model: "claude/opus", worker: "w1", source: "live" },
+			{ q: "og en brugt?", a: "**Hej** fra Opus", model: "claude/opus", worker: "w1", source: "live" },
+		],
+		"each turn is kept whole as a tg.turn entry",
+	);
+	assert.ok(entries.filter((entry) => TurnEntry.is(entry)).every((entry) => entry.model === undefined), "the bot's model never reads them");
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 30, "kun dansk"));
 	await waitFor(() => port.textsIn(CHAT).includes("↪ Added to the running turn."), { what: "the steer note" });
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/status"));
