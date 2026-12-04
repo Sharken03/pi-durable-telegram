@@ -16,10 +16,11 @@ import { Notes, type NotesDoc } from "./notes.ts";
 import { type TurnData, TurnEntry } from "./turns.ts";
 
 /**
- * A direct topic's memory: the user's rules word for word with the turn they came from, decisions with their reason,
- * facts, open items, and one chapter per quiet period. The bot's own model writes it from the topic's whole turns
- * (`tg.turn` entries) after the topic goes quiet; a new Claude Code session reads it in its seed. Rules have no budget
- * and are never trimmed: only the model's explicit removal takes one away, and `removed` keeps it. The other kinds
+ * A topic's memory: the user's rules word for word with the turn they came from, decisions with their reason, facts,
+ * open items, and one chapter per quiet period. The bot's own model writes it from the topic's whole turns (`tg.turn`
+ * entries: direct turns and the bot's own) after the topic goes quiet; a new Claude Code session reads it in its seed,
+ * and a compaction of the bot's context uses it (bot-turns.ts). Rules have no budget and are never trimmed: only a drop
+ * that quotes the user takes one away, and `removed` keeps it. The other kinds
  * share BUDGET_CHARS. Every change is a push or a splice, so a revision stores the change only; the document is
  * rewindable, so any earlier state can be read back.
  */
@@ -80,7 +81,7 @@ const TIMEOUT_MS = 300_000;
 const KINDS: readonly MemoryKind[] = ["rule", "decision", "fact", "open"];
 
 const PROMPT = [
-	"You keep the memory of one long chat between a user and an assistant (Claude Code).",
+	"You keep the memory of one long chat between a user and an assistant (Claude Code or the bot's own model).",
 	"The input is JSON: the memory's items with their ids and dates, its budget in characters, and the turns since the",
 	"last update, oldest first, each with its id, the time it ended, the user's message, the answer and the tools used.",
 	"All turns are from one working period.",

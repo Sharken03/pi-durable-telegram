@@ -90,10 +90,7 @@ export function notesLines(doc: NotesDoc | undefined): string | undefined {
 export function notesText(doc: NotesDoc | undefined): string {
 	const items = notesLines(doc);
 	if (doc === undefined || items === undefined)
-		return (
-			"The notebook is empty. It fills from Claude Code's turns in direct mode, " +
-			"10 minutes after the topic goes quiet."
-		);
+		return "The notebook is empty. It fills from this topic's turns, 10 minutes after the topic goes quiet.";
 	const used = doc.items.reduce((sum, item) => sum + item.text.length, 0);
 	return [`Notebook: ${doc.items.length} items, ${used} of ${BUDGET_CHARS} characters.`, "", items].join("\n");
 }

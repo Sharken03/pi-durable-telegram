@@ -29,14 +29,19 @@ afterEach(async () => {
 
 type Result = { error: boolean; text: string };
 
-/** Wake inputs get `Woke: <note>`; every other request takes the next scripted step. Tool results are recorded. */
-function agentSteps(script: FauxResponseStep[], results: Result[] = []): FauxResponseStep[] {
+/**
+ * Wake inputs get `Woke: <note>` and are recorded in `wakes`; every other request (the topic's memory too) takes the
+ * next scripted step. Tool results are recorded.
+ */
+function agentSteps(script: FauxResponseStep[], results: Result[] = [], wakes: string[] = []): FauxResponseStep[] {
 	let i = 0;
 	const step: FauxResponseFactory = (context, ...rest) => {
 		const last = context.messages.at(-1);
 		if (last?.role === "toolResult") results.push({ error: last.isError, text: textOf(last) });
-		if (last?.role === "user" && textOf(last as never).startsWith("[reminder"))
+		if (last?.role === "user" && textOf(last as never).startsWith("[reminder")) {
+			wakes.push(textOf(last as never));
 			return fauxAssistantMessage(`Woke: ${textOf(last as never)}`);
+		}
 		const next = script[i++] ?? fauxAssistantMessage("(end of script)");
 		return typeof next === "function" ? next(context, ...rest) : next;
 	};
@@ -263,7 +268,8 @@ test("T-remind-plugin-off: a pending reminder with the plugin removed: the daemo
 	await first.close();
 
 	const second = newFaux();
-	second.setResponses(agentSteps([]));
+	const wakes: string[] = [];
+	second.setResponses(agentSteps([], [], wakes));
 	const t2 = await start(second, { dir, port, now: () => T0 + DAY, plugins: "" });
 	cleanups.push(() => t2.close());
 	const harness = t2.agent.harness;
@@ -278,7 +284,7 @@ test("T-remind-plugin-off: a pending reminder with the plugin removed: the daemo
 	assert.deepEqual((await harness.snapshot(Reminders, await conversationId(harness), BG))?.items, {});
 	assert.equal((await harness.inspect(BG)).tasks.filter((task) => task.state.kind === "blocked").length, 0);
 	await sleep(200);
-	assert.equal(second.state.callCount, 0, "no wake");
+	assert.deepEqual(wakes, [], "no wake");
 	assert.deepEqual(port.textsIn(CHAT), ["Set."]);
 });
 
@@ -297,7 +303,8 @@ test("T-remind-revoked: a reminder of a user taken off the allow-list is dropped
 	await first.close();
 
 	const second = newFaux();
-	second.setResponses(agentSteps([]));
+	const wakes: string[] = [];
+	second.setResponses(agentSteps([], [], wakes));
 	const t2 = await start(second, { dir, port, now: () => T0 + DAY, allowed: "999" });
 	cleanups.push(() => t2.close());
 	const harness = t2.agent.harness;
@@ -307,7 +314,7 @@ test("T-remind-revoked: a reminder of a user taken off the allow-list is dropped
 	assert.ok(t2.logs.some((line) => /reminder r\d+ dropped: its chat is no longer allowed/.test(line)));
 	assert.deepEqual((await harness.snapshot(Reminders, await conversationId(harness), BG))?.items, {});
 	await sleep(200);
-	assert.equal(second.state.callCount, 0, "no wake");
+	assert.deepEqual(wakes, [], "no wake");
 	assert.deepEqual(port.textsIn(CHAT), ["Set."]);
 	assert.equal((await harness.commit((tx) => tx.scanTasks({ kind: "tg.deliver" }, 100), BG)).items.length, 1);
 });
