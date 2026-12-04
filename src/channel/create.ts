@@ -188,7 +188,19 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 		memory,
 		...(options.limits?.uploadBytes === undefined ? {} : { uploadLimit: options.limits.uploadBytes }),
 	});
-	const lifecycle = new Lifecycle({ options, catalog, log, onFatal, bot, port, deliver, compactReport, direct, hooks });
+	const lifecycle = new Lifecycle({
+		options,
+		catalog,
+		log,
+		onFatal,
+		bot,
+		port,
+		deliver,
+		compactReport,
+		direct,
+		memory,
+		hooks,
+	});
 	return {
 		extension,
 		port,
@@ -220,6 +232,7 @@ type LifecycleDeps = {
 	deliver: ChannelRuntime["deliver"];
 	compactReport: ChannelRuntime["compactReport"];
 	direct: ChannelRuntime["direct"];
+	memory: ChannelRuntime["memory"];
 	hooks: ChannelHookSet;
 };
 
@@ -295,6 +308,7 @@ class Lifecycle {
 			deliver: this.#d.deliver,
 			compactReport: this.#d.compactReport,
 			direct: this.#d.direct,
+			memory: this.#d.memory,
 			startedAt: Date.now(),
 			version: packageVersion(),
 			track: (work) => this.#track(work),

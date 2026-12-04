@@ -1,6 +1,6 @@
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { recordKey } from "../intake.ts";
-import { clearMemory, Memory, memoryText } from "../memory.ts";
+import { clearMemory, Memory, memoryText, rebuildMemory } from "../memory.ts";
 import { clearNotes, Notes, notesText } from "../notes.ts";
 import { type MessageScope, reply } from "../scope.ts";
 
@@ -8,7 +8,7 @@ const PART_CHARS = 4_000;
 
 /**
  * `/notes`: this topic's memory, or its old notebook while the memory is empty. `/notes clear`: empty both; the topic's
- * Claude Code session does not change.
+ * Claude Code session does not change. `/notes rebuild`: the memory starts over from the notebook and all the turns.
  */
 export async function runNotes(scope: MessageScope, args: string): Promise<void> {
 	if (!(await recordKey(scope.conversation, scope.key, BG, scope.updateId))) return;
@@ -21,8 +21,16 @@ export async function runNotes(scope: MessageScope, args: string): Promise<void>
 		await reply(scope, "The notebook is empty now.");
 		return;
 	}
+	if (args.trim().toLowerCase() === "rebuild") {
+		await scope.conversation.commit((tx) => rebuildMemory(tx, scope.rt.memory, id, scope.rt.now().getTime()), BG);
+		await reply(scope, "The memory starts over: it reads the notebook and all of this topic's turns again.");
+		return;
+	}
 	if (args.trim() !== "") {
-		await reply(scope, "Use /notes to show this topic's notebook, or /notes clear to empty it.");
+		await reply(
+			scope,
+			"Use /notes to show this topic's notebook, /notes clear to empty it, or /notes rebuild to build it again.",
+		);
 		return;
 	}
 	const memory = memoryText(await scope.rt.harness.snapshot(Memory, id, BG));

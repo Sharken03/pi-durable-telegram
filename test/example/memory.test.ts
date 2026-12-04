@@ -35,6 +35,11 @@ test("parseMemoryChange: the JSON object in the answer; a rule is never cut; bad
 		remove: [3],
 		chapter: { title: "Søgning", text: "Vi valgte Exa." },
 	});
+	assert.deepEqual(parseMemoryChange('{"add":[],"remove":[],"drop":[{"id":2,"source":7,"text":" Glem det "},{"id":3}]}'), {
+		add: [],
+		remove: [],
+		drop: [{ id: 2, source: 7, text: "Glem det" }],
+	});
 	assert.equal(parseMemoryChange("no json"), undefined);
 	assert.deepEqual(parseMemoryChange('{"add":[]}'), { add: [], remove: [] }, "no chapter text, no chapter");
 });
@@ -66,7 +71,7 @@ test("applyMemoryChange: removals are kept, a rule without a quote becomes a dec
 		},
 		turns,
 	);
-	assert.deepEqual(counts, { added: 4, removed: 0, trimmed: 0, unquoted: 1 });
+	assert.deepEqual(counts, { added: 4, removed: 0, kept: 0, trimmed: 0, unquoted: 1 });
 	assert.deepEqual(doc.items, [
 		{ id: 1, kind: "rule", text: "Svar altid på dansk", date: "2026-12-03", source: 10 },
 		{ id: 2, kind: "decision", text: "The user wants: Brugeren vil have korte svar", date: "2026-12-03" },
@@ -80,6 +85,32 @@ test("applyMemoryChange: removals are kept, a rule without a quote becomes a dec
 	assert.deepEqual(doc.items.map((item) => item.id), [1, 3]);
 	assert.deepEqual(doc.removed.map((item) => item.id), [2, 4], "removed in list order");
 	assert.equal(doc.chapters.length, 1, "no chapter text, no chapter");
+});
+
+test("applyMemoryChange: a rule leaves only by a drop that quotes the user; its id in remove is ignored", () => {
+	const doc = empty();
+	const rule = "Token forbrug skal være absolut minimalt";
+	applyMemoryChange(doc, { add: [{ kind: "rule", text: rule, source: 1 }, { kind: "fact", text: "x" }], remove: [] }, [
+		read(1, `Husk: ${rule}.`),
+	]);
+	const turns = [read(2, "Glem reglen om tokens, det gælder ikke mere"), read(3, "videre")];
+	assert.deepEqual(applyMemoryChange(doc, { add: [], remove: [1, 2] }, turns), {
+		added: 0,
+		removed: 1,
+		kept: 1,
+		trimmed: 0,
+		unquoted: 0,
+	});
+	assert.deepEqual(doc.items.map((item) => item.id), [1], "the fact goes, the rule stays");
+	const unquoted = { add: [], remove: [], drop: [{ id: 1, source: 2, text: "tokens er ligegyldige" }] };
+	assert.equal(applyMemoryChange(doc, unquoted, turns).kept, 1, "the drop's words are not the user's");
+	const wrongTurn = { add: [], remove: [], drop: [{ id: 1, source: 3, text: "Glem reglen om tokens" }] };
+	assert.equal(applyMemoryChange(doc, wrongTurn, turns).kept, 1, "the words are in another turn");
+	assert.deepEqual(doc.items.map((item) => item.id), [1]);
+	const quoted = { add: [], remove: [1], drop: [{ id: 1, source: 2, text: "Glem reglen om tokens" }] };
+	assert.deepEqual(applyMemoryChange(doc, quoted, turns), { added: 0, removed: 1, kept: 0, trimmed: 0, unquoted: 0 });
+	assert.deepEqual(doc.items, []);
+	assert.deepEqual(doc.removed.map((item) => item.id), [2, 1]);
 });
 
 test("applyMemoryChange: over the budget the oldest facts go first, then open items, then decisions; rules stay", () => {

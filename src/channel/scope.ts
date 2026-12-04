@@ -5,6 +5,7 @@ import type { Message } from "grammy/types";
 import type { CompactReportTask } from "../delivery/compact-report.ts";
 import type { DeliverTask } from "../delivery/task.ts";
 import type { DirectTask } from "./direct.ts";
+import type { MemoryTask } from "./memory.ts";
 import type { Stt } from "../media/stt.ts";
 import type { PluginReport } from "../plugins/load.ts";
 import type { FatalHandler } from "../runtime/fatal.ts";
@@ -39,6 +40,8 @@ export type ChannelRuntime = {
 	readonly compactReport: CompactReportTask;
 	/** A direct topic's message goes to the phone through this task instead of a model run. */
 	readonly direct: DirectTask;
+	/** A direct topic's memory; `/notes rebuild` starts it again. */
+	readonly memory: MemoryTask;
 	readonly startedAt: number;
 	readonly version: string;
 	/** Keep a detached operation alive until shutdown drains it. */

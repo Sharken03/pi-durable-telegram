@@ -84,12 +84,13 @@ const PROMPT = [
 	"The input is JSON: the memory's items with their ids and dates, its budget in characters, and the turns since the",
 	"last update, oldest first, each with its id, the time it ended, the user's message, the answer and the tools used.",
 	"All turns are from one working period.",
-	'Answer ONLY a JSON object: {"add":[...],"remove":[id,...],"chapter":{"title":"...","text":"..."}}.',
+	'Answer ONLY a JSON object: {"add":[...],"remove":[id,...],"drop":[...],"chapter":{"title":"...","text":"..."}}.',
 	"Items to add:",
 	'- {"kind":"rule","text":"<the user\'s exact words>","source":<turn id>}: how the user wants the assistant to',
 	"  work. Copy the words exactly as the user wrote them in that turn, a whole sentence or clause. A rule that is not",
 	"  word for word in the user's message of that turn is not kept as a rule. The assistant's advice, findings and",
-	"  conclusions are never rules; a question is not a rule.",
+	"  conclusions are never rules; a question is not a rule. A request for one task now is not a rule: a rule says",
+	"  how to work from now on.",
 	'- {"kind":"decision","text":"...","why":"..."}: what was decided, and why.',
 	'- {"kind":"fact","text":"..."}: lasting facts: names, numbers, places, versions, commit ids, paths.',
 	'- {"kind":"open","text":"..."}: what is still to be done or answered at the end of these turns.',
@@ -99,8 +100,10 @@ const PROMPT = [
 	"- Do not add passing status: test runs, what runs right now, the assistant's working steps, greetings.",
 	"- Write in the language of the turns. One item is one thing, at most 300 characters, numbers and names exactly.",
 	"- Never reword existing items. To change one, remove its id and add the new text.",
-	"- Remove duplicates, items a turn replaces or shows wrong, and open items the turns closed. Remove a rule only",
-	"  when the user replaced or withdrew it.",
+	"- Remove duplicates, items a turn replaces or shows wrong, and open items the turns closed. Never put a rule's",
+	"  id in remove.",
+	"- A rule leaves only when the user replaced or withdrew it in these turns: put",
+	'  {"id":<rule id>,"source":<turn id>,"text":"<the user\'s exact words that replace or withdraw it>"} in drop.',
 	"- Stay within the budget for decisions, facts and open items: remove the least useful facts first.",
 	"The chapter: a title of at most 8 words, and at most 5 sentences on what the user wanted, what was done and",
 	"decided, and what is left, from these turns only. Name files, commands, commit ids and numbers exactly.",
@@ -114,7 +117,14 @@ const sleep = (until: number): Next => ({ status: "sleeping", until, checkpoint:
 const DONE: Next = { status: "terminal", outcome: { status: "completed", result: null } };
 
 export type MemoryAdd = { kind: MemoryKind; text: string; source?: number; why?: string };
-export type MemoryChange = { add: MemoryAdd[]; remove: number[]; chapter?: { title: string; text: string } };
+/** A rule the user replaced or withdrew: `text` quotes the user's words in turn `source`. */
+export type MemoryDrop = { id: number; source: number; text: string };
+export type MemoryChange = {
+	add: MemoryAdd[];
+	remove: number[];
+	drop?: MemoryDrop[];
+	chapter?: { title: string; text: string };
+};
 type Deps = { models: Models | undefined; model: ModelRef; log: Logger };
 /** A turn the update reads: its entry id and its data. */
 export type ReadTurn = { id: number; turn: TurnData };
@@ -307,7 +317,7 @@ export function parseMemoryChange(text: string): MemoryChange | undefined {
 		return undefined;
 	}
 	if (typeof raw !== "object" || raw === null) return undefined;
-	const { add, remove, chapter } = raw as { add?: unknown; remove?: unknown; chapter?: unknown };
+	const { add, remove, drop, chapter } = raw as { add?: unknown; remove?: unknown; drop?: unknown; chapter?: unknown };
 	const adds = (Array.isArray(add) ? add : []).flatMap((item): MemoryAdd[] => {
 		const { kind, text: body, source, why } = (item ?? {}) as Record<string, unknown>;
 		if (typeof body !== "string" || body.trim() === "") return [];
@@ -323,12 +333,23 @@ export function parseMemoryChange(text: string): MemoryChange | undefined {
 		];
 	});
 	const removes = (Array.isArray(remove) ? remove : []).filter((id): id is number => Number.isInteger(id));
+	const drops = (Array.isArray(drop) ? drop : []).flatMap((item): MemoryDrop[] => {
+		const { id, source, text: words } = (item ?? {}) as Record<string, unknown>;
+		return Number.isInteger(id) && Number.isInteger(source) && typeof words === "string"
+			? [{ id: id as number, source: source as number, text: words.trim() }]
+			: [];
+	});
 	const { title, text: story } = (chapter ?? {}) as { title?: unknown; text?: unknown };
 	const told =
 		typeof story === "string" && story.trim() !== ""
 			? { title: cut(typeof title === "string" ? title.trim() : "", TITLE_CHARS), text: cut(story.trim(), CHAPTER_CHARS) }
 			: undefined;
-	return { add: adds, remove: removes, ...(told === undefined ? {} : { chapter: told }) };
+	return {
+		add: adds,
+		remove: removes,
+		...(drops.length === 0 ? {} : { drop: drops }),
+		...(told === undefined ? {} : { chapter: told }),
+	};
 }
 
 /** Lower case, one space between words, no quote marks: how a rule's words are compared with the user's message. */
@@ -354,18 +375,28 @@ export function quotes(add: MemoryAdd, turns: readonly ReadTurn[]): boolean {
 }
 
 /**
- * Apply a change: removals first (kept in `removed`), then additions with new ids, then the chapter. A rule that does
- * not quote the user word for word is kept as a decision. Over the budget the oldest facts go first, then open items,
- * then decisions; rules are never trimmed.
+ * Apply a change: removals first (kept in `removed`), then additions with new ids, then the chapter. A rule leaves
+ * only by a drop that quotes the user's words in a turn the update read; a rule's id in `remove` is ignored (`kept`).
+ * A rule that does not quote the user word for word is kept as a decision. Over the budget the oldest facts go first,
+ * then open items, then decisions; rules are never trimmed.
  */
 export function applyMemoryChange(
 	doc: MemoryDoc,
 	change: MemoryChange,
 	turns: readonly ReadTurn[],
-): { added: number; removed: number; trimmed: number; unquoted: number } {
+): { added: number; removed: number; kept: number; trimmed: number; unquoted: number } {
 	const ended = turns.at(-1)?.turn.at ?? 0;
 	const date = dateOf(ended);
-	const gone = new Set(change.remove);
+	const rules = new Set(doc.items.filter((item) => item.kind === "rule").map((item) => item.id));
+	const gone = new Set(change.remove.filter((id) => !rules.has(id)));
+	const kept = new Set(change.remove.filter((id) => rules.has(id)));
+	for (const drop of change.drop ?? []) {
+		if (!rules.has(drop.id)) continue;
+		if (quotes({ kind: "rule", text: drop.text, source: drop.source }, turns)) {
+			gone.add(drop.id);
+			kept.delete(drop.id);
+		} else kept.add(drop.id);
+	}
 	const removed: MemoryItem[] = [];
 	const take = (index: number) => {
 		const [item] = doc.items.splice(index, 1);
@@ -375,6 +406,7 @@ export function applyMemoryChange(
 		if (gone.has(doc.items[index]?.id ?? -1)) take(index);
 		else index++;
 	}
+	const taken = removed.length;
 	let unquoted = 0;
 	for (const add of change.add) {
 		const item: MemoryItem = { id: doc.nextId++, kind: add.kind, text: add.text, date };
@@ -404,7 +436,7 @@ export function applyMemoryChange(
 	const last = turns.at(-1);
 	if (change.chapter !== undefined && first !== undefined && last !== undefined)
 		doc.chapters.push({ from: first.turn.at, to: last.turn.at, first: first.id, last: last.id, ...change.chapter });
-	return { added: change.add.length, removed: change.remove.length, trimmed, unquoted };
+	return { added: change.add.length, removed: taken, kept: kept.size, trimmed, unquoted };
 }
 
 /**
@@ -489,6 +521,24 @@ export async function clearMemory(tx: Tx, conversationId: ConversationId): Promi
 	doc.removed = [];
 	doc.chapters = [];
 	doc.migrated = true;
+}
+
+/**
+ * `/notes rebuild`: the memory starts over from the old notebook and reads all the topic's turns again, in a new task.
+ * An older task sees it no longer owns the document and ends without a change. The document is rewindable, so the
+ * earlier state can still be read.
+ */
+export async function rebuildMemory(tx: Tx, task: MemoryTask, conversationId: ConversationId, now: number): Promise<void> {
+	const doc = await tx.doc(Memory, conversationId);
+	doc.items = [];
+	doc.removed = [];
+	doc.chapters = [];
+	doc.cursor = 0;
+	doc.migrated = false;
+	delete doc.taskId;
+	delete doc.failures;
+	delete doc.lastError;
+	await queueMemory(tx, task, conversationId, now - QUIET_MS);
 }
 
 /** The newest `count` chapters, oldest first, one paragraph each with its time and turn ids. */

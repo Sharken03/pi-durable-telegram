@@ -53,6 +53,18 @@ test("memory: the notebook comes over once, each working period is one update an
 			asked.push(input(context));
 			return fauxAssistantMessage('{"add":[{"kind":"open","text":"Deploy venter"}],"remove":[],"chapter":{"title":"Deploy","text":"Klar."}}');
 		},
+		// The rebuild: the model tries to remove every item, the notebook's rule too.
+		(context) => {
+			const seen = input(context);
+			asked.push(seen);
+			const remove = seen.items.map((item) => item.id);
+			const chapter = { title: "Igen", text: "Forfra." };
+			return fauxAssistantMessage(JSON.stringify({ add: [{ kind: "fact", text: "Bygget igen" }], remove, chapter }));
+		},
+		(context) => {
+			asked.push(input(context));
+			return fauxAssistantMessage('{"add":[],"remove":[],"chapter":{"title":"Deploy","text":"Klar."}}');
+		},
 	]);
 	const port = new FakeTelegram();
 	const t = await startTestAgent({ dir, faux, port });
@@ -104,6 +116,21 @@ test("memory: the notebook comes over once, each working period is one update an
 	const shown = await waitFor(() => port.textsIn(CHAT).find((text) => text.startsWith("Memory: 5 items and 2 chapters")));
 	assert.match(shown, /\nRules \(the user's words\):\n- "Svar altid på dansk" \(2026-12-01\)\n- "commits på engelsk" /);
 	assert.match(shown, /\nNewest chapters, oldest first \(UTC\):\n.*Søgning\nExa blev valgt\./);
+
+	// /notes rebuild: the notebook comes over again and all turns are read again; the rule stays.
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/notes rebuild", { threadId: TOPIC }));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("The memory starts over")));
+	const rebuilt = await waitFor(async () => {
+		const memory = await t.agent.harness.snapshot(Memory, conversation, BG);
+		return memory?.chapters.length === 2 && memory.taskId === undefined ? memory : undefined;
+	}, { what: "the rebuild", timeoutMs: 30_000 });
+	assert.equal(asked.length, 4);
+	assert.deepEqual(asked[2]?.turns.map((turn) => turn.user), ["Skriv commits på engelsk, tak", "Hvilken søgning?"]);
+	assert.deepEqual(rebuilt.items.map(({ kind, text }) => [kind, text]), [
+		["rule", "Svar altid på dansk"],
+		["fact", "Bygget igen"],
+	]);
+	assert.deepEqual(rebuilt.chapters.map((chapter) => chapter.title), ["Igen", "Deploy"]);
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/notes clear", { threadId: TOPIC }));
 	await waitFor(() => port.textsIn(CHAT).includes("The notebook is empty now."));
 	const cleared = await t.agent.harness.snapshot(Memory, conversation, BG);
