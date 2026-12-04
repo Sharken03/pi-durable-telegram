@@ -98,4 +98,15 @@ test("memory: the notebook comes over once, each working period is one update an
 	await waitFor(async () => (await memoryTasks(t.agent.harness)).every((each) => each.state.status === "terminal"), {
 		what: "the memory task ends",
 	});
+
+	// /notes shows the memory once it has items; clear empties it and the old notebook.
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "/notes", { threadId: TOPIC }));
+	const shown = await waitFor(() => port.textsIn(CHAT).find((text) => text.startsWith("Memory: 5 items and 2 chapters")));
+	assert.match(shown, /\nRules \(the user's words\):\n- "Svar altid på dansk" \(2026-12-01\)\n- "commits på engelsk" /);
+	assert.match(shown, /\nNewest chapters, oldest first \(UTC\):\n.*Søgning\nExa blev valgt\./);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/notes clear", { threadId: TOPIC }));
+	await waitFor(() => port.textsIn(CHAT).includes("The notebook is empty now."));
+	const cleared = await t.agent.harness.snapshot(Memory, conversation, BG);
+	assert.deepEqual([cleared?.items.length, cleared?.chapters.length, cleared?.migrated], [0, 0, true]);
+	assert.equal((await t.agent.harness.snapshot(Notes, conversation, BG))?.items.length, 0);
 });

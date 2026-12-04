@@ -444,6 +444,9 @@ function dateOf(ms: number): string {
 	return new Date(ms).toISOString().slice(0, 10);
 }
 
+/** The chapters /notes shows. */
+const SHOWN_CHAPTERS = 5;
+
 const TITLES: Record<MemoryKind, string> = { rule: "Rules (the user's words)", decision: "Decisions", fact: "Facts", open: "Open" };
 
 /** The items by kind, with dates, a rule's source turn and a decision's reason; undefined when there are none. */
@@ -462,6 +465,30 @@ export function memoryLines(doc: MemoryDoc | undefined): string | undefined {
 		}
 	}
 	return lines.join("\n");
+}
+
+/** The memory as /notes shows it, with its newest chapters; undefined while it has no items and no chapters. */
+export function memoryText(doc: MemoryDoc | undefined): string | undefined {
+	if (doc === undefined || (doc.items.length === 0 && doc.chapters.length === 0)) return undefined;
+	const lines = [`Memory: ${doc.items.length} items and ${doc.chapters.length} chapters, from the turns up to #${doc.cursor}.`];
+	const items = memoryLines(doc);
+	if (items !== undefined) lines.push("", items);
+	const chapters = chapterLines(doc, SHOWN_CHAPTERS);
+	if (chapters !== undefined) lines.push("", "Newest chapters, oldest first (UTC):", chapters);
+	if (doc.lastError !== undefined) lines.push("", `The last update failed (${doc.failures ?? 0} time(s)): ${doc.lastError}`);
+	return lines.join("\n");
+}
+
+/**
+ * `/notes clear`: the memory forgets its items and chapters and reads only the turns after this; the old notebook does
+ * not come back. The document is rewindable, so the earlier state can still be read.
+ */
+export async function clearMemory(tx: Tx, conversationId: ConversationId): Promise<void> {
+	const doc = await tx.doc(Memory, conversationId);
+	doc.items = [];
+	doc.removed = [];
+	doc.chapters = [];
+	doc.migrated = true;
 }
 
 /** The newest `count` chapters, oldest first, one paragraph each with its time and turn ids. */
