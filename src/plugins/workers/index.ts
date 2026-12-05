@@ -158,8 +158,11 @@ export default function workersPlugin(ctx: PluginContext): Extension {
 			replay: "safe",
 			execute: async ({ worker_id }) => {
 				const name = worker_id?.trim() ?? "";
-				if (name !== "") return answer(describe(await client.json<Status>("agent_status", { worker_id: name }), name));
-				const all = await client.json<Listed>("agent_status", {});
+				if (name !== "") {
+					const one = await client.json<Status>("agent_status", { worker_id: name }, undefined, { idempotent: true });
+					return answer(describe(one, name));
+				}
+				const all = await client.json<Listed>("agent_status", {}, undefined, { idempotent: true });
 				const lines = all.workers.map((worker, index) => `${index + 1}. ${describe(worker)}`);
 				return answer(
 					`${all.running} of ${all.max} running on the phone${lines.length === 0 ? "" : `:\n${lines.join("\n")}`}`,

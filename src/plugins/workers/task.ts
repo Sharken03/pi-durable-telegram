@@ -206,6 +206,12 @@ function turnsOf(status: WorkerView | undefined): number {
 	return (status?.turns ?? 0) + (status?.wakes ?? 0);
 }
 
+/** Two notes about one answer, each on its own line; an empty list is no note at all. */
+function notes(...lines: (string | undefined)[]): string | undefined {
+	const kept = lines.filter((line): line is string => line !== undefined && line.trim() !== "");
+	return kept.length === 0 ? undefined : kept.join("\n\n");
+}
+
 /** A direct turn is polled at least this often, so its message reads as live text. */
 const DIRECT_POLL_MS = 2_000;
 /** Telegram shows "typing" for about 5 seconds. */
@@ -227,7 +233,7 @@ const STALLED_HINT =
 /** The status of a worker as home-agent reports it. */
 async function statusOf(worker: string): Promise<WorkerView> {
 	if (client === undefined) throw new Error("the workers plugin is off");
-	return client.json<WorkerView>("agent_status", { worker_id: worker });
+	return client.json<WorkerView>("agent_status", { worker_id: worker }, undefined, { idempotent: true });
 }
 
 /** A turn runs: the phone says running (print path) or reports an active turn (live process). */
@@ -244,9 +250,15 @@ async function finish(tx: Tx, runtime: Runtime, worker: string): Promise<void> {
 	const doc = await tx.doc(WorkerWatch, runtime.conversationId);
 	const entry = Object.hasOwn(doc.items, worker) ? doc.items[worker] : undefined;
 	const status = await statusOf(worker).catch(() => undefined);
-	const log = client === undefined ? "" : await client.call("agent_result", { worker_id: worker, lines: 40 }).catch(
-		(error: unknown) => `(the log could not be read: ${error instanceof Error ? error.message : String(error)})`,
-	);
+	const log =
+		client === undefined
+			? ""
+			: await client
+					.call("agent_result", { worker_id: worker, lines: 40 }, undefined, { idempotent: true })
+					.catch(
+						(error: unknown) =>
+							`(the log could not be read: ${error instanceof Error ? error.message : String(error)})`,
+					);
 	// A live worker whose turn ended is idle on the phone, or still running until its next sweep; for the model it is done.
 	const state = status?.status === "idle" || status?.status === "running" ? "done" : (status?.status ?? "unknown");
 	const seconds = status?.seconds === undefined ? "" : `, ${Math.round(status.seconds)}s`;
@@ -299,7 +311,9 @@ export function createWorkerTask(deps: {
 		if (!final && verbose !== "off") {
 			const count = PROGRESS_LINES[verbose];
 			const read = await client
-				.json<{ progress?: unknown; turn_events?: unknown }>("worker_progress", { worker_id: worker, lines: count })
+				.json<{ progress?: unknown; turn_events?: unknown }>("worker_progress", { worker_id: worker, lines: count }, undefined, {
+					idempotent: true,
+				})
 				.catch(() => undefined);
 			const all = Array.isArray(read?.progress)
 				? read.progress.filter((line): line is string => typeof line === "string")
@@ -332,7 +346,12 @@ export function createWorkerTask(deps: {
 	/** This turn's progress lines and the text being written; a phone without the fields gives the newest lines. */
 	async function turnOf(worker: string): Promise<{ lines: string[]; partial: string }> {
 		const first = await client
-			?.json<{ progress?: unknown; turn_events?: unknown; partial?: unknown }>("worker_progress", { worker_id: worker, lines: 200 })
+			?.json<{ progress?: unknown; turn_events?: unknown; partial?: unknown }>(
+				"worker_progress",
+				{ worker_id: worker, lines: 200 },
+				undefined,
+				{ idempotent: true },
+			)
 			.catch(() => undefined);
 		const all = Array.isArray(first?.progress) ? first.progress.filter((line): line is string => typeof line === "string") : [];
 		const count = typeof first?.turn_events === "number" ? first.turn_events : all.length;
@@ -514,9 +533,20 @@ export function createWorkerTask(deps: {
 		lines?: readonly string[];
 	}> {
 		if (state.chat === undefined || state.chat.chatId === 0 || client === undefined) return {};
-		const log = await client.call("agent_result", { worker_id: worker, lines: 200, last_only: true }).catch(
-			(error: unknown) => `(the answer could not be read: ${error instanceof Error ? error.message : String(error)})`,
-		);
+		// The answer is written to the worker's log before the turn ends, so the live text is the answer when the
+		// phone cannot hand it over: a restart, or a tunnel that broke at the last moment. The note says which one.
+		const read = await client
+			.call("agent_result", { worker_id: worker, lines: 200, last_only: true }, undefined, { idempotent: true })
+			.catch((error: unknown) => error as Error);
+		const turn = await turnOf(worker);
+		const missed = read instanceof Error ? read : undefined;
+		const live = read instanceof Error ? undefined : read;
+		const fromLog = live ?? (turn.partial.trim() === "" ? undefined : turn.partial);
+		const log = fromLog ?? `(the answer could not be read: ${missed?.message ?? String(read)})`;
+		const lost =
+			missed !== undefined && fromLog !== undefined
+				? `⚠️ The phone could not hand over the finished answer (${missed.message.slice(0, 120)}); the text below is from its live log.`
+				: undefined;
 		const where = state.chat.threadId === undefined ? {} : { threadId: state.chat.threadId };
 		const chatId = state.chat.chatId;
 		const phone = client;
@@ -546,7 +576,6 @@ export function createWorkerTask(deps: {
 				moved: { id: moved.id, model: moved.model, ...(moved.retried === true ? { retried: true } : {}) },
 			};
 		}
-		const turn = await turnOf(worker);
 		const rich = deps.rich === true;
 		const renamed = takeRename(unframe(log));
 		const { answer, files } = takeFiles(renamed.answer);
@@ -555,10 +584,12 @@ export function createWorkerTask(deps: {
 			{
 				answer,
 				lines: turn.lines,
-				problem:
+				problem: notes(
 					moved !== undefined && "failed" in moved
 						? `⚠️ No other account could take over: ${moved.failed.slice(0, 200)}`
 						: (trouble(status?.status) ?? switchNote(status, entry)),
+					lost,
+				),
 				model: status?.model ?? entry.model,
 				effort: status?.effort,
 				ms: runtime.now() - entry.started,

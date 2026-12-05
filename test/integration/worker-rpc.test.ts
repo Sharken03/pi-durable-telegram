@@ -4,10 +4,11 @@ import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { createWorkerClient } from "../../src/plugins/workers/rpc.ts";
 
-/** A home-agent that forgets its sessions on `restart()`, as the real one does. */
-async function fakeHomeAgent(port = 0) {
+/** A home-agent that forgets its sessions on `restart()`, as the real one does, and can drop one connection. */
+async function fakeHomeAgent(port = 0, options: { breakOnce?: string } = {}) {
 	let sessions = new Set<string>();
 	let made = 0;
+	let broken = 0;
 	const tools: string[] = [];
 	const server = createServer((req, res) => {
 		let body = "";
@@ -21,6 +22,12 @@ async function fakeHomeAgent(port = 0) {
 				sessions.add(id);
 				res.writeHead(200, { "content-type": "application/json", "mcp-session-id": id });
 				res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} }));
+				return;
+			}
+			if (options.breakOnce !== undefined && message.params?.name === options.breakOnce && broken === 0) {
+				// The tunnel broke under the request: the tool may have run, but no answer came back.
+				broken++;
+				req.socket.destroy();
 				return;
 			}
 			if (!sessions.has(String(req.headers["mcp-session-id"]))) {
@@ -38,6 +45,7 @@ async function fakeHomeAgent(port = 0) {
 	return {
 		url,
 		tools,
+		broken: () => broken,
 		restart: () => {
 			sessions = new Set();
 		},
@@ -79,4 +87,32 @@ test("worker rpc: a home-agent that stays down fails the call after the wait", a
 	await gone.close();
 	const client = createWorkerClient(gone.url, "token", { downForMs: 300, downStepMs: 100 });
 	await assert.rejects(client.json("agent_status", {}), /fetch failed/);
+});
+
+test("worker rpc: a read that lost its connection goes once more, and the read is the only thing that ran", async () => {
+	const phone = await fakeHomeAgent(0, { breakOnce: "agent_result" });
+	try {
+		const client = createWorkerClient(phone.url, "token", { downForMs: 5_000, downStepMs: 50 });
+		assert.deepEqual(
+			await client.json("agent_result", { worker_id: "w1" }, undefined, { idempotent: true }),
+			{ ok: true },
+		);
+		assert.equal(phone.broken(), 1, "the first attempt lost its connection");
+		assert.deepEqual(phone.tools, ["agent_result"], "the tool answered once");
+	} finally {
+		await phone.close();
+	}
+});
+
+test("worker rpc: a write is not sent again after its connection broke", async () => {
+	const phone = await fakeHomeAgent(0, { breakOnce: "send_to_agent" });
+	try {
+		const client = createWorkerClient(phone.url, "token", { downForMs: 5_000, downStepMs: 50 });
+		// The message may have arrived, so it must not be sent a second time: the error carries its socket code.
+		await assert.rejects(client.json("send_to_agent", { worker_id: "w1", text: "Ja" }), /fetch failed \(\w+\)/);
+		assert.equal(phone.broken(), 1, "one attempt only");
+		assert.deepEqual(phone.tools, [], "the tool was not called twice");
+	} finally {
+		await phone.close();
+	}
 });

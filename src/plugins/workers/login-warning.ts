@@ -46,7 +46,12 @@ export function startLoginWarnings(ctx: PluginContext, client: WorkerClient): vo
 		} catch {
 			sent = [];
 		}
-		const states = await client.json<LoginState[]>("claude_logins", {}, AbortSignal.timeout(150_000));
+		const states = await client.json<LoginState[]>(
+			"claude_logins",
+			{},
+			AbortSignal.timeout(150_000),
+			{ idempotent: true },
+		);
 		const due = dueWarnings(states, new Set(sent));
 		if (due.length === 0) return;
 		for (const warning of due) {

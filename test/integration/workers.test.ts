@@ -589,6 +589,8 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 			make_project_dir: (args) => ({ path: args.path }),
 			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "claude/opus", seconds: 12 }),
 			agent_result: () => '<worker_log id="w1" status="idle" exit="None" cwd="/x">\n**Hej** fra Opus\n</worker_log>',
+			// A live text from an earlier moment of the turn: a read answer must never prefer it.
+			worker_progress: () => ({ progress: [], turn_events: 0, partial: "gammelt svar" }),
 			send_to_agent: () => ({ id: "w1", status: "running", delivery: sends++ === 0 ? "next_turn" : "steer" }),
 		},
 	});
@@ -613,6 +615,7 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 	assert.match(answer, /<b>Hej<\/b> fra Opus/, "the answer is Markdown, sent as HTML");
 	assert.match(answer, /claude\/opus · \d+s/, "a footer names the model and the turn time");
 	assert.doesNotMatch(answer, /worker_log/);
+	assert.doesNotMatch(answer, /live log/, "an answer that was read needs no note about where it came from");
 
 	// Longer than the 500 characters the progress message keeps: the record keeps all of it.
 	const long = `og en brugt? ${"med flere detaljer ".repeat(40)}`.trim();
@@ -641,6 +644,57 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/status"));
 	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Direct: claude/opus, effort high, session w1")));
 	assert.equal(faux.state.callCount, 0, "the bot's model was never asked");
+});
+
+test("direct: an answer the phone cannot hand over is read from the live log", async () => {
+	const fake = await fakeHomeAgent({
+		statuses: ["running", "idle"],
+		started: { model: "claude/opus" },
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "claude/opus", seconds: 9 }),
+			// The phone restarted or the tunnel broke at the last moment: the finished answer cannot be read.
+			agent_result: () => {
+				throw new Error("the worker log is being written");
+			},
+			worker_progress: () => ({ progress: ["**Hej** fra live-loggen"], turn_events: 1, partial: "**Hej** fra live-loggen" }),
+			send_to_agent: () => ({ id: "w1", status: "running", delivery: "next_turn" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus high"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Direct: claude/opus")));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "hvad koster en ovn?"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("fra live-loggen")), { what: "the answer from the live log" });
+	const answer = port.textsIn(CHAT).find((text) => text.includes("fra live-loggen")) ?? "";
+	assert.match(answer, /from its live log/, "the topic is told where the text came from");
+	assert.doesNotMatch(answer, /could not be read/, "the turn is not thrown away");
+});
+
+test("direct: with no live text to fall back on the answer says the phone could not hand it over", async () => {
+	const fake = await fakeHomeAgent({
+		statuses: ["running", "idle"],
+		started: { model: "claude/opus" },
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "claude/opus", seconds: 9 }),
+			agent_result: () => {
+				throw new Error("the worker log is being written");
+			},
+			// Nothing streamed: the phone was killed before it wrote a word of the answer.
+			worker_progress: () => ({ progress: [], turn_events: 0, partial: "" }),
+			send_to_agent: () => ({ id: "w1", status: "running", delivery: "next_turn" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus high"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Direct: claude/opus")));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "hvad koster en ovn?"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("could not be read")), { what: "the note" });
+	const answer = port.textsIn(CHAT).find((text) => text.includes("could not be read")) ?? "";
+	assert.match(answer, /the worker log is being written/, "the note says what the read failed on");
 });
 
 test("direct: a <tg-rename-topic> tag in the answer renames the topic and is not shown", async () => {

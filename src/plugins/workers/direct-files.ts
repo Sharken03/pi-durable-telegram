@@ -59,7 +59,12 @@ export async function sendPhoneFiles(
 		for (const file of files.slice(0, MAX_FILES)) {
 			const name = basename(file.path) || "file";
 			try {
-				const got = await deps.client.json<PhoneFile>("get_project_file", { path: file.path });
+				const got = await deps.client.json<PhoneFile>(
+					"get_project_file",
+					{ path: file.path },
+					undefined,
+					{ idempotent: true },
+				);
 				const local = join(dir, basename(got.name) || name);
 				await writeFile(local, Buffer.from(got.content_base64, "base64"));
 				const caption = file.caption === undefined ? undefined : truncate(file.caption, CAPTION_LIMIT);

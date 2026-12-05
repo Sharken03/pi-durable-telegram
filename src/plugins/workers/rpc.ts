@@ -3,11 +3,21 @@
 
 type Answer = { result?: { content?: { text?: string }[]; isError?: boolean }; error?: { message?: string } };
 
+export type CallOptions = {
+	/** The call only reads: after a broken connection it may be sent again, since a second read changes nothing. */
+	idempotent?: boolean;
+};
+
 export type WorkerClient = {
 	/** The tool's result as text: a framed log for `agent_result`, JSON for the rest. */
-	call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string>;
+	call(name: string, args: Record<string, unknown>, signal?: AbortSignal, options?: CallOptions): Promise<string>;
 	/** The same, parsed: the tools of home-agent answer with JSON. */
-	json<T = Record<string, unknown>>(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<T>;
+	json<T = Record<string, unknown>>(
+		name: string,
+		args: Record<string, unknown>,
+		signal?: AbortSignal,
+		options?: CallOptions,
+	): Promise<T>;
 };
 
 const TIMEOUT_MS = 60_000;
@@ -21,8 +31,40 @@ class SessionGone extends Error {}
 
 /** The connection was refused, so the request never reached home-agent and is safe to send again. */
 function refused(error: unknown): boolean {
+	return codeOf(error) === "ECONNREFUSED";
+}
+
+/** Socket codes of a connection that broke after it was open: the request may have reached home-agent. */
+const BROKEN = new Set([
+	"ECONNRESET",
+	"EPIPE",
+	"ETIMEDOUT",
+	"UND_ERR_SOCKET",
+	"UND_ERR_CLOSED",
+	"UND_ERR_HEADERS_TIMEOUT",
+	"UND_ERR_BODY_TIMEOUT",
+	"EHOSTUNREACH",
+	"ENETUNREACH",
+]);
+
+/** The socket code undici put in the cause of a failed fetch, if it gave one. */
+function codeOf(error: unknown): string | undefined {
 	const cause = error instanceof Error ? (error.cause as { code?: unknown } | undefined) : undefined;
-	return cause?.code === "ECONNREFUSED";
+	return typeof cause?.code === "string" ? cause.code : undefined;
+}
+
+/** The connection broke while the request was out, so home-agent may have run the tool already. */
+function broke(error: unknown): boolean {
+	const code = codeOf(error);
+	return code !== undefined && BROKEN.has(code);
+}
+
+/** The error as it is, with its socket code in the message: a lost answer then says which way the connection went. */
+function spelled(error: unknown): Error {
+	const code = codeOf(error);
+	if (!(error instanceof Error)) return new Error(String(error));
+	if (code === undefined || error.message.endsWith(`(${code})`)) return error;
+	return new Error(`${error.message} (${code})`, { cause: error });
 }
 
 export function createWorkerClient(
@@ -97,11 +139,19 @@ export function createWorkerClient(
 		);
 	}
 
-	async function call(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<string> {
+	async function call(
+		name: string,
+		args: Record<string, unknown>,
+		signal?: AbortSignal,
+		options: CallOptions = {},
+	): Promise<string> {
+		// A read whose connection broke is sent again for as long as a refused one is: the answer is already written
+		// on the phone, and the connection, not the tool, was the thing that failed.
+		const until = options.idempotent === true ? Date.now() + downForMs : 0;
 		for (let attempt = 0; ; attempt++) {
-			if (session === undefined) await initialize(signal);
 			let answer: Answer;
 			try {
+				if (session === undefined) await initialize(signal);
 				answer = await post(
 					{ jsonrpc: "2.0", id: ++nextId, method: "tools/call", params: { name, arguments: args } },
 					signal,
@@ -110,7 +160,13 @@ export function createWorkerClient(
 				// A restarted home-agent answers 404 to the old session before it runs the tool, so the call is
 				// safe to send once more on a new session.
 				if (error instanceof SessionGone && attempt === 0) continue;
-				throw error;
+				if (options.idempotent === true && broke(error) && Date.now() + downStepMs <= until && signal?.aborted !== true) {
+					await new Promise((resolve) => setTimeout(resolve, downStepMs));
+					// The session may have gone with the connection; the call makes a new one.
+					session = undefined;
+					continue;
+				}
+				throw spelled(error);
 			}
 			if (answer.error !== undefined) throw new Error(`home-agent: ${answer.error.message ?? "the call failed"}`);
 			const content = answer.result?.content?.[0]?.text ?? "";
@@ -121,8 +177,8 @@ export function createWorkerClient(
 
 	return {
 		call,
-		async json<T>(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-			const text = await call(name, args, signal);
+		async json<T>(name: string, args: Record<string, unknown>, signal?: AbortSignal, options?: CallOptions): Promise<T> {
+			const text = await call(name, args, signal, options);
 			try {
 				return JSON.parse(text) as T;
 			} catch {
