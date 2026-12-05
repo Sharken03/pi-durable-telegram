@@ -63,6 +63,9 @@ More in [docs/install.md](docs/install.md).
 - **Walk away.** Close the laptop and come back in an hour: the answer is waiting, even if the server restarted.
 - **Read it easily.** Answers can carry tables, checklists and buttons: tap a button instead of typing the reply.
   While the agent types, a stop button sits under its answer.
+- **Still get an answer when a model cannot run.** With no Claude account with room, the next model on the phone
+  answers in Claude Code's place; if its own quota or a rate limit stops it, the turn goes on once to the model after
+  it. One line in the chat says which model answered instead — the failure log is never posted as the answer.
 
 ## Commands
 

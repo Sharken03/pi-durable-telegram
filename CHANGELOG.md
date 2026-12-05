@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- A stand-in that cannot run the turn at all — its own quota, a rate limit, no capacity — hands the turn on, once,
+  to the model after it in the phone's order, with the model that just died left out (`avoid_models`), and one silent
+  line names the model that answers instead. A worker the phone calls failed counts, and so does a result envelope
+  that says `"status": "ERROR"`: the live transports keep the process alive on a spent quota, so the worker reads as
+  idle and the envelope is the only failing signal. A finished answer that merely talks about quotas or a 429 is
+  posted as it came. `Watched.retried` stops a second hop, and a start the phone refuses as "out of room" is tried
+  once more without that model, so a spent model does not stop the turn.
 - Built on pi 1.8.0: every Earendil package moves from 1.7.0 to exactly 1.8.0, and pi-durable brings in the new
   `@earendil-works/pi-images` 0.1.1. The first start migrates the
   database to schema v3 (document kinds and keys, task kinds and submission request ids become plain text); 1.7.0
