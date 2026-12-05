@@ -203,13 +203,29 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 				...(direct.effort === undefined ? {} : { effort: direct.effort }),
 				...(direct.session === undefined || !resume ? {} : { resume_session: direct.session }),
 			});
-		const next = async (): Promise<Delivered> => {
-			const started = await start({
-				task: (await seedWith(STAND_IN)) ?? text,
-				model: "auto",
-				// The topic's level goes to the stand-in too: the phone turns it into the model that has it.
-				...(direct.effort === undefined ? {} : { effort: direct.effort }),
-			});
+		const next = async (avoid: string[] = []): Promise<Delivered> => {
+			const seed = (await seedWith(STAND_IN)) ?? text;
+			const startAuto = (leaving: string[]) =>
+				start({
+					task: seed,
+					model: "auto",
+					...(leaving.length === 0 ? {} : { avoid_models: leaving }),
+					// The topic's level goes to the stand-in too: the phone turns it into the model that has it.
+					...(direct.effort === undefined ? {} : { effort: direct.effort }),
+				});
+			let started: Delivered;
+			try {
+				started = await startAuto(avoid);
+			} catch (error) {
+				// The phone refuses a model whose limit it has recorded (agy's own quota) before any worker
+				// is made: take the order once more without it, so the topic still gets an answer.
+				// The phone's error arrives wrapped ("Error calling tool 'start_agent': …"), so the
+				// model id is taken from anywhere in the text, never from the start of it.
+				const out = /(\S+\/\S+) is out of room/i.exec(error instanceof Error ? error.message : "")?.[1];
+				if (out === undefined || avoid.includes(out)) throw error;
+				deps.log.info("direct_out_of_room", { model: out });
+				started = await startAuto([...avoid, out]);
+			}
 			// Claude in the order means an account got room meanwhile: a new Claude session, not a stand-in.
 			return { ...started, fallback: isClaude(started.model) ? null : (started.model ?? "auto") };
 		};

@@ -1029,6 +1029,111 @@ test("direct fallback: a topic with a level hands it to the stand-in from the fi
 	assert.ok(port.textsIn(CHAT).some((text) => text.includes("↪ No Claude account has room. agy/gemini-4-hydrogen-high answers")));
 });
 
+test("direct fallback: a stand-in that cannot run the turn hands it to the next model, once", async () => {
+	let starts = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			put_project_file: (args) => ({ path: args.path, bytes: 1, replaced: true }),
+			start_agent: (args) => {
+				starts += 1;
+				if (args.model !== "auto") throw new Error("no Claude account has room: claude: 5h 100 %; claude2: plan limit");
+				const avoided = (args.avoid_models as string[] | undefined) ?? [];
+				if (avoided.includes("agy/gemini-4-hydrogen-high"))
+					return { id: "p2", cwd: "/c", model: "deepseek/deepseek-flash", status: "running" };
+				return { id: "p1", cwd: "/c", model: "agy/gemini-4-hydrogen-high", status: "running" };
+			},
+			agent_status: (args) => {
+				const agy = args.worker_id === "p1";
+				return {
+					id: args.worker_id,
+					// A live agy turn that hit its quota reads as idle: only the result envelope says ERROR.
+					status: "idle",
+					model: agy ? "agy/gemini-4-hydrogen-high" : "deepseek/deepseek-flash",
+					effort: "high",
+				};
+			},
+			agent_result: (args) =>
+				args.worker_id === "p1"
+					? '<worker_log>\n{"conversation_id":"x","status":"ERROR","error":"Individual quota reached. Please upgrade your subscription. Resets in 105h37m."}\n</worker_log>'
+					: "<worker_log>\nSvar fra DeepSeek\n</worker_log>",
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	const has = (part: string) => port.textsIn(CHAT).some((text) => text.includes(part));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "kør testen"));
+	await waitFor(() => has("Svar fra DeepSeek"), { what: "the next model's answer" });
+
+	const auto = fake.calls.filter((call) => call.name === "start_agent" && call.args.model === "auto");
+	assert.equal(auto.length, 2, "the order was asked once more");
+	assert.deepEqual(auto[1]?.args.avoid_models, ["agy/gemini-4-hydrogen-high"], "the model that just died is left out");
+	assert.equal(auto[1]?.args.effort, "high", "the topic's level follows the turn");
+	assert.ok(has("agy/gemini-4-hydrogen-high could not run the turn"), "the chat is told what happened");
+	assert.ok(has("deepseek/deepseek-flash answers instead"), "and which model took the turn");
+	assert.equal(starts, 3, "Claude, agy, then DeepSeek: no third hop");
+});
+
+test("direct fallback: a finished turn that merely talks about rate limits answers as it is", async () => {
+	let starts = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			put_project_file: (args) => ({ path: args.path, bytes: 1, replaced: true }),
+			start_agent: (args) => {
+				starts += 1;
+				if (args.model !== "auto") throw new Error("no Claude account has room: claude: 5h 100 %; claude2: plan limit");
+				return { id: "p1", cwd: "/c", model: "deepseek/deepseek-flash", status: "running" };
+			},
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "deepseek/deepseek-flash" }),
+			agent_result: () =>
+				"<worker_log>\nProvideret svarer 429 og rate limit når kvoten er brugt, men her gik det fint: Svar 42\n</worker_log>",
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	const has = (part: string) => port.textsIn(CHAT).some((text) => text.includes(part));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "kør testen"));
+	await waitFor(() => has("Svar 42"), { what: "the answer as it came" });
+	const auto = fake.calls.filter((call) => call.name === "start_agent" && call.args.model === "auto");
+	assert.equal(auto.length, 1, "no hop: the turn finished");
+	assert.equal(starts, 2, "Claude, then the stand-in; nothing more");
+});
+
+test("direct fallback: a model the phone refuses as out of room is left out of the retry", async () => {
+	const starts: Record<string, unknown>[] = [];
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: (args) => {
+				starts.push(args);
+				if (args.model !== "auto") throw new Error("no Claude account has room: claude: 5h 100 %; claude2: plan limit");
+				const avoided = (args.avoid_models as string[] | undefined) ?? [];
+				if (avoided.length === 0)
+					throw new Error(
+						"Error calling tool 'start_agent': agy/gemini-4-hydrogen-high is out of room until Sat 12:00: individual quota reached",
+					);
+				return { id: "p1", cwd: "/c", model: "deepseek/deepseek-flash", status: "running" };
+			},
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "deepseek/deepseek-flash" }),
+			agent_result: () => "<worker_log>\nSvar fra DeepSeek\n</worker_log>",
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "kør testen"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Svar fra DeepSeek")), {
+		what: "the answer from the next model",
+	});
+	const auto = starts.filter((args) => args.model === "auto");
+	assert.equal(auto.length, 2, "the order was asked again, with the refused model left out");
+	assert.deepEqual(auto[1]?.avoid_models, ["agy/gemini-4-hydrogen-high"]);
+	assert.equal(auto[1]?.task, auto[0]?.task, "the same seed goes to the retry");
+});
+
 test("direct fallback: with no Claude account with room the next free model answers; then Claude goes on", async () => {
 	const SESSION = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0";
 	let room = true;

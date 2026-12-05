@@ -32,6 +32,8 @@ export type Watched = {
 	started: number;
 	direct?: boolean;
 	q?: string;
+	/** A model already handed this turn on once: a dead end must not hop model to model. */
+	retried?: boolean;
 };
 
 /** A direct turn's own words, without the blocks the bot put in front; the phone takes at most 20,000 characters. */
@@ -139,6 +141,22 @@ const USED_UP = /hit your (?:[\w-]+ )?limit|usage limit|out of (?:usage )?credit
 
 export function usedUp(answer: string): boolean {
 	return answer.length <= 400 && USED_UP.test(answer);
+}
+
+/**
+ * Words a model or its provider use when *it* cannot run the turn at all: its own quota, a rate limit, no capacity.
+ * Only the tail of a log is read, so an answer that merely talks about quotas does not count.
+ */
+const MODEL_TROUBLE =
+	/individual quota reached|quota reached|rate limit|usage limit|hit your .{0,14}limit|out of (?:usage )?credits|no capacity available|\b(?:429|503)\b|out of room/i;
+
+export function modelTrouble(answer: string): string | undefined {
+	const tail = (answer ?? "").slice(-600);
+	for (const line of tail.split("\n").reverse()) {
+		const clean = line.trim();
+		if (clean !== "" && MODEL_TROUBLE.test(clean)) return clean.slice(0, 160);
+	}
+	return undefined;
 }
 
 /** The task a direct turn has when the worker started it itself, after a background job ended. */
@@ -324,18 +342,24 @@ export function createWorkerTask(deps: {
 	 * A turn refused because its Claude account is used up: the phone starts the same turn on the other account, which
 	 * resumes the session. With no Claude account with room, the next free model in the phone's order takes the turn,
 	 * with the topic's seed (`fallback` makes that message). The new worker, or the reason it could not start.
+	 *
+	 * A stand-in that could not run the turn at all — agy's own quota, a rate limit, no capacity — hands it to the next
+	 * model in the order once, with the model that just died left out (`avoid_models`), so a topic whose first model is
+	 * spent still gets an answer instead of the failure log.
 	 */
 	async function otherAccount(
 		entry: Watched,
 		status: WorkerView | undefined,
 		answer: string,
 		fallback: (task: string) => Promise<string>,
-	): Promise<{ id: string; model: string; note: string } | { failed: string } | undefined> {
+	): Promise<{ id: string; model: string; note: string; retried?: boolean } | { failed: string } | undefined> {
 		const provider = (status?.model ?? entry.model ?? "").split("/", 1)[0] ?? "";
 		const session = typeof status?.session === "string" ? status.session : undefined;
-		if (client === undefined || !CLAUDE_ACCOUNTS.has(provider) || !usedUp(answer)) return undefined;
+		if (client === undefined) return undefined;
 		// A turn the worker started itself has no message to send again.
 		const task = entry.task === BACKGROUND_TASK ? CONTINUE_TASK : entry.task;
+		if (!CLAUDE_ACCOUNTS.has(provider)) return await nextModel();
+		if (!usedUp(answer)) return undefined;
 		const why = answer.split("\n")[0]?.trim().slice(0, 160) ?? "";
 		try {
 			const name = (entry.model ?? "claude/opus").split("/").slice(1).join("/") || "opus";
@@ -376,6 +400,44 @@ export function createWorkerTask(deps: {
 			};
 		} catch (error) {
 			return { failed: error instanceof Error ? error.message : String(error) };
+		}
+
+		/**
+		 * The turn a worker could not run at all goes to the next model in the phone's order, once. The model that
+		 * failed is left out, so the order cannot hand back the same wall; `retried` on the watcher stops the chain.
+		 */
+		async function nextModel(): Promise<{ id: string; model: string; note: string; retried: true } | { failed: string } | undefined> {
+			const phone = client;
+			const failed = (status?.model ?? entry.model ?? "").trim();
+			const why = modelTrouble(answer);
+			// A finished turn is never a hop, however its answer talks about quotas: the phone must call the
+			// worker failed/stalled/timeout — or its own result envelope must say ERROR, which is how the live
+			// transports report a spent quota, the process stays alive and the worker reads as idle.
+			if (phone === undefined || failed === "" || why === undefined || entry.retried === true) return undefined;
+			const called = trouble(status?.status) !== undefined;
+			const envelope = /"status"\s*:\s*"(?:ERROR|error)"/.test((answer ?? "").slice(-600));
+			if (!called && !envelope) return undefined;
+			try {
+				const started = await phone.json<{ id: string; model?: string }>("start_agent", {
+					task: await fallback(task),
+					cwd: entry.cwd,
+					model: "auto",
+					avoid_models: [failed],
+					// A level the user chose for the topic follows the turn: a lower one would go quietly.
+					...(typeof status?.effort === "string" ? { effort: status.effort } : {}),
+				});
+				const model = started.model ?? "auto";
+				return {
+					id: started.id,
+					model,
+					retried: true,
+					note:
+						`↪ ${failed} could not run the turn (${why}). ${model} answers instead, ` +
+						"on the topic's memory and last turns.",
+				};
+			} catch (error) {
+				return { failed: error instanceof Error ? error.message : String(error) };
+			}
 		}
 	}
 
@@ -426,7 +488,11 @@ export function createWorkerTask(deps: {
 		entry: Watched,
 		status: WorkerView | undefined,
 		view: ChatView,
-	): Promise<{ moved?: { id: string; model: string }; answer?: string; lines?: readonly string[] }> {
+	): Promise<{
+		moved?: { id: string; model: string; retried?: boolean };
+		answer?: string;
+		lines?: readonly string[];
+	}> {
 		if (state.chat === undefined || state.chat.chatId === 0 || client === undefined) return {};
 		const log = await client.call("agent_result", { worker_id: worker, lines: 200, last_only: true }).catch(
 			(error: unknown) => `(the answer could not be read: ${error instanceof Error ? error.message : String(error)})`,
@@ -456,7 +522,9 @@ export function createWorkerTask(deps: {
 		const moved = await otherAccount(entry, status, unframe(log), fallback);
 		if (moved !== undefined && "id" in moved) {
 			await deps.port().sendMessage(state.chat.chatId, moved.note, { silent: true, ...where }).catch(() => undefined);
-			return { moved: { id: moved.id, model: moved.model } };
+			return {
+				moved: { id: moved.id, model: moved.model, ...(moved.retried === true ? { retried: true } : {}) },
+			};
 		}
 		const turn = await turnOf(worker);
 		const rich = deps.rich === true;
@@ -469,7 +537,7 @@ export function createWorkerTask(deps: {
 				lines: turn.lines,
 				problem:
 					moved !== undefined && "failed" in moved
-						? `⚠️ No other Claude account could take over: ${moved.failed.slice(0, 200)}`
+						? `⚠️ No other account could take over: ${moved.failed.slice(0, 200)}`
 						: (trouble(status?.status) ?? switchNote(status, entry)),
 				model: status?.model ?? entry.model,
 				effort: status?.effort,
@@ -667,6 +735,7 @@ export function createWorkerTask(deps: {
 									model: moved.model,
 									direct: true,
 									q,
+									...(entry.retried === true || moved.retried === true ? { retried: true } : {}),
 								});
 							}
 						}
