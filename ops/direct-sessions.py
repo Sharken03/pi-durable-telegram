@@ -45,9 +45,14 @@ def states(doc_id):
         yield value
 
 
+def both(kind):
+    # pi-durable 1.8.0 (schema v3) stores the kind as plain text; older files hold it as a JSON string literal.
+    return kind, json.dumps(kind)
+
+
 def latest(kind):
-    for doc_id, record in db.execute("select id, record from documents where kind=? and retired_at is null",
-                                     (json.dumps(kind),)):
+    for doc_id, record in db.execute("select id, record from documents where kind in (?, ?) and retired_at is null",
+                                     both(kind)):
         value = None
         for value in states(doc_id):
             pass
@@ -67,8 +72,8 @@ def sessions_of(value):
 chats = next(latest("tg.chats"))[1]["chats"]
 names = (next(latest("tg.topic-names"), (None, {}))[1] or {}).get("topics", {})
 topics = []
-for doc_id, record in db.execute("select id, record from documents where kind=? and retired_at is null",
-                                 (json.dumps("tg.settings"),)):
+for doc_id, record in db.execute("select id, record from documents where kind in (?, ?) and retired_at is null",
+                                 both("tg.settings")):
     conversation = json.loads(record)["scope"].get("conversationId")
     seen, last = [], None
     for value in states(doc_id):

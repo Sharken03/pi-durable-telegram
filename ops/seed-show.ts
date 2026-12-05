@@ -22,8 +22,9 @@ const PAGE = 50;
 /** A document's current value: its last base with the deltas after it. */
 function docOf<T>(db: DatabaseSync, kind: string, conversation: number): T | undefined {
 	const doc = db
-		.prepare("select id from documents where kind = ? and owner_id = ? and retired_at is null order by id desc")
-		.get(JSON.stringify(kind), conversation) as { id: number } | undefined;
+		// pi-durable 1.8.0 (schema v3) stores the kind as plain text; older files hold it as a JSON string literal.
+		.prepare("select id from documents where kind in (?, ?) and owner_id = ? and retired_at is null order by id desc")
+		.get(kind, JSON.stringify(kind), conversation) as { id: number } | undefined;
 	if (doc === undefined) return undefined;
 	const rows = db
 		.prepare("select kind, content from document_revisions where document_id = ? order by seq")

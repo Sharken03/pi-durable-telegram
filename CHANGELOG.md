@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Built on pi 1.8.0: every Earendil package moves from 1.7.0 to exactly 1.8.0. The first start migrates the
+  database to schema v3 (document kinds and keys, task kinds and submission request ids become plain text); 1.7.0
+  cannot open it again, so stop the service and back up the data directory first. The INF-18 patch applies
+  unchanged, because pi-durable 1.8.0 ships the same `generation.js`. `ops/seed-show.ts` and
+  `ops/direct-sessions.py` read the kind in both forms.
 - `/reminders` lists the pending reminders of the topic, soonest first, with a Cancel button for each. A tap
   cancels that reminder and updates the list in the same message; a tap on a reminder that is already gone changes
   nothing.
