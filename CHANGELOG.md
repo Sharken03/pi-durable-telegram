@@ -2,7 +2,8 @@
 
 ## Unreleased
 
-- Built on pi 1.8.0: every Earendil package moves from 1.7.0 to exactly 1.8.0. The first start migrates the
+- Built on pi 1.8.0: every Earendil package moves from 1.7.0 to exactly 1.8.0, and pi-durable brings in the new
+  `@earendil-works/pi-images` 0.1.1. The first start migrates the
   database to schema v3 (document kinds and keys, task kinds and submission request ids become plain text); 1.7.0
   cannot open it again, so stop the service and back up the data directory first. The INF-18 patch applies
   unchanged, because pi-durable 1.8.0 ships the same `generation.js`. `ops/seed-show.ts` and

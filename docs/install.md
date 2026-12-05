@@ -25,7 +25,7 @@ Running it again updates the daemon and keeps your bot and settings. For unatten
 `PDT_BOT_TOKEN`, `PDT_USER_ID`, `PDT_DEEPGRAM_API_KEY` and `PDT_WORKDIR`.
 
 Since 0.1.10, npm's `postinstall` runs `scripts/patch-pi-durable.mjs` to apply the bundled OAuth retry patch to
-pi-durable (1.8.0 since the release after 0.2.0). Keep lifecycle scripts enabled when installing the release asset. The script accepts the exact
+pi-durable (1.7.0 in 0.2.0, 1.8.0 in the next release). Keep lifecycle scripts enabled when installing the release asset. The script accepts the exact
 upstream or already-patched checksum; an unexpected version or modified file fails installation with an `INF-18`
 error. Re-running `npm rebuild pi-durable-telegram` applies or verifies the same patch. This adds three durable
 retries at 10/20/40 seconds for rotation-related authentication errors. Your external credential owner supplies the
