@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { defineExtension, type Extension, type ToolRegistration } from "@earendil-works/pi-durable";
-import { createEditTool } from "@earendil-works/pi-durable/tools";
+import { createEditTool, type ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { fileCache } from "./file-cache.ts";
 import { createImageReadTool, createImageRequestHook } from "./image-read.ts";
 import { guardTool, realInside } from "./path-guard.ts";
@@ -19,6 +19,8 @@ export type WorkspaceToolsOptions = {
 	readonly cacheDir?: string;
 	/** Describes images for a model without image input; none: such a model gets a note instead. */
 	readonly vision?: VisionFallback;
+	/** Makes smaller copies of images too large for the model (pi-images); none: such an image is an error. */
+	readonly images?: ImageProcessor;
 };
 
 /**
@@ -35,6 +37,7 @@ export function createWorkspaceTools(options: WorkspaceToolsOptions): Extension 
 		programs: { path: options.programPath ?? process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin" },
 		cache: fileCache(cacheDir),
 		...(options.vision === undefined ? {} : { vision: options.vision }),
+		...(options.images === undefined ? {} : { images: options.images }),
 	});
 	return defineExtension({
 		name: "workspace",

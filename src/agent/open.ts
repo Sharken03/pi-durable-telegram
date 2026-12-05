@@ -5,7 +5,9 @@ import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import type { AuthContext, MutableModels } from "@earendil-works/pi-ai";
 import { type ConversationId, createRegistry, Harness } from "@earendil-works/pi-durable";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
+import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite/node";
+import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { FileCredentialStore } from "../auth/credential-store.ts";
 import { RESERVED } from "../channel/commands/list.ts";
 import { createTelegramChannel, type TelegramChannel } from "../channel/create.ts";
@@ -57,6 +59,8 @@ export type OpenAgentDeps = {
 	readonly programPath?: string;
 	/** Stop and let the service manager start the bot again: `set_plugin` uses it to load a plugin it switched. */
 	readonly restart?: (reason: string) => void;
+	/** Makes smaller copies of images too large for the model; default pi-images, null for none. */
+	readonly images?: ImageProcessor | null;
 };
 
 export const DATABASE_FILE = "durable.sqlite";
@@ -121,7 +125,8 @@ export async function openAgent(config: Config, deps: OpenAgentDeps = {}): Promi
 	const readRoots = pluginList.includes("skills") ? skillRoots({ env, workdir: config.workdir }) : [];
 	const cacheDir = join(config.dataDir, CACHE_DIR);
 	const vision = config.visionModel === undefined ? undefined : createVisionFallback(config.visionModel, models);
-	const extra = optional({ programPath: deps.programPath, vision });
+	const images = deps.images === undefined ? await imageProcessor(log) : (deps.images ?? undefined);
+	const extra = optional({ programPath: deps.programPath, vision, images });
 	registry.install(createWorkspaceTools({ workdir: config.workdir, readRoots, cacheDir, ...extra }));
 	registry.install(
 		createPromptExtension({
@@ -189,6 +194,16 @@ export async function openAgent(config: Config, deps: OpenAgentDeps = {}): Promi
 	await endNotesTasks(harness, log, BG);
 	await checkTasks(harness).catch(failed);
 	return { harness, models, channel, config, plugins };
+}
+
+/** pi-durable's pi-images processor (WebAssembly, in a worker thread), or undefined when it cannot load. */
+async function imageProcessor(log: Logger): Promise<ImageProcessor | undefined> {
+	try {
+		return await createNodePiImages();
+	} catch (error) {
+		log.warn("image_processor_unavailable", { error: errorSummary(error) });
+		return undefined;
+	}
 }
 
 function optional<T extends Record<string, unknown>>(values: T): Partial<T> {

@@ -12,7 +12,7 @@ import {
 	type ToolExecutionResult,
 	type ToolRegistration,
 } from "@earendil-works/pi-durable";
-import { createReadTool } from "@earendil-works/pi-durable/tools";
+import { createReadTool, type ImageProcessor, imageLimits } from "@earendil-works/pi-durable/tools";
 import { num, obj, opt, str } from "@earendil-works/pi-schema";
 import { ProgramError, type ProgramPath } from "../../media/programs.ts";
 import { heifBrand, isOle, isPdf, isZip } from "../../media/sniff.ts";
@@ -20,6 +20,7 @@ import { ZipError } from "../../media/zip.ts";
 import type { FileCache, SourceId } from "./file-cache.ts";
 import { convertHeif, heifKind } from "./heif-read.ts";
 import { type ImageMime, type ImageProbe, isAnimatedGif, maxImageBytes, probeImage } from "./image-probe.ts";
+import { shrinkImage } from "./image-shrink.ts";
 import { readOffice } from "./office-read.ts";
 import { MAX_PAGES_PER_READ, type RenderedPage, readPdf } from "./pdf-read.ts";
 import { addUsage, type Description, type VisionFallback, type VisionImage } from "./vision.ts";
@@ -43,6 +44,8 @@ export type ReadToolOptions = {
 	readonly cache: FileCache;
 	/** Describes images when the conversation's model has no image input; none: such a model gets a note. */
 	readonly vision?: VisionFallback;
+	/** Makes a smaller copy of an image that is too large for the model; none: such an image is an error. */
+	readonly images?: ImageProcessor;
 };
 
 /** The stock `read` parameters plus `pages` for PDF files. */
@@ -172,19 +175,23 @@ function fallbackFor(call: Call): VisionFallback | undefined {
 	return canView(call.model) ? undefined : call.options.vision;
 }
 
-type ImageFile = { readonly path: string; readonly size: number; readonly header: Uint8Array };
-/** The file the user named, when the image shown is a JPEG made from it. */
-type Original = { readonly path: string; readonly kind: string };
+/** An image file; `mtimeMs` is set for a file the user named, which may be shrunk when it is too large. */
+type ImageFile = { readonly path: string; readonly size: number; readonly header: Uint8Array; readonly mtimeMs?: number };
+/**
+ * The file the user named, when the image shown is a copy made from it. `as`: what the copy is, for errors ("JPEG");
+ * `head`: the text in parentheses after the name, given the copy's dimensions and size.
+ */
+type Original = { readonly path: string; readonly as: string; readonly head: (size: string) => string };
 
 async function readImage(file: ImageFile, call: Call, from?: Original): Promise<ToolExecutionResult> {
 	const check = checkImage(file.header, file.size, maxImageBytes(call.model));
-	if (!check.ok) return failure(from === undefined ? check.reason : `${from.path} as JPEG: ${check.reason}`);
+	if (!check.ok) {
+		if (from !== undefined) return failure(`${from.path} as ${from.as}: ${check.reason}`);
+		return readOversized(file, check.reason, call);
+	}
 	const { width, height, mime } = check.probe;
 	const size = `${width ?? "?"}x${height ?? "?"}, ${megabytes(file.size)} MB`;
-	const head =
-		from === undefined
-			? `Image ${file.path} (${size})`
-			: `Image ${from.path} (${from.kind}, converted to JPEG: ${size})`;
+	const head = from === undefined ? `Image ${file.path} (${size})` : `Image ${from.path} (${from.head(size)})`;
 	const image: ImageRef = { path: file.path, mime };
 	// Models get the GIF as it is; most of them look at the first frame only.
 	const animated =
@@ -210,11 +217,29 @@ async function readHeifFile(file: OpenedFile, kind: string, call: Call): Promise
 			...(call.context.abortSignal === undefined ? {} : { signal: call.context.abortSignal }),
 		});
 		if (typeof converted === "string") return failure(`Cannot read the ${kind} image ${file.path}: ${converted}.`);
-		return readImage(converted, call, { path: file.path, kind });
+		const head = (size: string) => `${kind}, converted to JPEG: ${size}`;
+		return readImage(converted, call, { path: file.path, as: "JPEG", head });
 	} catch (error) {
 		if (error instanceof ProgramError) return failure(`Cannot read the ${kind} image ${file.path}: ${error.message}`);
 		throw error;
 	}
+}
+
+/**
+ * An image over the model's limits: show a smaller copy made with the image processor (pi-images), or return the
+ * reason as an error when there is no processor or no copy.
+ */
+async function readOversized(file: ImageFile, reason: string, call: Call): Promise<ToolExecutionResult> {
+	const processor = call.options.images;
+	const probe = probeImage(file.header);
+	if (processor === undefined || probe === undefined || file.mtimeMs === undefined) return failure(reason);
+	const source = { path: file.path, size: file.size, mtimeMs: file.mtimeMs };
+	const limits = imageLimits(call.model);
+	const small = await shrinkImage(source, probe.mime, limits, processor, call.options.cache);
+	if (typeof small === "string") return failure(`${reason} A smaller copy could not be made: ${small}.`);
+	const before = `${probe.width ?? "?"}x${probe.height ?? "?"}, ${megabytes(file.size)} MB`;
+	const head = (size: string) => `${before}, too large for the model; a smaller copy: ${size}`;
+	return readImage(small, call, { path: file.path, as: "a smaller copy", head });
 }
 
 async function describeFile(

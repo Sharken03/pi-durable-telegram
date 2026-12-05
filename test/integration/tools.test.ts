@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
@@ -89,6 +89,49 @@ test("T-image-validate: an oversized image is a model-readable error, not an att
 	assert.deepEqual(seen[0]?.images, []);
 	assert.equal(seen[1]?.isError, false);
 	assert.match(seen[1]?.text ?? "", /plain notes/);
+});
+
+test("T-image-shrink: an image too large for the model is read as a smaller copy, made once and kept in the cache", async () => {
+	const faux = newFaux();
+	const seen: Seen[] = [];
+	faux.setResponses([
+		toolCall("read", { path: "wide.png" }),
+		observe((messages) => seen.push(inspect(messages)), toolCall("read", { path: "wide.png" })),
+		observe((messages) => seen.push(inspect(messages)), fauxAssistantMessage("done")),
+	]);
+	const { t, port, work } = await setup(faux);
+	await writeFile(join(work, "wide.png"), pngBytes(9000, 10, true));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "look"));
+	await waitFor(() => port.textsIn(CHAT).includes("done"));
+	for (const one of seen) {
+		assert.equal(one.isError, false, one.text);
+		assert.match(one.text, /wide\.png \(9000x10, .* too large for the model; a smaller copy: 2000x2, .*attached/);
+		assert.deepEqual(one.images, ["image/png"]);
+	}
+	const cache = join(work, "..", "data", "file-cache");
+	const copies = (await readdir(cache)).filter((name) => name.includes("-fit-"));
+	assert.equal(copies.length, 1, "the second read reuses the copy");
+	const copy = await readFile(join(cache, copies[0] ?? ""));
+	assert.deepEqual(probeImage(copy), { mime: "image/png", width: 2000, height: 2 });
+});
+
+test("T-image-shrink-off: without an image processor an oversized image stays an error", async () => {
+	const faux = newFaux();
+	const seen: Seen[] = [];
+	faux.setResponses([
+		toolCall("read", { path: "wide.png" }),
+		observe((messages) => seen.push(inspect(messages)), fauxAssistantMessage("done")),
+	]);
+	const { dir, cleanup } = await tempDir();
+	const port = new FakeTelegram();
+	const t = await startTestAgent({ dir, faux, port, deps: { images: null } });
+	cleanups.push(cleanup, () => t.close());
+	await writeFile(join(dir, "work", "wide.png"), pngBytes(9000, 10, true));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "look"));
+	await waitFor(() => port.textsIn(CHAT).includes("done"));
+	assert.equal(seen[0]?.isError, true);
+	assert.match(seen[0]?.text ?? "", /Image too large to view .*9000x10/s);
+	assert.deepEqual(seen[0]?.images, []);
 });
 
 test("T-send-file-limits: missing, directory and oversized files are tool errors; images go as photos", async () => {
