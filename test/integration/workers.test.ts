@@ -1088,7 +1088,8 @@ test("direct fallback: a finished turn that merely talks about rate limits answe
 			},
 			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "deepseek/deepseek-flash" }),
 			agent_result: () =>
-				"<worker_log>\nProvideret svarer 429 og rate limit når kvoten er brugt, men her gik det fint: Svar 42\n</worker_log>",
+				'<worker_log>\nProvideret svarer 429 og rate limit når kvoten er brugt. Sådan ser den ud: ' +
+				'{"status": "ERROR", "error": "429 rate limit"}. Men her gik det fint: Svar 42\n</worker_log>',
 		},
 	});
 	cleanups.push(() => fake.close());

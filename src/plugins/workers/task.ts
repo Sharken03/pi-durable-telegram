@@ -159,6 +159,28 @@ export function modelTrouble(answer: string): string | undefined {
 	return undefined;
 }
 
+/**
+ * The turn's own result envelope saying it failed, as the live transports send it: one JSON line with
+ * `"status": "ERROR"`. The phone reports such a worker as idle (the process stays alive for the next turn),
+ * so the envelope is the only failing signal there is. The line must parse as JSON, so an answer that only
+ * quotes such an envelope while explaining it is not taken for one.
+ */
+export function errorEnvelope(answer: string): boolean {
+	for (const line of (answer ?? "").slice(-600).split("\n").slice(-8).reverse()) {
+		const text = line.trim();
+		if (!text.startsWith("{") || !text.endsWith("}")) continue;
+		try {
+			const parsed: unknown = JSON.parse(text);
+			const status =
+				typeof parsed === "object" && parsed !== null ? (parsed as { status?: unknown }).status : undefined;
+			if (typeof status === "string" && status.toLowerCase() === "error") return true;
+		} catch {
+			// a prose line that happens to start with a brace
+		}
+	}
+	return false;
+}
+
 /** The task a direct turn has when the worker started it itself, after a background job ended. */
 const BACKGROUND_TASK = "[A background job ended]";
 
@@ -414,9 +436,7 @@ export function createWorkerTask(deps: {
 			// worker failed/stalled/timeout — or its own result envelope must say ERROR, which is how the live
 			// transports report a spent quota, the process stays alive and the worker reads as idle.
 			if (phone === undefined || failed === "" || why === undefined || entry.retried === true) return undefined;
-			const called = trouble(status?.status) !== undefined;
-			const envelope = /"status"\s*:\s*"(?:ERROR|error)"/.test((answer ?? "").slice(-600));
-			if (!called && !envelope) return undefined;
+			if (trouble(status?.status) === undefined && !errorEnvelope(answer)) return undefined;
 			try {
 				const started = await phone.json<{ id: string; model?: string }>("start_agent", {
 					task: await fallback(task),
