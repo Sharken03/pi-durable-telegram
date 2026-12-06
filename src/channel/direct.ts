@@ -134,6 +134,21 @@ function otherAccounts(account: string): string[] {
  */
 export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; phoneProjects: string }) {
 	/**
+	 * The last send of each topic: a topic sends one message at a time, so a message right after another (the second
+	 * photo of an album) sees the worker the first one started, and steers it, instead of starting a second session.
+	 */
+	const sending = new Map<string, Promise<void>>();
+	function oneAtATime(topic: string, run: () => Promise<void>): Promise<void> {
+		const mine = (sending.get(topic) ?? Promise.resolve()).then(run);
+		const tail = mine.catch(() => undefined);
+		sending.set(topic, tail);
+		void tail.then(() => {
+			if (sending.get(topic) === tail) sending.delete(topic);
+		});
+		return mine;
+	}
+
+	/**
 	 * Show at once that the message was taken, before the phone answers (a start takes some seconds): "typing", repeated
 	 * until the returned function is called. The watcher shows it while the turn runs.
 	 */
@@ -338,130 +353,131 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 		version: 1,
 		initial: () => ({ phase: "send" }),
 		phases: {
-			send: async (task, runtime: Runtime, context: Context) => {
-				const input = task.input;
-				const settings = await runtime.snapshot(ChatSettings, runtime.conversationId, context);
-				let direct = settings?.direct;
-				const cwd = settings?.project ?? posix.join(deps.phoneProjects, DIRECT_HOME);
-				const client = phoneClient();
-				let done: Delivered | undefined;
-				let text = input.text;
-				if (client === undefined) await tell(input, "Direct mode needs the workers plugin, and it is off. Use /plugins.");
-				else if (direct === undefined) await tell(input, "Direct mode is off in this topic; send the message again.");
-				else {
-					const shown = showTaken(input);
-					try {
-						if (input.file !== undefined) {
-							const path = await upload(client, cwd, input.file);
-							text = `[attachment] ${input.file.kind} saved on the phone at ${path}\n${text}`.trim();
-						}
-						// The first message after /direct again also tells what was said with the bot's model meanwhile.
-						if (direct.carryFrom !== undefined)
-							text = withCarry(await talkSince(runtime, direct.carryFrom, context), text);
-						const message = text;
-						const source: SeedSource = {
-							reader: runtime,
-							// The memory before its first update is the old notebook.
-							memory: async () => ({
-								doc: await runtime.snapshot(Memory, runtime.conversationId, context),
-								fallback: notesLines(await runtime.snapshot(Notes, runtime.conversationId, context)),
-							}),
-							topic: Number(runtime.conversationId),
-							phone: client,
-							phoneProjects: deps.phoneProjects,
-							log: deps.log,
-							chat: input.chatId,
-							context,
-						};
-						const fresh = await rotateIfDue(client, direct, input, runtime, context, () => seedFor(source, message));
-						if (fresh !== undefined) {
-							direct = fresh.direct;
-							const path = await writeSeed(source, fresh.seed);
-							text = withSeed(fresh.seed, fresh.why, path, source.topic, message);
-						} else if (direct.worker === undefined && direct.session === undefined) {
-							// The first message, a new model, or /new.
-							text = (await seeded(source, "", message)) ?? message;
-						} else if (direct.notes === true) {
-							// The session just compacted: it reads the topic's memory once.
-							const { doc, fallback } = await source.memory();
-							const items = memoryLines(doc) ?? fallback;
-							if (items !== undefined) {
-								text = withNotes(items, message, source.topic);
-								deps.log.info("direct_notes_sent", { chat: input.chatId, chars: items.length });
+			send: (task, runtime: Runtime, context: Context) =>
+				oneAtATime(String(runtime.conversationId), async () => {
+					const input = task.input;
+					const settings = await runtime.snapshot(ChatSettings, runtime.conversationId, context);
+					let direct = settings?.direct;
+					const cwd = settings?.project ?? posix.join(deps.phoneProjects, DIRECT_HOME);
+					const client = phoneClient();
+					let done: Delivered | undefined;
+					let text = input.text;
+					if (client === undefined) await tell(input, "Direct mode needs the workers plugin, and it is off. Use /plugins.");
+					else if (direct === undefined) await tell(input, "Direct mode is off in this topic; send the message again.");
+					else {
+						const shown = showTaken(input);
+						try {
+							if (input.file !== undefined) {
+								const path = await upload(client, cwd, input.file);
+								text = `[attachment] ${input.file.kind} saved on the phone at ${path}\n${text}`.trim();
 							}
-						}
-						done = await deliver(client, direct, cwd, text, (why, pays) => seeded(source, why, message, pays));
-						if (done.rotated !== undefined) {
-							deps.log.info("direct_rotated", { chat: input.chatId, session: done.rotated, why: "account" });
-							await tell(
-								input,
-								"🔄 New Claude Code session: the old one's account has no room, and the other account would read " +
-									`its whole context again. ${FROM_SEED}`,
-								true,
-							);
-						}
-						if (typeof done.fallback === "string") {
-							deps.log.info("direct_fallback", { chat: input.chatId, model: done.fallback });
-							await tell(
-								input,
-								`↪ No Claude account has room. ${done.fallback} answers until one has; ` +
-									"it read the topic's memory and last turns.",
-								true,
-							);
-						} else if (done.fallback === null) {
-							deps.log.info("direct_fallback_back", { chat: input.chatId, model: done.model });
-							await tell(input, "↪ Claude has room again: back in the Claude session.", true);
-						}
-						const note = DELIVERY_NOTES[done.delivery ?? ""];
-						if (note !== undefined) await tell(input, note, true);
-					} catch (error) {
-						const reason = error instanceof Error ? error.message : errorSummary(error);
-						deps.log.warn("direct_send_failed", { chat: input.chatId, error: reason.slice(0, 300) });
-						await tell(input, `Claude Code on the phone did not get the message: ${reason.slice(0, 300)}`);
-					} finally {
-						shown();
-					}
-				}
-				await runtime.commit(async (tx) => {
-					if (done !== undefined && direct !== undefined) {
-						const doc = await tx.doc(ChatSettings, runtime.conversationId);
-						// Kept only while the topic still has the same model and effort: /direct with a new choice starts over.
-						if (doc.direct?.model === direct.model && doc.direct.effort === direct.effort) {
-							// A new session replaced the old one: /direct back goes on in it.
-							if (done.rotated !== undefined && doc.direct.session === done.rotated) {
-								const account = doc.direct.account;
-								doc.direct.previous = { session: done.rotated, ...(account === undefined ? {} : { account }) };
-								delete doc.direct.session;
-								delete doc.direct.lastTurnAt;
-								delete doc.direct.context;
+							// The first message after /direct again also tells what was said with the bot's model meanwhile.
+							if (direct.carryFrom !== undefined)
+								text = withCarry(await talkSince(runtime, direct.carryFrom, context), text);
+							const message = text;
+							const source: SeedSource = {
+								reader: runtime,
+								// The memory before its first update is the old notebook.
+								memory: async () => ({
+									doc: await runtime.snapshot(Memory, runtime.conversationId, context),
+									fallback: notesLines(await runtime.snapshot(Notes, runtime.conversationId, context)),
+								}),
+								topic: Number(runtime.conversationId),
+								phone: client,
+								phoneProjects: deps.phoneProjects,
+								log: deps.log,
+								chat: input.chatId,
+								context,
+							};
+							const fresh = await rotateIfDue(client, direct, input, runtime, context, () => seedFor(source, message));
+							if (fresh !== undefined) {
+								direct = fresh.direct;
+								const path = await writeSeed(source, fresh.seed);
+								text = withSeed(fresh.seed, fresh.why, path, source.topic, message);
+							} else if (direct.worker === undefined && direct.session === undefined) {
+								// The first message, a new model, or /new.
+								text = (await seeded(source, "", message)) ?? message;
+							} else if (direct.notes === true) {
+								// The session just compacted: it reads the topic's memory once.
+								const { doc, fallback } = await source.memory();
+								const items = memoryLines(doc) ?? fallback;
+								if (items !== undefined) {
+									text = withNotes(items, message, source.topic);
+									deps.log.info("direct_notes_sent", { chat: input.chatId, chars: items.length });
+								}
 							}
-							doc.direct.worker = done.id;
-							delete doc.direct.app;
-							delete doc.direct.carryFrom;
-							delete doc.direct.notes;
-							delete doc.direct.cold;
-							const account = done.model?.split("/", 1)[0];
-							if (account !== undefined && isClaude(done.model)) doc.direct.account = account;
-							// The stored context is the other model's: compared with this one's, it would look like a compaction
-							// and send the notebook again, which the stand-in's seed (or Claude's own session) already holds.
-							if (done.fallback !== undefined) delete doc.direct.context;
-							// A new stand-in after the old one was lost keeps the count of turns Claude missed.
-							if (typeof done.fallback === "string")
-								doc.direct.fallback = { model: done.fallback, turns: doc.direct.fallback?.turns ?? 0 };
-							else if (done.fallback === null) delete doc.direct.fallback;
+							done = await deliver(client, direct, cwd, text, (why, pays) => seeded(source, why, message, pays));
+							if (done.rotated !== undefined) {
+								deps.log.info("direct_rotated", { chat: input.chatId, session: done.rotated, why: "account" });
+								await tell(
+									input,
+									"🔄 New Claude Code session: the old one's account has no room, and the other account would read " +
+										`its whole context again. ${FROM_SEED}`,
+									true,
+								);
+							}
+							if (typeof done.fallback === "string") {
+								deps.log.info("direct_fallback", { chat: input.chatId, model: done.fallback });
+								await tell(
+									input,
+									`↪ No Claude account has room. ${done.fallback} answers until one has; ` +
+										"it read the topic's memory and last turns.",
+									true,
+								);
+							} else if (done.fallback === null) {
+								deps.log.info("direct_fallback_back", { chat: input.chatId, model: done.model });
+								await tell(input, "↪ Claude has room again: back in the Claude session.", true);
+							}
+							const note = DELIVERY_NOTES[done.delivery ?? ""];
+							if (note !== undefined) await tell(input, note, true);
+						} catch (error) {
+							const reason = error instanceof Error ? error.message : errorSummary(error);
+							deps.log.warn("direct_send_failed", { chat: input.chatId, error: reason.slice(0, 300) });
+							await tell(input, `Claude Code on the phone did not get the message: ${reason.slice(0, 300)}`);
+						} finally {
+							shown();
 						}
-						await watchIn(tx, runtime.registry, runtime.conversationId, {
-							worker: done.id,
-							task: text,
-							cwd: done.cwd ?? cwd,
-							model: done.model ?? direct.model,
-							direct: true,
-							q: ownWords(text),
-						});
 					}
-					return { status: "terminal", outcome: { status: "completed", result: null } };
-				}, context);
-			},
+					await runtime.commit(async (tx) => {
+						if (done !== undefined && direct !== undefined) {
+							const doc = await tx.doc(ChatSettings, runtime.conversationId);
+							// Kept only while the topic still has the same model and effort: /direct with a new choice starts over.
+							if (doc.direct?.model === direct.model && doc.direct.effort === direct.effort) {
+								// A new session replaced the old one: /direct back goes on in it.
+								if (done.rotated !== undefined && doc.direct.session === done.rotated) {
+									const account = doc.direct.account;
+									doc.direct.previous = { session: done.rotated, ...(account === undefined ? {} : { account }) };
+									delete doc.direct.session;
+									delete doc.direct.lastTurnAt;
+									delete doc.direct.context;
+								}
+								doc.direct.worker = done.id;
+								delete doc.direct.app;
+								delete doc.direct.carryFrom;
+								delete doc.direct.notes;
+								delete doc.direct.cold;
+								const account = done.model?.split("/", 1)[0];
+								if (account !== undefined && isClaude(done.model)) doc.direct.account = account;
+								// The stored context is the other model's: compared with this one's, it would look like a compaction
+								// and send the notebook again, which the stand-in's seed (or Claude's own session) already holds.
+								if (done.fallback !== undefined) delete doc.direct.context;
+								// A new stand-in after the old one was lost keeps the count of turns Claude missed.
+								if (typeof done.fallback === "string")
+									doc.direct.fallback = { model: done.fallback, turns: doc.direct.fallback?.turns ?? 0 };
+								else if (done.fallback === null) delete doc.direct.fallback;
+							}
+							await watchIn(tx, runtime.registry, runtime.conversationId, {
+								worker: done.id,
+								task: text,
+								cwd: done.cwd ?? cwd,
+								model: done.model ?? direct.model,
+								direct: true,
+								q: ownWords(text),
+							});
+						}
+						return { status: "terminal", outcome: { status: "completed", result: null } };
+					}, context);
+				}),
 		},
 		abort: async (_task, runtime, context) => {
 			await runtime.commit(async () => ({ status: "terminal", outcome: { status: "aborted" } }), context);

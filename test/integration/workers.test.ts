@@ -52,7 +52,7 @@ async function fakeHomeAgent(
 		request.on("data", (chunk) => {
 			body += String(chunk);
 		});
-		request.on("end", () => {
+		request.on("end", async () => {
 			const message = JSON.parse(body === "" ? "{}" : body) as {
 				id?: number;
 				method?: string;
@@ -81,7 +81,8 @@ async function fakeHomeAgent(
 			}
 			let result: unknown;
 			try {
-				result = answer(args);
+				// An answer may be a promise: a slow phone.
+				result = await answer(args);
 			} catch (error) {
 				// A tool that throws is an MCP tool error, as home-agent reports a refused call.
 				send({ jsonrpc: "2.0", id: ++nextId, result: { content: [{ type: "text", text: (error as Error).message }], isError: true } });
@@ -976,6 +977,33 @@ test("direct in a rich chat: a silent progress message with this turn's steps, t
 	assert.match(answer, /Jeg kigger i testen[\s\S]*<\/details>/, "the text between calls is in the steps fold");
 	assert.match(answer, /_claude\/opus · high · \d+s · 45k context_\n\n<details>/, "the steps fold comes last");
 	assert.equal(fake.calls.find((call) => call.name === "agent_result")?.args.last_only, true);
+});
+
+test("direct: two messages close together (an album) start one session; the second goes into its turn", async () => {
+	const fake = await fakeHomeAgent({
+		statuses: ["running", "idle"],
+		started: { model: "claude/opus" },
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			// The phone takes a while to start a session: the second message comes meanwhile.
+			start_agent: async (args) => {
+				await new Promise((resolve) => setTimeout(resolve, 300));
+				return { id: "w1", cwd: String(args.cwd), model: "claude/opus", status: "running" };
+			},
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "claude/opus" }),
+			agent_result: () => "<worker_log>\nTo fotos set\n</worker_log>",
+			send_to_agent: () => ({ id: "w1", status: "running", delivery: "steer" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "første foto"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "andet foto"));
+	await waitFor(() => fake.calls.some((call) => call.name === "send_to_agent"), { what: "the second message" });
+	assert.equal(fake.calls.filter((call) => call.name === "start_agent").length, 1, "one session");
+	assert.deepEqual(fake.calls.find((call) => call.name === "send_to_agent")?.args, { worker_id: "w1", text: "andet foto" });
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("To fotos set")), { what: "the answer" });
 });
 
 test("direct /tidy: an answer deletes its progress message and the passing notices; status off keeps the message", async () => {
