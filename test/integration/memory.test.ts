@@ -100,7 +100,7 @@ test("memory: the notebook comes over once, each working period is one update an
 		[
 			{ id: 1, kind: "rule", text: "Svar altid på dansk", source: 0 },
 			{ id: 2, kind: "rule", text: "commits på engelsk", source: first },
-			{ id: 3, kind: "decision", text: "The user wants: Brugeren vil have korte svar" },
+			{ id: 3, kind: "decision", text: "The user wants: Brugeren vil have korte svar", source: 14 },
 			{ id: 4, kind: "decision", text: "Exa er første søgning" },
 			{ id: 5, kind: "open", text: "Deploy venter" },
 		],

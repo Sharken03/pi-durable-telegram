@@ -18,15 +18,29 @@ import { type TurnData, TurnEntry } from "./turns.ts";
 /**
  * A topic's memory: the user's rules word for word with the turn they came from, decisions with their reason, facts,
  * open items, and one chapter per quiet period. The bot's own model writes it from the topic's whole turns (`tg.turn`
- * entries: direct turns and the bot's own) after the topic goes quiet; a new Claude Code session reads it in its seed,
+ * entries: direct turns and the bot's own) after the topic goes quiet, or sooner when ACTIVE_CHARS of turns wait in a
+ * long active period; a new Claude Code session reads it in its seed,
  * and a compaction of the bot's context uses it (bot-turns.ts). Rules have no budget and are never trimmed: only a drop
  * that quotes the user takes one away, and `removed` keeps it. The other kinds
- * share BUDGET_CHARS. Every change is a push or a splice, so a revision stores the change only; the document is
- * rewindable, so any earlier state can be read back.
+ * share BUDGET_CHARS, and over it the low-priority items go first. Every item names the turn it comes from, so a
+ * reader can open the evidence. Every change is a push or a splice, so a revision stores the change only; the document
+ * is rewindable, so any earlier state can be read back.
  */
 export type MemoryKind = "rule" | "decision" | "fact" | "open";
-/** `source`: the `tg.turn` entry a rule quotes; 0 for a rule taken over from the old notebook. */
-export type MemoryItem = { id: number; kind: MemoryKind; text: string; date: string; source?: number; why?: string };
+/**
+ * `source`: the `tg.turn` entry a rule quotes, or the turn that shows another item; 0 for a rule taken over from the
+ * old notebook. `priority` is absent for a normal item.
+ */
+export type MemoryItem = {
+	id: number;
+	kind: MemoryKind;
+	text: string;
+	date: string;
+	source?: number;
+	why?: string;
+	priority?: MemoryPriority;
+};
+export type MemoryPriority = "high" | "low";
 /** One quiet period: its turns' times and entry ids, and what happened in it. */
 export type Chapter = { from: number; to: number; first: number; last: number; title: string; text: string };
 export type MemoryDoc = {
@@ -38,6 +52,8 @@ export type MemoryDoc = {
 	cursor: number;
 	/** When the next update may run: QUIET_MS after the last turn, or RETRY_MS after a failed update. */
 	due?: number;
+	/** Turn characters, counted as a batch counts them, that the memory has not read; at ACTIVE_CHARS it does not wait. */
+	unread?: number;
 	/** The memory task that owns the document; an older task that wakes ends without a change. */
 	taskId?: number;
 	failures?: number;
@@ -70,6 +86,8 @@ const TITLE_CHARS = 80;
 const CHAPTER_CHARS = 700;
 /** One update reads at most this much turn text: about 10k tokens. */
 const BATCH_CHARS = 40_000;
+/** Unread turn text that starts an update without a quiet period: one full batch, about 10k tokens. */
+export const ACTIVE_CHARS = BATCH_CHARS;
 const BATCH_TURNS = 40;
 /** A pause this long between two turns starts a new chapter: an update never reads across it. */
 export const CHAPTER_GAP_MS = 60 * 60_000;
@@ -92,11 +110,17 @@ const PROMPT = [
 	"  word for word in the user's message of that turn is not kept as a rule. The assistant's advice, findings and",
 	"  conclusions are never rules; a question is not a rule. A request for one task now is not a rule: a rule says",
 	"  how to work from now on.",
-	'- {"kind":"decision","text":"...","why":"..."}: what the user decided or approved, and why. An offer, proposal',
-	"  or question of the assistant is not a decision until the user accepts it; one the user has not answered is an",
-	"  open item at most, and it is never written as what the user wants.",
-	'- {"kind":"fact","text":"..."}: lasting facts: names, numbers, places, versions, commit ids, paths.',
-	'- {"kind":"open","text":"..."}: what is still to be done or answered at the end of these turns.',
+	'- {"kind":"decision","text":"...","why":"...","source":<turn id>}: what the user decided or approved, and why.',
+	"  An offer, proposal or question of the assistant is not a decision until the user accepts it; one the user has",
+	"  not answered is an open item at most, and it is never written as what the user wants.",
+	'- {"kind":"fact","text":"...","source":<turn id>}: lasting facts: names, numbers, places, versions, commit ids,',
+	"  paths.",
+	'- {"kind":"open","text":"...","source":<turn id>}: what is still to be done or answered at the end of these',
+	"  turns.",
+	"- source is the id of the turn that shows the item. For a decision, it is the turn where the user decided.",
+	'- Add "priority":"high" to a decision, fact or open item that steers all later work: the goal, a hard limit, a',
+	'  choice that still holds. Add "priority":"low" to a detail that matters for a short time only. Leave it out for',
+	"  a normal item.",
 	"Rules for the items:",
 	"- Read all turns first and write the state at their end: when a later turn changes, finishes or answers",
 	"  something, add only the result. An open item that a later turn closes is not added.",
@@ -108,6 +132,7 @@ const PROMPT = [
 	"- A rule leaves only when the user replaced or withdrew it in these turns: put",
 	'  {"id":<rule id>,"source":<turn id>,"text":"<the user\'s exact words that replace or withdraw it>"} in drop.',
 	"- Stay within the budget for decisions, facts and open items: remove the least useful facts first.",
+	"- Two open items that say the same thing are duplicates: remove the older one.",
 	"The chapter: a title of at most 8 words, and at most 5 sentences on what the user wanted, what was done and",
 	"decided, and what is left, from these turns only. Name files, commands, commit ids and numbers exactly.",
 ].join("\n");
@@ -119,7 +144,7 @@ type Next = NextTaskState<State, null>;
 const sleep = (until: number): Next => ({ status: "sleeping", until, checkpoint: { phase: "wait" } });
 const DONE: Next = { status: "terminal", outcome: { status: "completed", result: null } };
 
-export type MemoryAdd = { kind: MemoryKind; text: string; source?: number; why?: string };
+export type MemoryAdd = { kind: MemoryKind; text: string; source?: number; why?: string; priority?: MemoryPriority };
 /** A rule the user replaced or withdrew: `text` quotes the user's words in turn `source`. */
 export type MemoryDrop = { id: number; source: number; text: string };
 export type MemoryChange = {
@@ -134,11 +159,20 @@ export type ReadTurn = { id: number; turn: TurnData };
 
 /**
  * Let the memory read the topic's new turns once it has been quiet for QUIET_MS, in the caller's commit: the task
- * that waits moves with `due`, and a topic without a task gets one.
+ * that waits moves with `due`, and a topic without a task gets one. `turn` is the new turn: once ACTIVE_CHARS of
+ * turn text wait unread, `due` stays at now, so a long active period does not hold the memory back. The waiting task
+ * still wakes at its earlier `due`, at most QUIET_MS later.
  */
-export async function queueMemory(tx: Tx, task: MemoryTask, conversationId: ConversationId, now: number): Promise<void> {
+export async function queueMemory(
+	tx: Tx,
+	task: MemoryTask,
+	conversationId: ConversationId,
+	now: number,
+	turn?: Pick<TurnData, "q" | "a">,
+): Promise<void> {
 	const doc = await tx.doc(Memory, conversationId);
-	doc.due = now + QUIET_MS;
+	doc.unread = (doc.unread ?? 0) + (turn === undefined ? 0 : turnChars(turn));
+	doc.due = doc.unread >= ACTIVE_CHARS ? Math.min(doc.due ?? now, now) : now + QUIET_MS;
 	if (doc.taskId !== undefined) return;
 	const options = { ownership: { kind: "conversation" as const }, background: true, conversationId };
 	doc.taskId = await tx.createTask(task, {}, options);
@@ -213,7 +247,7 @@ export async function nextBatch(
 		for (const entry of found.items) {
 			if (!TurnEntry.is(entry)) continue;
 			const turn = entry.data as TurnData;
-			const size = Math.min(turn.q.length, TURN_CHARS) + Math.min(turn.a.length, TURN_CHARS);
+			const size = turnChars(turn);
 			const last = out.at(-1)?.turn;
 			const gap = last !== undefined && Math.abs(turn.at - last.at) > CHAPTER_GAP_MS;
 			if (out.length > 0 && (gap || chars + size > BATCH_CHARS || out.length >= BATCH_TURNS)) return out;
@@ -225,13 +259,26 @@ export async function nextBatch(
 	}
 }
 
+/** A turn's size as a batch counts it: the user's message and the answer, each up to TURN_CHARS. */
+export function turnChars(turn: Pick<TurnData, "q" | "a">): number {
+	return Math.min(turn.q.length, TURN_CHARS) + Math.min(turn.a.length, TURN_CHARS);
+}
+
 async function update(deps: Deps, doc: MemoryDoc, turns: readonly ReadTurn[], runtime: Runtime): Promise<MemoryChange | string> {
 	const model = deps.models?.getModel(deps.model.provider, deps.model.modelId);
 	if (deps.models === undefined || model === undefined) return "no model";
 	const input = {
 		budget_chars: BUDGET_CHARS,
 		used_chars: used(doc.items.filter((item) => item.kind !== "rule")),
-		items: doc.items.map(({ id, kind, date, text, why }) => ({ id, kind, date, text, ...(why === undefined ? {} : { why }) })),
+		items: doc.items.map(({ id, kind, date, text, why, source, priority }) => ({
+			id,
+			kind,
+			date,
+			text,
+			...(why === undefined ? {} : { why }),
+			...(source === undefined || source === 0 ? {} : { source }),
+			...(priority === undefined ? {} : { priority }),
+		})),
 		turns: turns.map(({ id, turn }) => ({
 			id,
 			ended: minuteOf(turn.at),
@@ -283,9 +330,13 @@ async function settle(
 		// Nothing new: the task ends, and the next turn starts a new one.
 		delete doc.taskId;
 		delete doc.due;
+		delete doc.unread;
 		return DONE;
 	}
 	const last = turns.at(-1)?.id ?? doc.cursor;
+	const read = () => {
+		doc.unread = Math.max(0, (doc.unread ?? 0) - turns.reduce((sum, { turn }) => sum + turnChars(turn), 0));
+	};
 	if (typeof change === "string" || change === undefined) {
 		doc.failures = (doc.failures ?? 0) + 1;
 		doc.lastError = (change ?? "no change").slice(0, 300);
@@ -295,11 +346,13 @@ async function settle(
 			return sleep(doc.due);
 		}
 		doc.cursor = last;
+		read();
 		doc.failures = 0;
 		return sleep(now);
 	}
 	const counts = applyMemoryChange(doc, change, turns);
 	doc.cursor = last;
+	read();
 	doc.failures = 0;
 	delete doc.lastError;
 	doc.updatedAt = now;
@@ -322,7 +375,7 @@ export function parseMemoryChange(text: string): MemoryChange | undefined {
 	if (typeof raw !== "object" || raw === null) return undefined;
 	const { add, remove, drop, chapter } = raw as { add?: unknown; remove?: unknown; drop?: unknown; chapter?: unknown };
 	const adds = (Array.isArray(add) ? add : []).flatMap((item): MemoryAdd[] => {
-		const { kind, text: body, source, why } = (item ?? {}) as Record<string, unknown>;
+		const { kind, text: body, source, why, priority } = (item ?? {}) as Record<string, unknown>;
 		if (typeof body !== "string" || body.trim() === "") return [];
 		const known = KINDS.includes(kind as MemoryKind) ? (kind as MemoryKind) : "fact";
 		return [
@@ -332,6 +385,8 @@ export function parseMemoryChange(text: string): MemoryChange | undefined {
 				text: known === "rule" ? body.trim() : cut(body.trim(), ITEM_CHARS),
 				...(Number.isInteger(source) ? { source: source as number } : {}),
 				...(typeof why === "string" && why.trim() !== "" ? { why: cut(why.trim(), ITEM_CHARS) } : {}),
+				// A rule has no budget, so it has no priority.
+				...(known !== "rule" && (priority === "high" || priority === "low") ? { priority } : {}),
 			},
 		];
 	});
@@ -380,8 +435,9 @@ export function quotes(add: MemoryAdd, turns: readonly ReadTurn[]): boolean {
 /**
  * Apply a change: removals first (kept in `removed`), then additions with new ids, then the chapter. A rule leaves
  * only by a drop that quotes the user's words in a turn the update read; a rule's id in `remove` is ignored (`kept`).
- * A rule that does not quote the user word for word is kept as a decision. Over the budget the oldest facts go first,
- * then open items, then decisions; rules are never trimmed.
+ * A rule that does not quote the user word for word is kept as a decision. Another item keeps its source only when the
+ * update read that turn. Over the budget the low-priority items go first, then the normal ones, then the high ones;
+ * within a priority the oldest facts go first, then open items, then decisions. Rules are never trimmed.
  */
 export function applyMemoryChange(
 	doc: MemoryDoc,
@@ -421,18 +477,14 @@ export function applyMemoryChange(
 				unquoted++;
 			}
 		}
+		// A rule that became a decision keeps its turn too.
+		if (item.kind !== "rule" && add.source !== undefined && turns.some((turn) => turn.id === add.source))
+			item.source = add.source;
 		if (add.why !== undefined && item.kind === "decision") item.why = add.why;
+		if (add.priority !== undefined && item.kind !== "rule") item.priority = add.priority;
 		doc.items.push(item);
 	}
-	let trimmed = 0;
-	for (const kind of ["fact", "open", "decision"] as const) {
-		while (used(doc.items.filter((item) => item.kind !== "rule")) > BUDGET_CHARS) {
-			const index = doc.items.findIndex((item) => item.kind === kind);
-			if (index < 0) break;
-			take(index);
-			trimmed++;
-		}
-	}
+	const trimmed = trimToBudget(doc.items, take);
 	doc.removed.push(...removed);
 	if (doc.removed.length > REMOVED_KEEP) doc.removed.splice(0, doc.removed.length - REMOVED_KEEP);
 	const first = turns[0];
@@ -440,6 +492,25 @@ export function applyMemoryChange(
 	if (change.chapter !== undefined && first !== undefined && last !== undefined)
 		doc.chapters.push({ from: first.turn.at, to: last.turn.at, first: first.id, last: last.id, ...change.chapter });
 	return { added: change.add.length, removed: taken, kept: kept.size, trimmed, unquoted };
+}
+
+/**
+ * Over BUDGET_CHARS, `take` the low-priority items first, then the normal ones, then the high ones; within a priority
+ * the oldest facts first, then open items, then decisions. Returns how many it took.
+ */
+function trimToBudget(items: readonly MemoryItem[], take: (index: number) => void): number {
+	let trimmed = 0;
+	const over = () => used(items.filter((item) => item.kind !== "rule")) > BUDGET_CHARS;
+	for (const priority of ["low", undefined, "high"] as const)
+		for (const kind of ["fact", "open", "decision"] as const) {
+			let index = items.findIndex((item) => item.kind === kind && item.priority === priority);
+			while (index >= 0 && over()) {
+				take(index);
+				trimmed++;
+				index = items.findIndex((item) => item.kind === kind && item.priority === priority);
+			}
+		}
+	return trimmed;
 }
 
 /**
@@ -484,10 +555,18 @@ const SHOWN_CHAPTERS = 5;
 
 const TITLES: Record<MemoryKind, string> = { rule: "Rules (the user's words)", decision: "Decisions", fact: "Facts", open: "Open" };
 
-/** The items by kind, with dates, a rule's source turn and a decision's reason; undefined when there are none. */
-export function memoryLines(doc: MemoryDoc | undefined): string | undefined {
+/** How a model reads the memory: it goes in front of the items wherever a model gets them (seed, notes, compaction). */
+export const MEMORY_GUIDE =
+	"When two items disagree, the newer one counts. Work that an item calls done is not done again unless the user " +
+	"asks. #N is the turn an item comes from: open it when an item is too short to act on.";
+
+/**
+ * The items by kind, with dates, source turns and a decision's reason; undefined when there are none. `guide` puts
+ * MEMORY_GUIDE first, for a model; /notes shows the items without it.
+ */
+export function memoryLines(doc: MemoryDoc | undefined, options: { guide?: boolean } = {}): string | undefined {
 	if (doc === undefined || doc.items.length === 0) return undefined;
-	const lines: string[] = [];
+	const lines: string[] = options.guide === true ? [MEMORY_GUIDE] : [];
 	for (const kind of KINDS) {
 		const items = doc.items.filter((item) => item.kind === kind);
 		if (items.length === 0) continue;
@@ -496,7 +575,9 @@ export function memoryLines(doc: MemoryDoc | undefined): string | undefined {
 		for (const item of items) {
 			const source = item.source !== undefined && item.source > 0 ? `, #${item.source}` : "";
 			const why = item.why === undefined ? "" : ` Why: ${item.why}`;
-			lines.push(kind === "rule" ? `- "${item.text}" (${item.date}${source})` : `- ${item.text}${why} (${item.date})`);
+			lines.push(
+				kind === "rule" ? `- "${item.text}" (${item.date}${source})` : `- ${item.text}${why} (${item.date}${source})`,
+			);
 		}
 	}
 	return lines.join("\n");

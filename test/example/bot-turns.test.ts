@@ -11,7 +11,7 @@ import {
 	SUMMARY_HEAD,
 	UNREAD_CHARS,
 } from "../../src/channel/bot-turns.ts";
-import type { MemoryDoc } from "../../src/channel/memory.ts";
+import { MEMORY_GUIDE, type MemoryDoc } from "../../src/channel/memory.ts";
 
 const CONVERSATION = 5 as ConversationId;
 const usage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } };
@@ -82,7 +82,7 @@ test("memorySummary: the memory and the unread compacted turns stand in, when ev
 	const summary = text(result);
 	assert.ok(summary !== undefined);
 	assert.ok(summary.startsWith(SUMMARY_HEAD));
-	assert.match(summary, /\nMemory:\nRules \(the user's words\):\n- "Svar altid på dansk" \(2026-12-04, #3\)\n/);
+	assert.ok(summary.includes(`\nMemory:\n${MEMORY_GUIDE}\n\nRules (the user's words):\n- "Svar altid på dansk" (2026-12-04, #3)\n`));
 	assert.match(summary, /\nRecent chapters, oldest first \(UTC\):\n.*Start\nBrugeren bad om dansk\./);
 	assert.match(summary, /\nThe last 1 compacted turns, which the memory has not read yet, word for word:\n## #7 · .*\nUser:\nb\n\nAnswer:\nsvar på b$/);
 	assert.doesNotMatch(summary, /User:\na\n/, "a turn the memory has read is in the memory");

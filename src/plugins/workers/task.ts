@@ -767,7 +767,8 @@ export function createWorkerTask(deps: {
 								...(lines === undefined || lines.length === 0 ? {} : { tools: toolLines(lines) }),
 								source: "live",
 							});
-							if (deps.memory !== undefined) await queueMemory(tx, deps.memory, runtime.conversationId, runtime.now());
+							if (deps.memory !== undefined)
+								await queueMemory(tx, deps.memory, runtime.conversationId, runtime.now(), { q, a: answer });
 						}
 						// Only while the topic still talks to this worker: /new or a new /direct choice has moved on.
 						if (settings.direct?.worker === task.input.worker) {

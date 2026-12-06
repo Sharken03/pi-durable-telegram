@@ -174,7 +174,7 @@ export function buildSeed(
 	turns: readonly { id: number; turn: TurnData }[],
 	room = INLINE_CHARS,
 ): Seed | undefined {
-	const items = memoryLines(memory.doc) ?? memory.fallback;
+	const items = memoryLines(memory.doc, { guide: true }) ?? memory.fallback;
 	const chapters = chapterLines(memory.doc, CHAPTERS);
 	const parts = [
 		...(items === undefined ? [] : ["Memory:", items]),

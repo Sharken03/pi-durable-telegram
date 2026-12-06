@@ -3,17 +3,21 @@ import { test } from "node:test";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import type { Cursor, EntryRecord } from "@earendil-works/pi-durable";
 import {
+	ACTIVE_CHARS,
 	applyMemoryChange,
 	BUDGET_CHARS,
 	CHAPTER_GAP_MS,
 	chapterLines,
 	type MemoryDoc,
+	MEMORY_GUIDE,
 	memoryLines,
 	migrateNotes,
 	nextBatch,
 	parseMemoryChange,
 	quotes,
+	queueMemory,
 	type ReadTurn,
+	turnChars,
 } from "../../src/channel/memory.ts";
 import type { NotesDoc } from "../../src/channel/notes.ts";
 import type { TurnData } from "../../src/channel/turns.ts";
@@ -74,7 +78,7 @@ test("applyMemoryChange: removals are kept, a rule without a quote becomes a dec
 	assert.deepEqual(counts, { added: 4, removed: 0, kept: 0, trimmed: 0, unquoted: 1 });
 	assert.deepEqual(doc.items, [
 		{ id: 1, kind: "rule", text: "Svar altid på dansk", date: "2026-12-03", source: 10 },
-		{ id: 2, kind: "decision", text: "The user wants: Brugeren vil have korte svar", date: "2026-12-03" },
+		{ id: 2, kind: "decision", text: "The user wants: Brugeren vil have korte svar", date: "2026-12-03", source: 12 },
 		{ id: 3, kind: "decision", text: "Exa først", date: "2026-12-03", why: "bedst i testen" },
 		{ id: 4, kind: "fact", text: "Pi'en har 1 GB RAM", date: "2026-12-03" },
 	]);
@@ -209,4 +213,71 @@ test("nextBatch: the turns after the cursor, across pages, up to a pause of an h
 	assert.deepEqual(await ids(6), [7, 8, 9, 10, 11], "a turn counts with the 4,000 + 4,000 characters the update reads");
 	assert.deepEqual(await ids(11), [12, 13]);
 	assert.deepEqual(await ids(13), []);
+});
+
+test("applyMemoryChange: every item keeps the turn it names when the update read it; priority is kept, not for rules", () => {
+	const doc = empty();
+	const turns = [read(20, "Brug Exa fra nu af"), read(21, "ok")];
+	const change = parseMemoryChange(
+		`{"add":[{"kind":"decision","text":"Exa først","source":20,"priority":"high"},
+		{"kind":"fact","text":"Pi'en har 1 GB RAM","source":99,"priority":"low"},
+		{"kind":"open","text":"Deploy","priority":"medium"},
+		{"kind":"rule","text":"Brug Exa fra nu af","source":20,"priority":"high"}],"remove":[]}`,
+	);
+	assert.ok(change !== undefined);
+	applyMemoryChange(doc, change, turns);
+	assert.deepEqual(doc.items, [
+		{ id: 1, kind: "decision", text: "Exa først", date: "2026-12-03", source: 20, priority: "high" },
+		{ id: 2, kind: "fact", text: "Pi'en har 1 GB RAM", date: "2026-12-03", priority: "low" },
+		{ id: 3, kind: "open", text: "Deploy", date: "2026-12-03" },
+		{ id: 4, kind: "rule", text: "Brug Exa fra nu af", date: "2026-12-03", source: 20 },
+	]);
+	assert.equal(
+		memoryLines(doc),
+		'Rules (the user\'s words):\n- "Brug Exa fra nu af" (2026-12-03, #20)\n\nDecisions:\n- Exa først (2026-12-03, #20)\n\n' +
+			"Facts:\n- Pi'en har 1 GB RAM (2026-12-03)\n\nOpen:\n- Deploy (2026-12-03)",
+	);
+	assert.equal(memoryLines(doc, { guide: true })?.split("\n")[0], MEMORY_GUIDE, "the guide comes first for a model");
+});
+
+test("applyMemoryChange: over the budget low-priority items go first, then normal ones, then high ones", () => {
+	const doc = empty();
+	const big = (n: number) => `${n} ${"x".repeat(3_003)}`;
+	applyMemoryChange(
+		doc,
+		{
+			add: [
+				{ kind: "fact", text: big(1), priority: "high" },
+				{ kind: "fact", text: big(2) },
+				{ kind: "decision", text: big(3), priority: "low" },
+				{ kind: "open", text: big(4) },
+				{ kind: "fact", text: big(5) },
+				{ kind: "fact", text: big(6), priority: "low" },
+			],
+			remove: [],
+		},
+		[read(1, "x")],
+	);
+	// 6 × 3,005 chars over a 12,000 budget: both low items go, then the oldest normal fact.
+	assert.deepEqual(doc.items.map((item) => item.id), [1, 4, 5]);
+	assert.deepEqual(doc.removed.map((item) => item.id), [6, 3, 2]);
+});
+
+test("queueMemory: waits for a quiet period until ACTIVE_CHARS of turn text are unread; a read batch counts down", async () => {
+	const doc = empty();
+	doc.taskId = 7;
+	const tx = { doc: async () => doc } as unknown as Parameters<typeof queueMemory>[0];
+	const task = {} as Parameters<typeof queueMemory>[1];
+	const conversation = 1 as unknown as Parameters<typeof queueMemory>[2];
+	const turn = { q: "q".repeat(4_000), a: "a".repeat(9_000) };
+	assert.equal(turnChars(turn), 8_000, "each side counts up to 4,000");
+	for (let n = 1; n < ACTIVE_CHARS / 8_000; n++) {
+		await queueMemory(tx, task, conversation, DAY + n, turn);
+		assert.equal(doc.due, DAY + n + 10 * 60_000, "a quiet period first");
+	}
+	await queueMemory(tx, task, conversation, DAY + 100, turn);
+	assert.equal(doc.unread, ACTIVE_CHARS);
+	assert.equal(doc.due, DAY + 100, "no quiet period once a batch waits");
+	await queueMemory(tx, task, conversation, DAY + 200);
+	assert.equal(doc.due, DAY + 100, "a later turn does not move it on");
 });

@@ -74,7 +74,7 @@ export function createBotTurnTask(memory: MemoryTask) {
 				await runtime.commit(async (tx) => {
 					if (turn !== undefined) {
 						await recordTurn(tx, runtime.conversationId, turn);
-						await queueMemory(tx, memory, runtime.conversationId, runtime.now());
+						await queueMemory(tx, memory, runtime.conversationId, runtime.now(), turn);
 					}
 					return { status: "terminal", outcome: { status: "completed", result: null } };
 				}, context);
@@ -176,7 +176,7 @@ export function memorySummary(
 	turns: readonly BotTurn[],
 	doc: MemoryDoc | undefined,
 ): CompactionSummary {
-	const items = memoryLines(doc);
+	const items = memoryLines(doc, { guide: true });
 	if (doc === undefined || items === undefined) return { by: "model", why: "no memory" };
 	const spans = turns.flatMap(({ turn }) => (turn.from === undefined || turn.to === undefined ? [] : [[turn.from, turn.to]]));
 	let older: string | undefined;

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import type { Cursor, EntryRecord } from "@earendil-works/pi-durable";
-import type { MemoryDoc } from "../../src/channel/memory.ts";
+import { MEMORY_GUIDE, type MemoryDoc } from "../../src/channel/memory.ts";
 import { buildSeed, newestTurns, SEED_TALK_CHARS, START_TOKENS, seedPath, turnText, withSeed } from "../../src/channel/seed.ts";
 import type { TurnData } from "../../src/channel/turns.ts";
 
@@ -53,7 +53,7 @@ test("buildSeed: memory inline when it fits, else at the top of the file; tokens
 	const seed = buildSeed({ doc, fallback: "ignored" }, turns);
 	assert.equal(
 		seed?.inline,
-		'Memory:\nRules (the user\'s words):\n- "Kun dansk" (2026-12-03, #9)\n\nRecent chapters, oldest first (UTC):\n' +
+		`Memory:\n${MEMORY_GUIDE}\n\nRules (the user's words):\n- "Kun dansk" (2026-12-03, #9)\n\nRecent chapters, oldest first (UTC):\n` +
 			"2026-12-04 08:00 – 2026-12-04 08:01 (#1–#2) Start\nVi gik i gang.",
 	);
 	assert.ok(seed?.file.startsWith("# The topic's last 1 turns, word for word, oldest first\n"));
@@ -62,7 +62,7 @@ test("buildSeed: memory inline when it fits, else at the top of the file; tokens
 	assert.equal(seed?.tokens, START_TOKENS + Math.round(((seed?.file.length ?? 0) + (seed?.inline?.length ?? 0)) / 3.5));
 	const tight = buildSeed({ doc }, turns, 50);
 	assert.equal(tight?.inline, undefined, "no room in front of a long message");
-	assert.ok(tight?.file.startsWith("Memory:\nRules (the user's words):"));
+	assert.ok(tight?.file.startsWith(`Memory:\n${MEMORY_GUIDE}\n\nRules (the user's words):`));
 	const memoryOnly = buildSeed({ fallback: "Rules:\n- x (2026-12-01)" }, []);
 	assert.deepEqual(memoryOnly, { file: "", inline: "Memory:\nRules:\n- x (2026-12-01)", turns: 0, tokens: START_TOKENS + 9 });
 	assert.equal(buildSeed({}, []), undefined);

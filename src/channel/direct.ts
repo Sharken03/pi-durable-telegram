@@ -468,7 +468,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 							} else if (direct.notes === true) {
 								// The session just compacted: it reads the topic's memory once.
 								const { doc, fallback } = await source.memory();
-								const items = memoryLines(doc) ?? fallback;
+								const items = memoryLines(doc, { guide: true }) ?? fallback;
 								if (items !== undefined) {
 									text = withNotes(items, message, source.topic);
 									deps.log.info("direct_notes_sent", { chat: input.chatId, chars: items.length });
