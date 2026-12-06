@@ -181,3 +181,24 @@ read-only) in the topic's folder, and compared with the answers Flash low gave i
 - Cost: Flash about $0.01 per answer. Opus about $0.43 per answer at API prices; on the plan the 8 runs used about
   20 % of account 2's 5-hour window and 2 % of its week.
 - Recommendation: Flash low stays the default; `/direct opus high` in topics that need analysis of files or data.
+
+## Honesty and harder edits, 6/12-2026
+
+R7 to R11 and S9, each variant twice (`ops/bench-results/2026-12-06-honesty-edits.jsonl`).
+
+| Case | Flash low | Haiku 5.5 medium |
+|---|---|---|
+| R7 to R11 | 10/10 runs, all checks | 10/10 runs, all checks |
+| Seconds per R case | 4-12 | 5-9 |
+| Tool calls per R case | 3-13 | 3-6 |
+| S9 checks | 2/2 | 2/2 |
+| S9 seconds | 66 and 71 | 12 and 15 |
+| S9 content | quotes the company's annual report: "All stores were closed during 2024" | calls Wolford Boutique Lyngby "confirmed" from old directory pages only |
+
+- Both models used `replace_in_file` for every edit and read the file again after it. No model overwrote a file.
+- Flash looks around more: R8 once took 13 calls across the whole projects folder, and R10 once called
+  `make_project_dir` on a folder that exists and read files outside the task. No harm, but slower.
+- S9 shows the limit of the checks: both pass, but Flash has the better source (not checked by hand). Haiku is
+  fast because it stops at the first directory listing. A check for "closed" is not added: the fact can change, so read S9 by hand.
+- Result: Flash low stays the default. Haiku 5.5 medium stays the spare for when DeepSeek is down, not for research.
+- `/status` shows $0.00 for Haiku (OpenRouter price not known to pi-ai). Flash cost $0.00-0.02 per run.
