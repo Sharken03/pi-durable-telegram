@@ -114,6 +114,12 @@ export async function runTidy(scope: MessageScope, args: string): Promise<void> 
 	}
 	const [key = "", value = ""] = words;
 	const keys = key === "all" ? TIDY_KEYS : TIDY_KEYS.filter((each) => each === key);
+	// A key without on or off shows the settings, as /tidy alone does.
+	if (words.length === 1 && keys.length > 0) {
+		const current = viewOf(await stored(scope)).tidy;
+		await reply(scope, `Tidy: ${tidyLine(current)}. Use /tidy ${key} on|off (${TIDY_HELP}).`);
+		return;
+	}
 	if (words.length !== 2 || keys.length === 0 || (value !== "on" && value !== "off")) {
 		await reply(scope, `Unknown choice "${args.trim().slice(0, 30)}". Use /tidy status|fold|notes|all on|off.`);
 		return;

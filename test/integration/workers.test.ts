@@ -1033,6 +1033,10 @@ test("direct /tidy: an answer deletes its progress message and the passing notic
 	await waitFor(() => progress().length === 0, { what: "the progress message deleted" });
 	assert.ok(!port.textsIn(CHAT).includes("↪ Added to the running turn."), "the steer note is deleted");
 
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 40, "/tidy status"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Tidy: status on · fold on · notes on. Use /tidy status on|off")), {
+		what: "a key alone shows the settings",
+	});
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/tidy status off"));
 	await waitFor(() => port.textsIn(CHAT).includes("Tidy: status off · fold on · notes on."), { what: "the /tidy reply" });
 	active = true;
