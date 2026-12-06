@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
@@ -79,6 +79,73 @@ test("T-mcp-instructions: config instructions win over the server's own; maxOutp
 		assert.ok(DEFAULT_MCP_MAX_CHARS >= 30_000);
 	} finally {
 		await Promise.allSettled(closers.map((close) => close()));
+		await cleanup();
+	}
+});
+
+test("T-mcp-idle: a server with idleMinutes stops when idle, and the next call starts it again", async () => {
+	const { dir, cleanup } = await tempDir();
+	const closers: (() => Promise<unknown>)[] = [];
+	try {
+		// Each start appends a line, so the test counts the processes.
+		const counted = SERVER.replace("const send", `import { appendFileSync } from "node:fs";\nappendFileSync(${JSON.stringify(join(dir, "starts"))}, "x\\n");\nconst send`);
+		await writeFile(join(dir, "server.mjs"), counted);
+		const idleMinutes = 0.005; // 300 ms
+		const config = { mcpServers: { web: { command: process.execPath, args: [join(dir, "server.mjs")], idleMinutes } } };
+		await writeFile(join(dir, ".mcp.json"), JSON.stringify(config));
+		const logged: string[] = [];
+		const ctx = {
+			env: { HOME: dir },
+			workdir: dir,
+			log: { info: (event: string) => logged.push(event), warn: () => undefined },
+			problem: (text: string) => assert.fail(text),
+			onClose: (close: () => Promise<unknown>) => closers.push(close),
+		} as unknown as PluginContext;
+		const extension = await mcpPlugin(ctx);
+		const tool = extension.tools?.find((item) => item.name === "mcp__web__page");
+		assert.ok(tool);
+		const call = async (n: number) => {
+			const result = await tool.execute({ n } as never, {} as ToolExecutionApi, BG);
+			return (result.output as { text: string }[]).map((part) => part.text).join("|");
+		};
+		const starts = async () => (await readFile(join(dir, "starts"), "utf8")).split("\n").filter(Boolean).length;
+		const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+		assert.equal(await call(3), "xxx</mcp_result>");
+		assert.equal(await starts(), 1, "the first call uses the server from the start");
+		await wait(700);
+		assert.ok(logged.includes("mcp_server_idle_stop"), logged.join(","));
+		assert.equal(await call(2), "xx</mcp_result>", "a stopped server starts again for the call");
+		assert.equal(await starts(), 2);
+		assert.ok(logged.includes("mcp_server_started"));
+		await Promise.all([call(1), call(1)]);
+		assert.equal(await starts(), 2, "calls in a row share the running server");
+	} finally {
+		await Promise.allSettled(closers.map((close) => close()));
+		await cleanup();
+	}
+});
+
+test("T-mcp-idle-config: an idleMinutes that is not a number above 0 stops that server", async () => {
+	const { dir, cleanup } = await tempDir();
+	try {
+		await writeFile(join(dir, "server.mjs"), SERVER);
+		const config = { mcpServers: { web: { command: process.execPath, args: [join(dir, "server.mjs")], idleMinutes: "10" } } };
+		await writeFile(join(dir, ".mcp.json"), JSON.stringify(config));
+		const problems: string[] = [];
+		const closers: (() => Promise<unknown>)[] = [];
+		const ctx = {
+			env: { HOME: dir },
+			workdir: dir,
+			log: { info: () => undefined, warn: () => undefined },
+			problem: (text: string) => problems.push(text),
+			onClose: (close: () => Promise<unknown>) => closers.push(close),
+		} as unknown as PluginContext;
+		const extension = await mcpPlugin(ctx);
+		await Promise.allSettled(closers.map((close) => close()));
+		assert.equal(extension.tools?.length, 0);
+		assert.match(problems[0] ?? "", /server web did not start: idleMinutes must be a number above 0/);
+	} finally {
 		await cleanup();
 	}
 });

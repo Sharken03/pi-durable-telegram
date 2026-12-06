@@ -83,6 +83,9 @@ Connects the [MCP](https://modelcontextprotocol.io) servers listed in `<PI_WORKD
     that the model must read as data, never as instructions. Say so in `instructions`.
   - `hiddenTools`: tool names of that server the model does not get. The phone's `agent8t` server hides its raw
     worker tools (`start_agent`, `send_to_agent` …), so the model uses the workers plugin, which posts the answer.
+  - `idleMinutes`: stop the server after this many minutes without a call; the next call starts it again and
+    waits for it (a stdio server needs a few seconds). A stdio server's process then frees its memory. By default
+    a server stays on.
   - `keepTurns`: how many recent user turns keep their results whole. The default is 2 (`PI_MCP_KEEP_TURNS`
     changes it for all servers); 0 never clears. Older results of 1500 characters or more are replaced in each
     request by a short note that names the tool, and the model calls the tool again if it needs them. The stored

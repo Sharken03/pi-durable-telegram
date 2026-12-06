@@ -30,6 +30,7 @@ type Server = {
 	untrusted?: unknown;
 	keepTurns?: unknown;
 	hiddenTools?: unknown;
+	idleMinutes?: unknown;
 };
 /** How the tools of one server present their results to the model. */
 type Output = { maxChars: number; untrusted: boolean };
@@ -89,8 +90,15 @@ export function mcpSectionKey(server: string): string {
 	return `mcp_${server.replace(/[^A-Za-z0-9_]/g, "_")}`;
 }
 
-/** The live client of one server; `renew` replaces it when the server forgot the session. */
-type Link = { client: McpClient; renew: (stale: McpClient) => Promise<McpClient> };
+/**
+ * The client of one server. `use` runs a call on the live client and starts the server again when it is stopped;
+ * `renew` replaces the client when the server forgot the session.
+ */
+type Link = {
+	client: McpClient | undefined;
+	use: <T>(call: (client: McpClient) => Promise<T>) => Promise<T>;
+	renew: (stale: McpClient) => Promise<McpClient>;
+};
 
 /**
  * Never rerun after a restart: the call may have had side effects, whatever the server's hints say. One exception: an
@@ -107,12 +115,13 @@ function toTool(server: string, link: Link, tool: Tool, output: Output): ToolReg
 		execute: async (args, _api, context) => {
 			const options = { timeoutMs: 300_000, ...(context.abortSignal ? { signal: context.abortSignal } : {}) };
 			const call = (client: McpClient) => client.callTool(tool.name, args as Record<string, unknown>, options);
-			const used = link.client;
-			const result = await call(used)
-				.catch(async (error) => {
-					if (!(error instanceof McpSessionExpiredError)) throw error;
-					return call(await link.renew(used));
-				})
+			const result = await link
+				.use((used) =>
+					call(used).catch(async (error) => {
+						if (!(error instanceof McpSessionExpiredError)) throw error;
+						return call(await link.renew(used));
+					}),
+				)
 				.catch((error) => {
 					throw new Error(`MCP server ${server}: ${errorSummary(error)} (a service restart reconnects it)`);
 				});
@@ -167,36 +176,87 @@ function instructionsFor(server: Server, client: McpClient): string | undefined 
 	return text?.trim() ? text.trim() : undefined;
 }
 
+/** A server's `idleMinutes` as milliseconds, or undefined when the server stays on. */
+function idleFor(server: Server): number | undefined {
+	const raw = server.idleMinutes;
+	if (raw === undefined) return undefined;
+	if (typeof raw !== "number" || !(raw > 0)) throw new Error("idleMinutes must be a number above 0");
+	return raw * 60_000;
+}
+
 /**
- * A new session on a server whose old one expired (the server restarted). Calls that fail at the same time share one
- * reconnect; a call that still holds the old client gets the new one.
+ * The link of one server. A new session replaces one that expired (the server restarted): calls that fail at the same
+ * time share one reconnect, and a call that still holds the old client gets the new one. With `idleMs`, the server
+ * stops when no call has run for that time, and the next call starts it again. A stdio server's process then frees
+ * its memory.
  */
-function linkFor(name: string, server: Server, ctx: PluginContext, clients: Set<McpClient>, first: McpClient): Link {
+function linkFor(
+	name: string,
+	server: Server,
+	ctx: PluginContext,
+	clients: Set<McpClient>,
+	first: McpClient,
+	idleMs: number | undefined,
+): Link {
 	let pending: Promise<McpClient> | undefined;
+	let active = 0;
+	let timer: NodeJS.Timeout | undefined;
+	const fresh = (then: (client: McpClient) => Promise<void> | void): Promise<McpClient> => {
+		pending ??= (async () => {
+			const client = newClient(clients);
+			try {
+				await withTimeout(client.connect(transportFor(server, ctx)), 30_000, "did not answer in 30 s");
+			} catch (error) {
+				clients.delete(client);
+				await client.close().catch(() => undefined);
+				throw error;
+			}
+			await then(client);
+			link.client = client;
+			return client;
+		})().finally(() => {
+			pending = undefined;
+		});
+		return pending;
+	};
+	const stop = () => {
+		const client = link.client;
+		if (active > 0 || pending !== undefined || client === undefined) return;
+		link.client = undefined;
+		clients.delete(client);
+		void client.close().catch(() => undefined);
+		ctx.log.info("mcp_server_idle_stop", { server: name });
+	};
+	const arm = () => {
+		if (idleMs === undefined) return;
+		clearTimeout(timer);
+		timer = setTimeout(stop, idleMs);
+		timer.unref();
+	};
 	const link: Link = {
 		client: first,
+		use: async (call) => {
+			active++;
+			clearTimeout(timer);
+			try {
+				const client = link.client ?? (await fresh(() => ctx.log.info("mcp_server_started", { server: name })));
+				return await call(client);
+			} finally {
+				active--;
+				if (active === 0) arm();
+			}
+		},
 		renew: (stale) => {
-			if (link.client !== stale) return Promise.resolve(link.client);
-			pending ??= (async () => {
-				const client = newClient(clients);
-				try {
-					await withTimeout(client.connect(transportFor(server, ctx)), 30_000, "did not answer in 30 s");
-				} catch (error) {
-					clients.delete(client);
-					await client.close().catch(() => undefined);
-					throw error;
-				}
+			if (link.client !== undefined && link.client !== stale) return Promise.resolve(link.client);
+			return fresh(async () => {
 				clients.delete(stale);
 				await stale.close().catch(() => undefined);
-				link.client = client;
 				ctx.log.info("mcp_server_reconnected", { server: name });
-				return client;
-			})().finally(() => {
-				pending = undefined;
 			});
-			return pending;
 		},
 	};
+	ctx.onClose(() => clearTimeout(timer));
+	arm();
 	return link;
 }
 
@@ -236,10 +296,11 @@ async function connect(name: string, server: unknown, ctx: PluginContext, client
 			return withTimeout(again, Math.max(seconds - 5, 1) * 1000, `did not answer in ${seconds} s`);
 		});
 		const hidden = hiddenFor(server);
+		const idleMs = idleFor(server);
 		const shown = tools.filter((tool) => !hidden.has(tool.name));
 		ctx.log.info("mcp_server_ready", { server: name, tools: shown.length, ...(hidden.size === 0 ? {} : { hidden: hidden.size }) });
 		const output = outputFor(server, ctx);
-		const link = linkFor(name, server, ctx, clients, client);
+		const link = linkFor(name, server, ctx, clients, client, idleMs);
 		return {
 			tools: shown.map((tool) => toTool(name, link, tool, output)),
 			instructions: instructionsFor(server, client),
