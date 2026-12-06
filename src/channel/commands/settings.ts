@@ -11,6 +11,7 @@ import {
 	type PausedDirect,
 	type StoredSettings,
 	TIDY_KEYS,
+	TidyDefault,
 	type Tidy,
 	VERBOSE_LEVELS,
 	VOICE_LANGUAGES,
@@ -72,13 +73,13 @@ function everywhere(scope: MessageScope, change: (doc: StoredSettings) => void):
 	return inChat(scope.rt, scope.chatId, change);
 }
 
-/** `everywhere` for a Telegram chat by its id. */
-async function inChat(rt: ChannelRuntime, chatId: number, change: (doc: StoredSettings) => void): Promise<number> {
+/** `everywhere` for a Telegram chat by its id; with `chatId` undefined, every conversation of every chat. */
+async function inChat(rt: ChannelRuntime, chatId: number | undefined, change: (doc: StoredSettings) => void): Promise<number> {
 	const chats = (await rt.harness.snapshot(ChatMap, BG))?.chats ?? {};
 	const own = String(chatId);
 	let count = 0;
 	for (const [key, id] of Object.entries(chats)) {
-		if (key !== own && !key.startsWith(`${own}:`)) continue;
+		if (chatId !== undefined && key !== own && !key.startsWith(`${own}:`)) continue;
 		const conversation = await rt.harness.conversation(id as ConversationId, BG);
 		if (conversation === undefined) continue;
 		await conversation.commit(async (tx) => change(await tx.doc(ChatSettings, conversation.id)), BG);
@@ -127,12 +128,31 @@ const TIDY_LABELS: Record<keyof Tidy, string> = {
 /** The /tidy ui message: one button per key, which shows the key's state and turns it on or off. */
 function tidyPanel(tidy: Tidy): { text: string; buttons: InlineButton[][] } {
 	return {
-		text: `Tidy for every topic of this chat and new ones: ${tidyLine(tidy)}. Tap a setting to turn it on or off.`,
+		text: `Tidy for every chat and topic, and new ones: ${tidyLine(tidy)}. Tap a setting to turn it on or off.`,
 		buttons: TIDY_KEYS.map((key) => [{ text: `${tidy[key] ? "✅" : "⬜"} ${TIDY_LABELS[key]}`, data: `${TIDY_DATA}${key}` }]),
 	};
 }
 
-/** A tap on a /tidy ui button: the key turns over in the whole chat, and the message shows the new settings. */
+/**
+ * Set /tidy `keys` to `on` in every conversation of every chat and in the bot's settings for new chats; how many
+ * conversations changed.
+ */
+async function tidyEverywhere(rt: ChannelRuntime, keys: readonly (keyof Tidy)[], on: boolean): Promise<number> {
+	const count = await inChat(rt, undefined, (doc) => {
+		const tidy = { ...doc.tidy };
+		for (const each of keys) tidy[each] = on;
+		doc.tidy = tidy;
+	});
+	await rt.harness.commit(async (tx) => {
+		const doc = await tx.doc(TidyDefault);
+		const tidy = { ...doc.tidy };
+		for (const each of keys) tidy[each] = on;
+		doc.tidy = tidy;
+	}, BG);
+	return count;
+}
+
+/** A tap on a /tidy ui button: the key turns over in every chat, and the message shows the new settings. */
 export async function handleTidyTap(
 	rt: ChannelRuntime,
 	conversation: { id: ConversationId },
@@ -141,9 +161,7 @@ export async function handleTidyTap(
 	const key = TIDY_KEYS.find((each) => `${TIDY_DATA}${each}` === tap.data);
 	if (key === undefined) return;
 	const value = !viewOf(await rt.harness.snapshot(ChatSettings, conversation.id, BG)).tidy[key];
-	await inChat(rt, tap.chatId, (doc) => {
-		doc.tidy = { ...doc.tidy, [key]: value };
-	});
+	await tidyEverywhere(rt, [key], value);
 	const panel = tidyPanel(viewOf(await rt.harness.snapshot(ChatSettings, conversation.id, BG)).tidy);
 	await rt.port.editMessageText(tap.chatId, tap.messageId, panel.text, { buttons: panel.buttons }).catch((error: unknown) => {
 		rt.log.warn("tidy_panel_failed", { chat: tap.chatId, ...telegramErrorSummary(error) });
@@ -152,7 +170,7 @@ export async function handleTidyTap(
 
 /**
  * /tidy [status|fold|notes|all on|off|ui]: what the chat keeps out of its topics, or show it; `ui` shows it with a
- * button per key. A change holds in every topic of the Telegram chat and in new ones; `all` sets the three at once;
+ * button per key. A change holds in every chat and topic and in new ones; `all` sets the three at once;
  * every key is on by default.
  */
 export async function runTidy(scope: MessageScope, args: string): Promise<void> {
@@ -186,14 +204,10 @@ export async function runTidy(scope: MessageScope, args: string): Promise<void> 
 		await reply(scope, `Unknown choice "${args.trim().slice(0, 30)}". Use /tidy status|fold|notes|all on|off.`);
 		return;
 	}
-	// Tidy holds for the whole chat: every topic, and through the chat's own settings every new topic.
-	const count = await everywhere(scope, (doc) => {
-		const tidy = { ...doc.tidy };
-		for (const each of keys) tidy[each] = value === "on";
-		doc.tidy = tidy;
-	});
+	// Tidy holds for the whole bot: every chat and topic, and through TidyDefault every new one.
+	const count = await tidyEverywhere(scope.rt, keys, value === "on");
 	const next = viewOf(await stored(scope)).tidy;
-	await reply(scope, `Tidy: ${tidyLine(next)} in ${count} topic(s) of this chat.`);
+	await reply(scope, `Tidy: ${tidyLine(next)} in ${count} chat(s) and topic(s), and in new ones.`);
 }
 
 const VOICE_HELP = "da: Danish; da-en: Danish or English, detected per message; en: English";

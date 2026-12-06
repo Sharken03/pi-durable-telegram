@@ -16,6 +16,8 @@ import { pngBytes } from "../helpers/images.ts";
 import { callbackUpdate, mediaUpdate, stoppedUpdate, textUpdate, topicUpdate } from "../helpers/updates.ts";
 
 const A = 10;
+const OTHER_CHAT = 7001;
+const NEW_CHAT = 7002;
 const B = 20;
 const RICH = { TELEGRAM_RICH: "auto" };
 const cleanups: (() => Promise<void>)[] = [];
@@ -384,30 +386,46 @@ test("/verbose on all sets the level in the chat and in every topic", async () =
 	}
 });
 
-test("/tidy holds in the chat, in every topic and in a new topic", async () => {
-	const { t, port } = await setup(newFaux());
+test("/tidy holds in every chat and topic, and in a new topic and a new chat", async () => {
+	const { t, port } = await setup(newFaux(), {
+		TELEGRAM_ALLOWED_USER_IDS: [CHAT, OTHER_CHAT, NEW_CHAT].join(","),
+	});
+	// Another allowed user's private chat.
+	const other = (id: number, text: string) => textUpdate(OTHER_CHAT, id, text);
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/tidy"));
 	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 2, "/tidy"), B));
+	await t.agent.channel.handleUpdate(other(1, "/tidy"));
+	await waitFor(() => port.textsIn(OTHER_CHAT).length > 0, { what: "the other chat's reply" });
 	const known = [await conversation(t), await conversation(t, B)];
 	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 3, "/tidy fold off"), A));
-	await waitFor(() => textsIn(port, A).some((text) => text.startsWith("Tidy: status on · fold off · notes on in 3 topic(s)")), {
-		what: "the reply",
-	});
+	await waitFor(
+		() => textsIn(port, A).some((text) => text.startsWith("Tidy: status on · fold off · notes on in 4 chat(s) and topic(s)")),
+		{ what: "the reply" },
+	);
 	for (const each of known) assert.equal(viewOf(await t.agent.harness.snapshot(ChatSettings, each.id, BG)).tidy.fold, false);
+	await t.agent.channel.handleUpdate(other(2, "/tidy"));
+	await waitFor(() => port.textsIn(OTHER_CHAT).some((text) => text.startsWith("Tidy: status on · fold off")), {
+		what: "the other chat's settings",
+	});
 	const C = A + B + 1;
 	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 4, "/tidy"), C));
 	await waitFor(() => textsIn(port, C).some((text) => text.startsWith("Tidy: status on · fold off · notes on.")), {
 		what: "the new topic's settings",
 	});
+	// A chat that did not exist at the change takes the bot's settings.
+	await t.agent.channel.handleUpdate(textUpdate(NEW_CHAT, 1, "/tidy"));
+	await waitFor(() => port.textsIn(NEW_CHAT).some((text) => text.startsWith("Tidy: status on · fold off · notes on.")), {
+		what: "the new chat's settings",
+	});
 });
 
-test("/tidy ui shows a button per setting; a tap turns it over in the whole chat and edits the message", async () => {
+test("/tidy ui shows a button per setting; a tap turns it over everywhere and edits the message", async () => {
 	const { t, port } = await setup(newFaux());
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/tidy"));
 	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 1, "/tidy"), B));
 	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 2, "/tidy ui"), A));
 	const [id, panel] = await waitFor(
-		() => [...port.messages.entries()].find(([, message]) => message.text.startsWith("Tidy for every topic")),
+		() => [...port.messages.entries()].find(([, message]) => message.text.startsWith("Tidy for every chat")),
 		{ what: "the panel" },
 	);
 	assert.deepEqual(

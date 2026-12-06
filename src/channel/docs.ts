@@ -271,6 +271,18 @@ export function viewOf(settings: StoredSettings | null | undefined): ChatView {
 }
 
 /**
+ * The bot's /tidy settings: the last change of any chat. A new chat takes them when it is made (a new topic takes its
+ * chat's); every chat that exists then has them already.
+ */
+export const TidyDefault = defineDoc<{ tidy?: Partial<Tidy> }>({
+	kind: "tg.tidy-default",
+	version: 1,
+	checkpointWhen: () => false,
+	scope: "session",
+	initial: () => ({}),
+});
+
+/**
  * How often each model (`m:<provider/model>`) and preset (`p:<name>`) was chosen, in all chats: the model panel and
  * the command menu list the most used first.
  */

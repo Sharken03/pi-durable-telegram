@@ -7,7 +7,7 @@ import {
 	type Harness,
 	type ModelRef,
 } from "@earendil-works/pi-durable";
-import { ChatInfo, ChatMap, ChatSettings, chatKey, type StoredSettings } from "./docs.ts";
+import { ChatInfo, ChatMap, ChatSettings, chatKey, type StoredSettings, TidyDefault } from "./docs.ts";
 
 export type AgentDefaults = {
 	readonly model: ModelRef;
@@ -58,6 +58,10 @@ export class ConversationDirectory {
 				cwd: defaults.cwd,
 			});
 			if (Object.keys(inherited).length > 0) Object.assign(await tx.doc(ChatSettings, record.id), inherited);
+			// A new chat (or a topic of a chat without settings) takes the bot's /tidy settings.
+			const tidy = (await tx.doc(TidyDefault)).tidy;
+			if (inherited.tidy === undefined && tidy !== undefined)
+				(await tx.doc(ChatSettings, record.id)).tidy = { ...tidy };
 			const info = await tx.doc(ChatInfo, record.id);
 			info.chatId = chatId;
 			if (threadId !== undefined && threadId > 0) info.threadId = threadId;
