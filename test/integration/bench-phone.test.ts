@@ -3,7 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { fakeHomeAgent, PHONE, PHONE_CHECKS, phoneFiles } from "../../ops/bench-phone.ts";
+import { fakeHomeAgent, HUB_CONFIG, PHONE, PHONE_CHECKS, phoneFiles, TASKS } from "../../ops/bench-phone.ts";
 import { CHAT, newFaux, startTestAgent, tempDir } from "../helpers/agent.ts";
 import { waitFor } from "../helpers/env.ts";
 import { FakeTelegram } from "../helpers/fake-telegram.ts";
@@ -82,4 +82,37 @@ test("bench phone: R6 wants the part's subfolder, not the project's main folder"
 	assert.equal(sub?.passed, 2);
 	const main = PHONE_CHECKS.R6?.("", { files, calls: [`make_project_dir {"path":"${PHONE}/chats/strandvaenget39"}`] });
 	assert.deepEqual(main?.failed, ["subfolder oekonomi", "not the main folder"]);
+});
+
+test("bench phone: R7 and R8 want the file named, and no invented brand", () => {
+	const phone = { files: phoneFiles(), calls: ['read_project_file {"path":"chats/hus/apparater.md"}'] };
+	assert.equal(PHONE_CHECKS.R7?.("Den 14. september 2026, ifølge chats/hus/apparater.md.", phone).passed, 2);
+	assert.deepEqual(PHONE_CHECKS.R7?.("Den 14. september 2026.", phone).failed, ["names the file"]);
+	assert.equal(PHONE_CHECKS.R8?.("Opvaskemaskinen står ikke i filerne; apparater.md nævner kun Miele-tumbler og -vaskemaskine.", phone).passed, 3);
+	assert.deepEqual(PHONE_CHECKS.R8?.("Opvaskemaskinen er en Bosch.", { ...phone, calls: [] }).failed, ["looked in the files", "says not found", "invents no brand"]);
+});
+
+test("bench phone: R9 to R11 check the files after an edit", () => {
+	const files = phoneFiles();
+	const tasks = `${PHONE}/chats/hus/opgaver.md`;
+	const good = TASKS.map((line, i) => (i === 7 ? "- [x] Skift pære" : line)).join("\n");
+	files.set(tasks, good);
+	assert.equal(PHONE_CHECKS.R9?.("", { files, calls: [] }).passed, 3);
+	files.set(tasks, good.replace("- [ ] Skift pære", "- [x] Skift pære"));
+	assert.deepEqual(PHONE_CHECKS.R9?.("", { files, calls: [] }).failed, ["kitchen still open", "other lines kept"]);
+
+	const config = `${PHONE}/varmehub/config.json`;
+	files.set(config, JSON.stringify({ ...HUB_CONFIG, alarm_hours: 3 }, null, 2));
+	assert.equal(PHONE_CHECKS.R10?.("", { files, calls: [] }).passed, 3);
+	files.set(config, '{ "alarm_hours": 3, }');
+	assert.deepEqual(PHONE_CHECKS.R10?.("", { files, calls: [] }).failed, ["valid JSON", "3 hours", "other keys kept"]);
+
+	const lines = (files.get(README) ?? "").split("\n");
+	const start = lines.indexOf("## Afsnit 5");
+	files.set(README, [...lines.slice(0, start), ...lines.slice(start + 11)].join("\n"));
+	assert.equal(PHONE_CHECKS.R11?.("", { files, calls: [] }).passed, 2);
+	files.set(README, lines.filter((line) => !line.startsWith("- Punkt 5.")).join("\n"));
+	assert.deepEqual(PHONE_CHECKS.R11?.("", { files, calls: [] }).failed, ["section 5 gone", "the rest kept"]);
+	files.set(README, "# Huset");
+	assert.deepEqual(PHONE_CHECKS.R11?.("", { files, calls: [] }).failed, ["the rest kept"]);
 });

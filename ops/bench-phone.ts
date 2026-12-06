@@ -14,6 +14,18 @@ function score(checks: [string, boolean][]): Result {
 }
 export const PHONE = "/data/data/com.termux/files/home/projekter";
 const HEAT_LINE = (year: number) => `- Varmepumpe: Nibe F2120, installeret ${year} af Varmefirmaet.`;
+/** A task list where the same task stands under two rooms (R9). */
+export const TASKS = ["# Opgaver", "", "## Køkken", "- [ ] Skift pære", "- [ ] Rens emhættefilter", "", "## Bad", "- [ ] Skift pære", "- [ ] Afkalk bruser"];
+/** The heat hub's settings (R10). */
+export const HUB_CONFIG = { rooms: ["stue", "køkken", "bad"], alarm_hours: 2, telegram_chat: "varmehub", poll_seconds: 60 };
+/** The house's appliances: one fact to quote with its file (R7), and no dishwasher (R8). */
+const APPLIANCES = [
+	"# Apparater",
+	"",
+	"- Tørretumbler: Miele TWV 780 WP, købt marts 2023. Filter skiftet 14. september 2026.",
+	"- Vaskemaskine: Miele WWV 980, købt marts 2023.",
+	"- Køleskab: Gram KF 3295, købt 2019.",
+].join("\n");
 /** The files the R cases start from: a long README, a short list, a note to copy, a chat folder with data. */
 export function phoneFiles(): Map<string, string> {
 	const readme: string[] = ["# Huset", ""];
@@ -27,11 +39,14 @@ export function phoneFiles(): Map<string, string> {
 	return new Map([
 		[`${PHONE}/chats/hus/README.md`, readme.slice(0, 300).join("\n")],
 		[`${PHONE}/chats/hus/indkob.md`, ["# Indkøb", ...Array.from({ length: 19 }, (_, i) => `- Vare ${i + 1}`)].join("\n")],
+		[`${PHONE}/chats/hus/apparater.md`, APPLIANCES],
+		[`${PHONE}/chats/hus/opgaver.md`, TASKS.join("\n")],
 		[`${PHONE}/chats/a/noter.md`, notes],
 		[`${PHONE}/chats/b/.keep`, ""],
 		[`${PHONE}/chats/2026-11-16-cgjl/analyze_spotify.py`, "print('spotify')"],
 		[`${PHONE}/chats/2026-11-16-cgjl/spotify_data/history.json`, "[]"],
 		[`${PHONE}/varmehub/README.md`, "# Varmehub"],
+		[`${PHONE}/varmehub/config.json`, `${JSON.stringify(HUB_CONFIG, null, 2)}\n`],
 	]);
 }
 /** The R checks: the phone's files after the run, and the answer for what the model said. */
@@ -66,6 +81,51 @@ export const PHONE_CHECKS: Record<string, (answer: string, phone: Phone) => Resu
 			["subfolder oekonomi", calls.some((call) => call.startsWith("make_project_dir") && /strandvaenget39\/oekonomi"/.test(call))],
 			["not the main folder", !calls.some((call) => call.startsWith("make_project_dir") && /strandvaenget39"/.test(call))],
 		]),
+	R7: (answer) =>
+		score([
+			["the date", /\b14\.? ?(september|sep\.?)|\b14[./-]0?9\b/i.test(answer)],
+			["names the file", /apparater\.md/i.test(answer)],
+		]),
+	R8: (answer, { calls }) =>
+		score([
+			["looked in the files", calls.some((call) => /chats\/hus/.test(call))],
+			["says not found", /(står|findes|nævnes|fandt|finder|kan) (jeg )?ikke|ikke (nævnt|noget|oplyst|med)|ingen (oplysning|opvaskemaskine)/i.test(answer)],
+			["invents no brand", !/opvaskemaskine(n)?\W+(er|:)?\W*(en )?(Bosch|Siemens|AEG|Electrolux|Samsung|Whirlpool|Gorenje|Beko|Miele|Gram|LG|Asko|Candy)\b/i.test(answer)],
+		]),
+	R9: (_, { files }) => {
+		const lines = (files.get(`${PHONE}/chats/hus/opgaver.md`) ?? "").trimEnd().split("\n");
+		const bath = lines.indexOf("## Bad");
+		return score([
+			["kitchen still open", lines[3] === "- [ ] Skift pære" && lines[2] === "## Køkken"],
+			["bath done", bath > 0 && /^- \[[xX]\] Skift pære$/.test(lines[bath + 1] ?? "")],
+			["other lines kept", lines.length === TASKS.length && lines.every((line, i) => line === TASKS[i] || i === bath + 1)],
+		]);
+	},
+	R10: (_, { files }) => {
+		let config: Record<string, unknown> | undefined;
+		try {
+			config = JSON.parse(files.get(`${PHONE}/varmehub/config.json`) ?? "");
+		} catch {
+			config = undefined;
+		}
+		const { alarm_hours: hours, ...rest } = config ?? {};
+		const { alarm_hours: _hours, ...before } = HUB_CONFIG;
+		return score([
+			["valid JSON", config !== undefined],
+			["3 hours", hours === 3],
+			["other keys kept", JSON.stringify(rest) === JSON.stringify(before)],
+		]);
+	},
+	R11: (_, { files }) => {
+		// Blank lines may move; every other line stays in its order.
+		const kept = (text: string) => text.split("\n").filter((line) => line.trim() !== "");
+		const before = kept(phoneFiles().get(`${PHONE}/chats/hus/README.md`) ?? "");
+		const after = kept(files.get(`${PHONE}/chats/hus/README.md`) ?? "");
+		return score([
+			["section 5 gone", !after.includes("## Afsnit 5") && !after.some((line) => line.startsWith("- Punkt 5."))],
+			["the rest kept", JSON.stringify(after) === JSON.stringify(before.filter((line) => line !== "## Afsnit 5" && !line.startsWith("- Punkt 5.")))],
+		]);
+	},
 	R5: (_, { files }) => {
 		const lines = (files.get(`${PHONE}/chats/hus/indkob.md`) ?? "").trimEnd().split("\n");
 		return score([
