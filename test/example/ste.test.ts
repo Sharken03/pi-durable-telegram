@@ -16,6 +16,7 @@ test("T-ste-text: the new text of each file tool, and nothing for other tools", 
 	assert.deepEqual(newText("mcp__agent8t__edit_project_file", { path: "a.md", content: "c" }), { path: "a.md", texts: ["c"] });
 	assert.equal(newText("replace_in_file", { path: "a.md", new: "y" }), undefined);
 	assert.equal(newText("read", { path: "a.md" }), undefined);
+	assert.equal(newText("mcp__other__write", { path: "a.md", content: "c" }), undefined, "an MCP tool named write is not a file tool");
 	assert.equal(newText("write", { content: "no path" }), undefined);
 });
 
@@ -34,6 +35,8 @@ test("T-ste-quiet: clean text, a failed call, a file with no prose and another t
 	assert.equal(await after({ name: "write", arguments: { path: "a.md", content: LONG_DANISH } }, { ...ok, isError: true }), undefined);
 	assert.equal(await after({ name: "write", arguments: { path: "a.json", content: `{"a": "${LONG_DANISH}"}` } }, ok), undefined);
 	assert.equal(await after({ name: "read", arguments: { path: "a.md" } }, ok), undefined);
+	const broken = steAfterTool(() => Promise.reject(new Error("no engine")));
+	assert.equal(await broken({ name: "write", arguments: { path: "a.md", content: LONG_DANISH } }, ok), undefined);
 });
 
 test("T-ste-lint: the tool lists English faults; the prompt stays short", async () => {

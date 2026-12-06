@@ -52,11 +52,11 @@ export function lazyEngine(): () => Promise<Loaded> {
 export function newText(tool: string, args: Record<string, unknown>): { path: string; texts: string[] } | undefined {
 	const path = typeof args.path === "string" ? args.path : undefined;
 	if (path === undefined) return undefined;
-	const name = tool.startsWith("mcp__") ? tool.split("__").at(-1) : tool;
+	const phone = tool.startsWith("mcp__") ? tool.split("__").at(-1) : undefined;
 	const text = (value: unknown) => (typeof value === "string" ? [value] : []);
-	if (name === "write" || (tool !== name && name === "edit_project_file")) return { path, texts: text(args.content) };
-	if (tool !== name && name === "replace_in_file") return { path, texts: text(args.new) };
-	if (name === "edit" && Array.isArray(args.edits)) {
+	if (tool === "write" || phone === "edit_project_file") return { path, texts: text(args.content) };
+	if (phone === "replace_in_file") return { path, texts: text(args.new) };
+	if (tool === "edit" && Array.isArray(args.edits)) {
 		const edits = args.edits as { newText?: unknown }[];
 		return { path, texts: edits.flatMap((edit) => text(edit?.newText)) };
 	}
@@ -79,9 +79,13 @@ export function steAfterTool(load: () => Promise<Loaded>) {
 		const args = typeof call.arguments === "object" && call.arguments !== null ? (call.arguments as Record<string, unknown>) : {};
 		const found = newText(call.name, args);
 		if (found === undefined || found.texts.length === 0) return undefined;
-		const loaded = await load();
-		const subject = loaded.lint.editSubject(found.path, found.texts);
-		const note = subject === undefined ? undefined : faultNote(loaded, subject);
+		// The note is extra: an engine that fails leaves the result as it is.
+		const note = await load()
+			.then((loaded) => {
+				const subject = loaded.lint.editSubject(found.path, found.texts);
+				return subject === undefined ? undefined : faultNote(loaded, subject);
+			})
+			.catch(() => undefined);
 		if (note === undefined) return undefined;
 		return { ...result, output: [...result.output, { type: "text" as const, text: note }] };
 	};

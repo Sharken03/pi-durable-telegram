@@ -279,6 +279,8 @@ function newClient(clients: Set<McpClient>): McpClient {
 
 async function connect(name: string, server: unknown, ctx: PluginContext, clients: Set<McpClient>) {
 	if (!isRecord(server)) throw new Error("not an object");
+	const hidden = hiddenFor(server);
+	const idleMs = idleFor(server);
 	let client = newClient(clients);
 	const transport = transportFor(server, ctx);
 	// Each server has its own deadline, under the loader's 60 s, so one hung server does not drop the others.
@@ -295,8 +297,6 @@ async function connect(name: string, server: unknown, ctx: PluginContext, client
 			const again = client.connect(transportFor(server, ctx)).then(() => client.listTools());
 			return withTimeout(again, Math.max(seconds - 5, 1) * 1000, `did not answer in ${seconds} s`);
 		});
-		const hidden = hiddenFor(server);
-		const idleMs = idleFor(server);
 		const shown = tools.filter((tool) => !hidden.has(tool.name));
 		ctx.log.info("mcp_server_ready", { server: name, tools: shown.length, ...(hidden.size === 0 ? {} : { hidden: hidden.size }) });
 		const output = outputFor(server, ctx);
