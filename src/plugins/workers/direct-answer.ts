@@ -40,9 +40,9 @@ export function trouble(status: string | undefined): string | undefined {
 		case "interrupted":
 			return "⏹ stopped";
 		case "stalled":
-			return "⚠️ Claude Code stopped answering; the session is kept. Write again to go on, or /new for a new session.";
+			return "⚠️ The worker stopped answering; the session is kept. Write again to go on, or /new for a new session.";
 		default:
-			return `⚠️ Claude Code ended with status ${status}.`;
+			return `⚠️ The worker ended with status ${status}.`;
 	}
 }
 
