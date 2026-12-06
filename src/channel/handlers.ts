@@ -39,7 +39,7 @@ import { runStatus } from "./commands/status.ts";
 import { runStop } from "./commands/stop.ts";
 import { Buttons, ChatSettings, DEFAULT_VOICE, messageKey, type VoiceLanguage } from "./docs.ts";
 import { handbackText } from "./direct-carry.ts";
-import { admitDirect, directDraftScope } from "./direct.ts";
+import { admitDirect, albumComing, directDraftScope } from "./direct.ts";
 import { draftScope } from "./draft-stop.ts";
 import { admit, type DuplicateReason, knownAs } from "./intake.ts";
 import { forwardMarker } from "./provenance.ts";
@@ -295,6 +295,9 @@ async function handleAttachment(scope: MessageScope, note?: string): Promise<voi
 		await admitContent(scope, missingAttachmentNote({ attachment, reason, caption }));
 		return;
 	}
+	const direct = await isDirect(scope);
+	const album = scope.message.media_group_id;
+	if (direct && album !== undefined) await albumComing(scope, album);
 	const path = inboxPath(scope.rt.workdir, scope.rt.now(), scope.messageId, attachment.name);
 	const failure = await saveAttachment(scope, attachment, path);
 	if (failure !== undefined) {
@@ -302,10 +305,11 @@ async function handleAttachment(scope: MessageScope, note?: string): Promise<voi
 		return;
 	}
 	const kind = attachment.kind;
-	if (await isDirect(scope)) {
+	if (direct) {
 		const marker = forwardMarker(scope.message);
 		const text = [marker, caption?.trim() ? `Caption: ${caption}` : undefined, note].filter(Boolean).join("\n");
-		await admitDirect(scope, { text: text + (await replyContext(scope)), file: { path, kind } });
+		const file = { path, kind };
+		await admitDirect(scope, { text: text + (await replyContext(scope)), file, ...(album === undefined ? {} : { album }) });
 		return;
 	}
 	const sniffed = attachment.kind === "photo" ? "image" : await sniffFile(path);

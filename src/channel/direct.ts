@@ -1,4 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { basename, dirname, posix } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
@@ -11,7 +12,7 @@ import { telegramErrorSummary } from "../telegram/errors.ts";
 import type { TelegramPort } from "../telegram/port.ts";
 import { sendLag } from "../telegram/trace.ts";
 import { talkSince, withBack, withCarry, withNotes } from "./direct-carry.ts";
-import { ChatInfo, ChatSettings, type DirectMode } from "./docs.ts";
+import { type AlbumPart, ChatInfo, ChatSettings, DirectAlbums, type DirectMode, touchAlbum } from "./docs.ts";
 import { recordIn } from "./intake.ts";
 import { keepNotice } from "./notices.ts";
 import { Memory, memoryLines } from "./memory.ts";
@@ -23,14 +24,23 @@ import { type ChannelRuntime, type CommandScope, type MessageScope, reply } from
 export const DIRECT_HOME = "chats/telegram-main";
 export const DIRECT_TASK = "tg.direct";
 
-/** One message of a direct topic. `file`: an attachment saved in the bot's inbox, copied to the phone first. */
+/**
+ * One message of a direct topic. `file`: an attachment saved in the bot's inbox, copied to the phone first. `album`:
+ * Telegram's `media_group_id`; the album's first task sends all its parts as one message (DirectAlbums).
+ */
 export type DirectInput = {
 	chatId: number;
 	threadId?: number;
 	messageId: number;
 	text: string;
 	file?: { path: string; kind: string };
+	album?: string;
 };
+
+/** Telegram sends the photos of an album close together: the album is complete when none came for this long. */
+export const ALBUM_QUIET_MS = 2_000;
+/** The longest wait for an album's parts; later parts go to the phone on their own. */
+const ALBUM_WAIT_MS = 15_000;
 type State = { phase: "send" };
 type Runtime = TaskRuntime<DirectInput, State, null, object>;
 
@@ -52,16 +62,24 @@ export const DELIVERY_NOTES: Record<string, string> = {
  * Admit a direct topic's message: its key and its task in one commit, as a normal message is admitted, so a redelivered
  * update never sends it twice. No model run starts.
  */
-export async function admitDirect(scope: MessageScope, input: { text: string; file?: DirectInput["file"] }): Promise<boolean> {
+export async function admitDirect(
+	scope: MessageScope,
+	input: { text: string; file?: DirectInput["file"]; album?: string },
+): Promise<boolean> {
 	const task: DirectInput = {
 		chatId: scope.chatId,
 		...(scope.threadId === undefined ? {} : { threadId: scope.threadId }),
 		messageId: scope.messageId,
 		text: input.text,
 		...(input.file === undefined ? {} : { file: input.file }),
+		...(input.album === undefined || input.file === undefined ? {} : { album: input.album }),
 	};
 	const admitted = await scope.conversation.commit(async (tx) => {
 		if (!(await recordIn(tx, scope.conversation.id, scope.key, scope.updateId))) return false;
+		if (task.album !== undefined && task.file !== undefined) {
+			const album = touchAlbum(await tx.doc(DirectAlbums, scope.conversation.id), task.album, Date.now());
+			album.parts.push({ messageId: task.messageId, text: task.text, file: task.file });
+		}
 		await tx.createTask(scope.rt.direct, task, {
 			ownership: { kind: "conversation" },
 			background: true,
@@ -72,6 +90,37 @@ export async function admitDirect(scope: MessageScope, input: { text: string; fi
 	if (admitted)
 		scope.rt.log.info("direct_admitted", { chat: scope.chatId, message: scope.messageId, ...sendLag(scope.message) });
 	return admitted;
+}
+
+/**
+ * An album part arrived and is still being downloaded: the album's first task waits for it. Only for direct topics,
+ * before the download, so a slow download does not split the album.
+ */
+export function albumComing(scope: MessageScope, group: string): Promise<void> {
+	return scope.conversation.commit(async (tx) => {
+		touchAlbum(await tx.doc(DirectAlbums, scope.conversation.id), group, Date.now());
+	}, BG);
+}
+
+/**
+ * The parts of `input`'s album to send now, once no part came for ALBUM_QUIET_MS: all parts not sent yet, the input's
+ * own among them. Empty when an earlier task of the album sent this part already. Without the album's entry, the input
+ * alone.
+ */
+async function albumParts(runtime: Runtime, input: DirectInput & { album: string }, context: Context): Promise<AlbumPart[]> {
+	const own: AlbumPart[] = input.file === undefined ? [] : [{ messageId: input.messageId, text: input.text, file: input.file }];
+	const started = Date.now();
+	for (;;) {
+		const album = (await runtime.snapshot(DirectAlbums, runtime.conversationId, context))?.albums[input.album];
+		if (album === undefined) return own;
+		if (album.sent.includes(input.messageId)) return [];
+		const now = Date.now();
+		if (now - album.at >= ALBUM_QUIET_MS || now - started >= ALBUM_WAIT_MS) {
+			const parts = album.parts.filter((part) => !album.sent.includes(part.messageId));
+			return parts.some((part) => part.messageId === input.messageId) ? parts : [...own, ...parts];
+		}
+		await sleep(250);
+	}
 }
 
 /** Telegram shows "typing" for about 5 seconds; the send phase repeats it this often while the phone starts a turn. */
@@ -356,6 +405,12 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 			send: (task, runtime: Runtime, context: Context) =>
 				oneAtATime(String(runtime.conversationId), async () => {
 					const input = task.input;
+					const album = input.album;
+					const parts = album === undefined ? undefined : await albumParts(runtime, { ...input, album }, context);
+					if (parts?.length === 0) {
+						// An earlier photo's task sent this one with the album.
+						return runtime.commit(async () => ({ status: "terminal", outcome: { status: "completed", result: null } }), context);
+					}
 					const settings = await runtime.snapshot(ChatSettings, runtime.conversationId, context);
 					let direct = settings?.direct;
 					const cwd = settings?.project ?? posix.join(deps.phoneProjects, DIRECT_HOME);
@@ -367,7 +422,13 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 					else {
 						const shown = showTaken(input);
 						try {
-							if (input.file !== undefined) {
+							if (parts !== undefined) {
+								// An album: all its files first, then the captions, as one message.
+								const lines: string[] = [];
+								for (const part of parts)
+									lines.push(`[attachment] ${part.file.kind} saved on the phone at ${await upload(client, cwd, part.file)}`);
+								text = [...lines, ...parts.map((part) => part.text.trim())].filter(Boolean).join("\n");
+							} else if (input.file !== undefined) {
 								const path = await upload(client, cwd, input.file);
 								text = `[attachment] ${input.file.kind} saved on the phone at ${path}\n${text}`.trim();
 							}
@@ -439,6 +500,11 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 						}
 					}
 					await runtime.commit(async (tx) => {
+						// The album's parts count as sent also when the send failed: the topic was told, as for one message.
+						if (album !== undefined && parts !== undefined) {
+							const entry = (await tx.doc(DirectAlbums, runtime.conversationId)).albums[album];
+							if (entry !== undefined) entry.sent.push(...parts.map((part) => part.messageId));
+						}
 						if (done !== undefined && direct !== undefined) {
 							const doc = await tx.doc(ChatSettings, runtime.conversationId);
 							// Kept only while the topic still has the same model and effort: /direct with a new choice starts over.

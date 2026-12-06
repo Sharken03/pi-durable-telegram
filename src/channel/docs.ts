@@ -358,3 +358,37 @@ export const StopResume = defineDoc<{ ids: number[] }>({
 });
 
 export const STOP_RESUME_RING_SIZE = 200;
+
+/** One photo or file of an album in a direct topic, with its caption and reply lines. */
+export type AlbumPart = { messageId: number; text: string; file: { path: string; kind: string } };
+/** `at`: when a part of the album last arrived (ms). `sent`: the message ids of the parts that went to the phone. */
+export type Album = { at: number; parts: AlbumPart[]; sent: number[] };
+
+/**
+ * The albums of direct topics, by Telegram's `media_group_id`: each photo is admitted as its own message, and the
+ * first one's task sends the whole album to the phone as one message. A ring of the last albums.
+ */
+export const DirectAlbums = defineDoc<{ albums: Record<string, Album>; order: string[] }>({
+	kind: "tg.direct-albums",
+	version: 1,
+	checkpointWhen: () => false,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({ albums: {}, order: [] }),
+});
+
+export const DIRECT_ALBUMS_RING_SIZE = 20;
+
+/** The album's entry in `doc`, made (and the oldest album dropped) when it is new; `at` is set to `now`. */
+export function touchAlbum(doc: { albums: Record<string, Album>; order: string[] }, group: string, now: number): Album {
+	let album = doc.albums[group];
+	if (album === undefined) {
+		album = { at: now, parts: [], sent: [] };
+		doc.albums[group] = album;
+		doc.order.push(group);
+		while (doc.order.length > DIRECT_ALBUMS_RING_SIZE) delete doc.albums[doc.order.shift() as string];
+	}
+	album.at = now;
+	return doc.albums[group] as Album;
+}

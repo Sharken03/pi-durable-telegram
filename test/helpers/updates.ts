@@ -27,7 +27,14 @@ export function textUpdate(
 	} as Update;
 }
 
-export function photoUpdate(chatId: number, messageId: number, fileId: string, size: number, caption?: string): Update {
+export function photoUpdate(
+	chatId: number,
+	messageId: number,
+	fileId: string,
+	size: number,
+	caption?: string,
+	album?: string,
+): Update {
 	return {
 		update_id: nextUpdateId++,
 		message: {
@@ -40,6 +47,7 @@ export function photoUpdate(chatId: number, messageId: number, fileId: string, s
 				{ file_id: fileId, file_unique_id: "b", width: 800, height: 600, file_size: size },
 			],
 			...(caption === undefined ? {} : { caption }),
+			...(album === undefined ? {} : { media_group_id: album }),
 		},
 	} as Update;
 }

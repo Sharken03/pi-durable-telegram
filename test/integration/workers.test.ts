@@ -13,7 +13,7 @@ import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpe
 import { waitFor } from "../helpers/env.ts";
 import { FakeTelegram, markupOf } from "../helpers/fake-telegram.ts";
 import { lastUserText } from "../helpers/faux-steps.ts";
-import { callbackUpdate, documentUpdate, stoppedUpdate, textUpdate, topicUpdate } from "../helpers/updates.ts";
+import { callbackUpdate, documentUpdate, photoUpdate, stoppedUpdate, textUpdate, topicUpdate } from "../helpers/updates.ts";
 
 /** A stand-in for the phone's home-agent: the MCP handshake and the tools the workers plugin calls. */
 type Fake = { url: string; calls: { name: string; args: Record<string, unknown> }[]; close(): Promise<void> };
@@ -1004,6 +1004,41 @@ test("direct: two messages close together (an album) start one session; the seco
 	assert.equal(fake.calls.filter((call) => call.name === "start_agent").length, 1, "one session");
 	assert.deepEqual(fake.calls.find((call) => call.name === "send_to_agent")?.args, { worker_id: "w1", text: "andet foto" });
 	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("To fotos set")), { what: "the answer" });
+});
+
+test("direct: an album goes to the phone as one message, and a running turn gets one note", async () => {
+	const fake = await fakeHomeAgent({
+		statuses: ["running", "running", "running", "running", "idle"],
+		started: { model: "claude/opus" },
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			put_project_file: (args) => ({ path: args.path, bytes: 3, replaced: false }),
+			agent_status: (args) => ({ id: args.worker_id, status: "running", model: "claude/opus" }),
+			agent_result: () => "<worker_log>\nTo fotos set\n</worker_log>",
+			send_to_agent: () => ({ id: "w1", status: "running", delivery: "steer" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "kig på det her"));
+	await waitFor(() => fake.calls.some((call) => call.name === "start_agent"), { what: "the session" });
+	port.files.set("p1", new Uint8Array([1, 2, 3]));
+	port.files.set("p2", new Uint8Array([4, 5, 6]));
+	await t.agent.channel.handleUpdate(photoUpdate(CHAT, 3, "p1", 30, "Flere detaljer", "g1"));
+	await t.agent.channel.handleUpdate(photoUpdate(CHAT, 4, "p2", 30, undefined, "g1"));
+	await waitFor(() => fake.calls.some((call) => call.name === "send_to_agent"), { what: "the album" });
+	// Time for a second send, if the second photo's task made one.
+	await new Promise((resolve) => setTimeout(resolve, 500));
+	const sends = fake.calls.filter((call) => call.name === "send_to_agent");
+	assert.equal(sends.length, 1, `one message for the album: ${JSON.stringify(sends.map((call) => call.args.text))}`);
+	const puts = fake.calls.filter((call) => call.name === "put_project_file").map((call) => String(call.args.path));
+	assert.equal(puts.length, 2);
+	assert.equal(
+		sends[0]?.args.text,
+		`[attachment] photo saved on the phone at ${puts[0]}\n[attachment] photo saved on the phone at ${puts[1]}\nCaption: Flere detaljer`,
+	);
+	assert.equal(port.textsIn(CHAT).filter((text) => text.includes("Added to the running turn")).length, 1, "one note");
 });
 
 test("direct /tidy: an answer deletes its progress message and the passing notices; status off keeps the message", async () => {
