@@ -385,8 +385,8 @@ export function parseMemoryChange(text: string): MemoryChange | undefined {
 				text: known === "rule" ? body.trim() : cut(body.trim(), ITEM_CHARS),
 				...(Number.isInteger(source) ? { source: source as number } : {}),
 				...(typeof why === "string" && why.trim() !== "" ? { why: cut(why.trim(), ITEM_CHARS) } : {}),
-				// A rule has no budget, so it has no priority.
-				...(known !== "rule" && (priority === "high" || priority === "low") ? { priority } : {}),
+				// Kept for a rule too: a rule that does not quote the user becomes a decision and keeps it.
+				...(priority === "high" || priority === "low" ? { priority } : {}),
 			},
 		];
 	});

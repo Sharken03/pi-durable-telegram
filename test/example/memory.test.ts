@@ -222,7 +222,8 @@ test("applyMemoryChange: every item keeps the turn it names when the update read
 		`{"add":[{"kind":"decision","text":"Exa først","source":20,"priority":"high"},
 		{"kind":"fact","text":"Pi'en har 1 GB RAM","source":99,"priority":"low"},
 		{"kind":"open","text":"Deploy","priority":"medium"},
-		{"kind":"rule","text":"Brug Exa fra nu af","source":20,"priority":"high"}],"remove":[]}`,
+		{"kind":"rule","text":"Brug Exa fra nu af","source":20,"priority":"high"},
+		{"kind":"rule","text":"Brugeren vil have Exa","source":21,"priority":"high"}],"remove":[]}`,
 	);
 	assert.ok(change !== undefined);
 	applyMemoryChange(doc, change, turns);
@@ -231,7 +232,9 @@ test("applyMemoryChange: every item keeps the turn it names when the update read
 		{ id: 2, kind: "fact", text: "Pi'en har 1 GB RAM", date: "2026-12-03", priority: "low" },
 		{ id: 3, kind: "open", text: "Deploy", date: "2026-12-03" },
 		{ id: 4, kind: "rule", text: "Brug Exa fra nu af", date: "2026-12-03", source: 20 },
+		{ id: 5, kind: "decision", text: "The user wants: Brugeren vil have Exa", date: "2026-12-03", source: 21, priority: "high" },
 	]);
+	doc.items.pop();
 	assert.equal(
 		memoryLines(doc),
 		'Rules (the user\'s words):\n- "Brug Exa fra nu af" (2026-12-03, #20)\n\nDecisions:\n- Exa først (2026-12-03, #20)\n\n' +
