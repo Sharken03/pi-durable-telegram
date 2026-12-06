@@ -572,11 +572,9 @@ export function createWorkerTask(deps: {
 		};
 		const moved = await otherAccount(entry, status, unframe(log), fallback);
 		if (moved !== undefined && "id" in moved) {
-			const id = await deps
-				.port()
-				.sendMessage(state.chat.chatId, moved.note, { silent: true, ...where })
-				.catch(() => undefined);
-			if (id !== undefined) keepNotice(state.chat.chatId, state.chat.threadId, id);
+			const port = deps.port();
+			const id = await port.sendMessage(state.chat.chatId, moved.note, { silent: true, ...where }).catch(() => undefined);
+			if (id !== undefined) keepNotice(port, state.chat.chatId, state.chat.threadId, id);
 			return {
 				moved: { id: moved.id, model: moved.model, ...(moved.retried === true ? { retried: true } : {}) },
 			};
@@ -622,7 +620,7 @@ export function createWorkerTask(deps: {
 		const port = deps.port();
 		if (state.chat === undefined || port.deleteMessage === undefined) return;
 		const { chatId, threadId } = state.chat;
-		const notices = answered ? takeNotices(chatId, threadId) : [];
+		const notices = answered ? takeNotices(port, chatId, threadId) : [];
 		const gone = [
 			...(view.tidy.status && state.message !== undefined ? [state.message] : []),
 			...(view.tidy.notes ? notices : []),

@@ -629,7 +629,7 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 	assert.deepEqual(fake.calls.find((call) => call.name === "send_to_agent")?.args, { worker_id: "w1", text: long });
 	await waitFor(() => port.textsIn(CHAT).filter((text) => text.includes("fra Opus")).length === 2, { what: "the second answer" });
 	assert.equal(fake.calls.filter((call) => call.name === "start_agent").length, 1, "one session for the topic");
-	assert.ok(!port.textsIn(CHAT).includes("↪ Added to the running turn."), "a new turn needs no note");
+	assert.ok(!sentIn(port).includes("↪ Added to the running turn."), "a new turn needs no note");
 	const conversation = (await t.agent.harness.snapshot(ChatMap, BG))?.chats[String(CHAT)] as ConversationId;
 	const entries = (await (await t.agent.harness.conversation(conversation, BG))?.entries({ order: "ascending" }, 100, undefined, BG))?.items ?? [];
 	const turns = entries.filter((entry) => TurnEntry.is(entry)).map((entry) => entry.data as TurnData);
@@ -645,7 +645,7 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 	const memory = await t.agent.harness.snapshot(Memory, conversation, BG);
 	assert.ok(memory?.taskId !== undefined && (memory.due ?? 0) > Date.now(), "the topic's memory waits for the topic to go quiet");
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 30, "kun dansk"));
-	await waitFor(() => port.textsIn(CHAT).includes("↪ Added to the running turn."), { what: "the steer note" });
+	await waitFor(() => sentIn(port).includes("↪ Added to the running turn."), { what: "the steer note" });
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/status"));
 	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Direct: claude/opus, effort high, session w1")));
 	assert.equal(faux.state.callCount, 0, "the bot's model was never asked");

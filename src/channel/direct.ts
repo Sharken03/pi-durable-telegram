@@ -272,12 +272,13 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 	/** Send a notice to the topic; a `passing` one goes when the next answer comes, with /tidy notes on. */
 	async function tell(input: DirectInput, text: string, passing = false): Promise<void> {
 		try {
-			const id = await deps.port().sendMessage(input.chatId, text, {
+			const port = deps.port();
+			const id = await port.sendMessage(input.chatId, text, {
 				replyTo: input.messageId,
 				silent: true,
 				...(input.threadId === undefined ? {} : { threadId: input.threadId }),
 			});
-			if (passing) keepNotice(input.chatId, input.threadId, id);
+			if (passing) keepNotice(port, input.chatId, input.threadId, id);
 		} catch (error) {
 			deps.log.warn("direct_notice_failed", { chat: input.chatId, ...telegramErrorSummary(error) });
 		}
