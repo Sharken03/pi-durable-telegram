@@ -19,13 +19,24 @@ import {
 	refOf,
 } from "../../agent/choices.ts";
 import { TelegramApiError, telegramErrorSummary } from "../../telegram/errors.ts";
-import { ChatSettings, DIRECT_MODELS, type DirectEffort, type DirectMode, isDirectEffort, ModelUse } from "../docs.ts";
+import {
+	ChatSettings,
+	DIRECT_MODELS,
+	type DirectEffort,
+	type DirectMode,
+	isDirectEffort,
+	ModelDefault,
+	type ModelStart,
+	ModelUse,
+} from "../docs.ts";
 import { recordKey } from "../intake.ts";
 import {
+	botLine,
 	buttonDatas,
 	choiceText,
 	DIRECT_BACK,
 	DIRECT_OPEN_BOT,
+	directLine,
 	orderByUse,
 	orderOfButtons,
 	renderPanel,
@@ -38,12 +49,17 @@ import { commandsFor } from "./list.ts";
 /** The chat's model and effort level now, and what the registry knows of the model. */
 type Active = { readonly choice: Choice; readonly model: ModelChoice };
 
-/** /model (/m): the panel; `/model <preset>` or `/model provider/model` chooses directly. */
+/**
+ * /model (/m): the panel; `/model <preset>` or `/model provider/model` chooses directly; `/model default` makes this
+ * topic's choice the start of every new chat and topic, `/model default off` drops it.
+ */
 export async function runModel(scope: MessageScope, args: string): Promise<void> {
 	if (!(await recordKey(scope.conversation, scope.key, BG, scope.updateId))) return;
 	const wanted = args.trim();
 	if (wanted === "") return sendPanel(scope);
 	const { rt } = scope;
+	const [first, ...rest] = wanted.toLowerCase().split(/\s+/);
+	if (first === "default") return chooseDefault(scope, rest.join(" "));
 	const preset = rt.catalog.presets.find((each) => each.name === wanted.toLowerCase());
 	if (preset !== undefined) return choosePreset(scope, preset);
 	const model = lookupModel(rt.catalog, getModel(rt), wanted);
@@ -64,6 +80,55 @@ export async function runModel(scope: MessageScope, args: string): Promise<void>
 	const choice = { provider: model.provider, modelId: model.modelId, effort };
 	await apply(rt, scope.conversation, choice, modelUse(model.ref));
 	await reply(scope, `${choiceText(rt.catalog, choice, model)}.`);
+}
+
+/** `/model default [off]`: store this topic's bot model and direct mode as the start of new chats and topics, or drop it. */
+async function chooseDefault(scope: MessageScope, args: string): Promise<void> {
+	const { rt } = scope;
+	if (args === "off") {
+		const had = await rt.harness.commit(async (tx) => {
+			const doc = await tx.doc(ModelDefault);
+			const was = doc.start !== undefined;
+			delete doc.start;
+			return was;
+		}, BG);
+		await reply(
+			scope,
+			had
+				? "No default model now: a new topic takes its chat's model, a new chat the bot's."
+				: "No default model was set.",
+		);
+		return;
+	}
+	if (args !== "") {
+		await reply(scope, "Use /model default to make this topic's model the default, or /model default off.");
+		return;
+	}
+	const active = await activeOf(rt, scope.conversation);
+	const direct = await directOf(rt, scope.conversation);
+	const start: ModelStart = {
+		model: refOf(active.choice),
+		effort: active.choice.effort,
+		...(direct === undefined
+			? {}
+			: {
+					direct: {
+						model: direct.model,
+						...(direct.effort === undefined ? {} : { effort: direct.effort }),
+						...(direct.rc === undefined ? {} : { rc: direct.rc }),
+					},
+				}),
+	};
+	await rt.harness.commit(async (tx) => {
+		(await tx.doc(ModelDefault)).start = start;
+	}, BG);
+	rt.log.info("model_default_chosen", { model: start.model, effort: start.effort, direct: direct?.model ?? "off" });
+	const bot = botLine(rt.catalog, active.choice, active.model);
+	const lines =
+		direct === undefined
+			? [`New chats and topics start with: ${bot} (bot).`]
+			: [`New chats and topics start with: ${directLine(direct)}.`, `Bot model after a switch: ${bot}.`];
+	await reply(scope, [...lines, "/model default off drops it."].join("\n"));
 }
 
 /** /think (/t): the panel; `/think <level>` sets a level the active model supports. */

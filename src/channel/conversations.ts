@@ -7,7 +7,16 @@ import {
 	type Harness,
 	type ModelRef,
 } from "@earendil-works/pi-durable";
-import { ChatInfo, ChatMap, ChatSettings, chatKey, type StoredSettings, TidyDefault } from "./docs.ts";
+import {
+	ChatInfo,
+	ChatMap,
+	ChatSettings,
+	chatKey,
+	ModelDefault,
+	type ModelStart,
+	type StoredSettings,
+	TidyDefault,
+} from "./docs.ts";
 
 export type AgentDefaults = {
 	readonly model: ModelRef;
@@ -45,7 +54,9 @@ export class ConversationDirectory {
 	async #lookupOrCreate(chatId: number, context: Context, threadId?: number): Promise<ConversationId> {
 		const defaults = this.#defaults;
 		const key = chatKey(chatId, threadId);
-		const inherited = threadId !== undefined && threadId > 0 ? await this.#rootChoices(chatId, context) : {};
+		const root = threadId !== undefined && threadId > 0 ? await this.#rootChoices(chatId, context) : {};
+		const start = (await this.#harness.snapshot(ModelDefault, context))?.start;
+		const inherited = start === undefined ? root : startWith(root, start);
 		const choice = this.#chosen(inherited) ?? defaults;
 		return this.#harness.commit(async (tx) => {
 			const map = await tx.doc(ChatMap);
@@ -115,4 +126,11 @@ export class ConversationDirectory {
 		if (!same) await conversation.configure({ model, thinkingLevel, cwd: this.#defaults.cwd }, context);
 		return !same;
 	}
+}
+
+/** The chat's choices with the model and direct mode of `/model default` in place of the chat's own. */
+function startWith(choices: StoredSettings, start: ModelStart): StoredSettings {
+	const { model: _model, effort: _effort, direct: _direct, ...rest } = choices;
+	const { direct } = start;
+	return { ...rest, model: start.model, effort: start.effort, ...(direct === undefined ? {} : { direct: { ...direct } }) };
 }

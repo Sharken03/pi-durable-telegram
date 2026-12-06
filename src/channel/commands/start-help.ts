@@ -11,6 +11,7 @@ export function helpText(voice: boolean, presets: readonly Preset[] = []): strin
 		...commandsFor(presets).map((command) => `/${command.command} - ${command.description}`),
 		"",
 		"/m is short for /model and /t for /think. /model provider/model and /think <level> choose directly.",
+		"/model default: new chats and topics start with this topic's model (also Claude Code); /model default off.",
 		"Photos and documents are saved to inbox/ and I can look at them. I can send files back.",
 		voice ? "Voice messages are transcribed." : "Voice messages are off (no DEEPGRAM_API_KEY).",
 		"Messages sent while I work join the running turn at its next step; one sent while I write the answer comes next.",

@@ -283,6 +283,23 @@ export const TidyDefault = defineDoc<{ tidy?: Partial<Tidy> }>({
 });
 
 /**
+ * The model a new chat or topic starts with (`/model default`): the bot's model and effort, and direct mode's Claude
+ * Code model, effort and rc, or no direct mode. It takes the place of the chat's own choice that a new topic takes.
+ */
+export type ModelStart = {
+	model: string;
+	effort: ModelThinkingLevel;
+	direct?: Pick<DirectMode, "model" | "effort" | "rc">;
+};
+export const ModelDefault = defineDoc<{ start?: ModelStart }>({
+	kind: "tg.model-default",
+	version: 1,
+	checkpointWhen: () => false,
+	scope: "session",
+	initial: () => ({}),
+});
+
+/**
  * How often each model (`m:<provider/model>`) and preset (`p:<name>`) was chosen, in all chats: the model panel and
  * the command menu list the most used first.
  */

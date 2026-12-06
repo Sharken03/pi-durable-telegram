@@ -134,7 +134,7 @@ function whoRow(direct: boolean): InlineButton[] {
 }
 
 /** `deepseek-flash · low · fast`: the bot's model, its effort when it has levels, and the preset. */
-function botLine(catalog: Catalog, active: Choice, model: ModelChoice): string {
+export function botLine(catalog: Catalog, active: Choice, model: ModelChoice): string {
 	const preset = presetFor(catalog, active);
 	return [active.modelId, ...(model.efforts.length > 0 ? [active.effort] : []), ...(preset ? [preset.name] : [])].join(
 		" · ",
@@ -142,7 +142,7 @@ function botLine(catalog: Catalog, active: Choice, model: ModelChoice): string {
 }
 
 /** `📱 Claude Code · opus · high · rc`. */
-function directLine(direct: DirectMode): string {
+export function directLine(direct: DirectMode): string {
 	const name = direct.model.split("/").slice(1).join("/") || direct.model;
 	return ["📱 Claude Code", name, direct.effort ?? "default effort", ...(direct.rc === true ? ["rc"] : [])].join(" · ");
 }

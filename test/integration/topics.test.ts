@@ -467,6 +467,39 @@ test("a new topic takes the chat's /direct choice, but not its Claude Code sessi
 	assert.equal(settings?.pausedDirect, undefined);
 });
 
+test("/model default: a new topic starts with that topic's model and direct mode, not the chat's", async () => {
+	const { t, port } = await setup(newFaux());
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/verbose off"));
+	const root = await conversation(t);
+	await root.commit(async (tx) => {
+		(await tx.doc(ChatSettings, root.id)).direct = { model: "claude/sonnet" };
+	}, BG);
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 2, "/verbose on"), A));
+	const chosen = await conversation(t, A);
+	await chosen.commit(async (tx) => {
+		(await tx.doc(ChatSettings, chosen.id)).direct = { model: "claude/opus", effort: "high", rc: true, worker: "w1" };
+	}, BG);
+	const agent = await chosen.agent(BG);
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 3, "/model default"), A));
+	await waitFor(() => textsIn(port, A).some((text) => text.startsWith("New chats and topics start with: 📱 Claude Code · opus · high · rc.")), {
+		what: "the reply",
+	});
+	const C = A + B + 1;
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 4, "/verbose"), C));
+	await waitFor(() => textsIn(port, C).length > 0, { what: "the new topic's reply" });
+	const started = await t.agent.harness.snapshot(ChatSettings, (await conversation(t, C)).id, BG);
+	assert.deepEqual(started?.direct, { model: "claude/opus", effort: "high", rc: true });
+	assert.equal(started?.model, `${agent.model?.provider}/${agent.model?.modelId}`);
+	assert.equal(started?.verbose, "off", "the chat's other choices still hold");
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 5, "/model default off"), A));
+	await waitFor(() => textsIn(port, A).some((text) => text.startsWith("No default model now")), { what: "the off reply" });
+	const D = C + 1;
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 6, "/verbose"), D));
+	await waitFor(() => textsIn(port, D).length > 0, { what: "the next topic's reply" });
+	const after = await t.agent.harness.snapshot(ChatSettings, (await conversation(t, D)).id, BG);
+	assert.deepEqual(after?.direct, { model: "claude/sonnet" }, "without a default a topic takes the chat's choice");
+});
+
 test("the /model panel in a topic goes to that topic", async () => {
 	const { t, port } = await setup(newFaux());
 	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 1, "/model"), A));

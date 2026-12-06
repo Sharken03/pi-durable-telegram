@@ -295,6 +295,7 @@ test("T-fatal-poison: a poisoned session is fatal for the service", async () => 
 		commit: async () => {
 			throw poisoned;
 		},
+		snapshot: async () => undefined,
 	} as unknown as Harness;
 	const fatal: string[] = [];
 	const rt = {
