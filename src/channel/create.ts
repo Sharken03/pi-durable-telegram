@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { BACKGROUND_CONTEXT as BG, type Context, withAbortSignal } from "@earendil-works/chord/context";
 import type { Models, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { Extension, Harness, ModelRef } from "@earendil-works/pi-durable";
@@ -17,6 +18,7 @@ import { DOWNLOAD_LIMIT_BYTES } from "../telegram/download.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
 import { createGrammyPort } from "../telegram/grammy-port.ts";
 import { withoutTyping } from "../telegram/quiet-typing.ts";
+import { RICH_REJECTED_FILE, richRejectLog } from "../telegram/rich-log.ts";
 import { tracePort } from "../telegram/trace.ts";
 import type { TelegramPort } from "../telegram/port.ts";
 import { createRetryTransformer } from "../telegram/retry.ts";
@@ -138,7 +140,9 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 	const bot = new Bot(options.botToken, { client: { apiRoot, timeoutSeconds: 75 } });
 	bot.api.config.use(createRetryTransformer());
 	const base = options.port ?? createGrammyPort({ token: options.botToken, apiRoot, api: bot.api });
-	const port = tracePort(options.typing === false ? withoutTyping(base) : base, log);
+	const traced = tracePort(options.typing === false ? withoutTyping(base) : base, log);
+	// The journal is not always readable on the host: refused rich messages also go to a file in the data directory.
+	const port = options.dataDir === undefined ? traced : richRejectLog(traced, join(options.dataDir, RICH_REJECTED_FILE), log);
 	const fallback = { ...options.model, effort: options.thinkingLevel };
 	const catalog =
 		options.catalog ?? defaultCatalog(fallback, options.models?.getModel(fallback.provider, fallback.modelId));
