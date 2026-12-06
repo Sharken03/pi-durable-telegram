@@ -220,16 +220,25 @@ export type PausedDirect = DirectMode & {
 	/** The bot's model has read the last direct turns. */
 	handedBack?: boolean;
 };
-export type ChatView = { verbose: Verbose; reasoning: boolean };
-export const DEFAULT_VIEW: ChatView = { verbose: "on", reasoning: false };
+/**
+ * What `/tidy` keeps out of a long topic: `status` deletes a direct turn's progress message once its answer is there
+ * (the answer's footer holds the same facts); `fold` shows a long answer's start and folds the rest; `notes` deletes
+ * the direct topic's passing notices (account moves, steer) when the next answer comes.
+ */
+export type Tidy = { status: boolean; fold: boolean; notes: boolean };
+export const TIDY_KEYS: readonly (keyof Tidy)[] = ["status", "fold", "notes"];
+export type ChatView = { verbose: Verbose; reasoning: boolean; tidy: Tidy };
+export const DEFAULT_VIEW: ChatView = { verbose: "on", reasoning: false, tidy: { status: true, fold: true, notes: true } };
 
 /**
- * Per-chat settings: output (/verbose, /reasoning; absent fields take `DEFAULT_VIEW`) and the model and effort level
+ * Per-chat settings: output (/verbose, /reasoning, /tidy; absent fields take `DEFAULT_VIEW`) and the model and effort level
  * the user chose (/model, /think, a preset; absent: the configured default).
  */
 export type StoredSettings = {
 	verbose?: Verbose;
 	reasoning?: boolean;
+	/** `/tidy`; an absent key takes `DEFAULT_VIEW.tidy`. */
+	tidy?: Partial<Tidy>;
 	model?: string;
 	effort?: ModelThinkingLevel;
 	/** The directory this chat works in on the phone (`/project`): a path inside the phone's projects root. */
@@ -257,6 +266,7 @@ export function viewOf(settings: StoredSettings | null | undefined): ChatView {
 	return {
 		verbose: settings?.verbose ?? DEFAULT_VIEW.verbose,
 		reasoning: settings?.reasoning ?? DEFAULT_VIEW.reasoning,
+		tidy: { ...DEFAULT_VIEW.tidy, ...settings?.tidy },
 	};
 }
 

@@ -268,20 +268,21 @@ test("final answer: answer, changes, footer and steps in this order; HTML gets t
 	assert.deepEqual(withRow.documents, [], "no .diff document goes out by itself");
 });
 
-test("long answer: the start cut at a paragraph outside code, a note and the buttons; the whole text as answer.md", () => {
+test("long answer: with fold, the start cut at a paragraph outside code, the rest in a fold, the buttons under it", () => {
 	const paragraphs = Array.from({ length: 40 }, (_, i) => `Paragraph ${i} ${"word ".repeat(20)}`.trim());
 	const buttons = '<tg-button-row><tg-button type="callback_data" data="yes">Yes</tg-button></tg-button-row>';
 	const answer = `${paragraphs.join("\n\n")}\n\n${buttons}`;
-	const long = longAnswer(answer);
-	assert.ok(answer.length > 4000);
-	assert.equal(long.document?.name, "answer.md");
-	assert.equal(long.document?.text, answer);
-	const [start, ...rest] = long.text.split("\n\n_… the full answer is in answer.md_\n\n");
-	assert.ok((start?.length ?? 0) <= 1500 && start?.endsWith("word"), "cut at the end of a paragraph");
-	assert.deepEqual(rest, [buttons]);
-	const code = `\`\`\`\n${"x\n".repeat(3000)}\`\`\`\n\nafter`;
-	assert.match(longAnswer(code).text, /^```\n(x\n)+```\n\n_… the full/, "an open fence is closed");
-	assert.deepEqual(longAnswer("short"), { text: "short" });
+	const folded = longAnswer(answer, true);
+	const [start = "", rest = ""] = folded.split("\n\n<details><summary>More · ");
+	assert.ok(start.length <= 600 && start.endsWith("word"), "cut at the end of a paragraph");
+	assert.ok(rest.startsWith(`${(paragraphs.length - start.split("\n\n").length) * 22} words</summary>\n\nParagraph`));
+	assert.ok(folded.endsWith(`</details>\n\n${buttons}`), "the buttons stay outside the fold");
+	assert.equal(longAnswer(answer, false), answer, "fold off: the whole answer");
+	assert.equal(longAnswer("short", true), "short");
+	const code = `\`\`\`\n${"x\n\n".repeat(800)}\`\`\``;
+	assert.equal(longAnswer(code, true), code, "no paragraph outside code: kept whole");
+	const nested = `${paragraphs.join("\n\n")}\n\n<details><summary>Inner</summary>\n\nx\n\n</details>`;
+	assert.equal(longAnswer(nested, true), nested, "no fold inside a fold");
 });
 
 test("folds: flattened for HTML; left out of the context line with the footer", () => {

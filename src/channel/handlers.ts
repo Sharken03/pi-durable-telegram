@@ -33,7 +33,7 @@ import { runPlugins } from "./commands/plugins.ts";
 import { runProject } from "./commands/project.ts";
 import { runNotes } from "./commands/notes.ts";
 import { runReminders } from "./commands/reminders.ts";
-import { runDirect, runReasoning, runVerbose, runVoice } from "./commands/settings.ts";
+import { runDirect, runReasoning, runTidy, runVerbose, runVoice } from "./commands/settings.ts";
 import { runHelp } from "./commands/start-help.ts";
 import { runStatus } from "./commands/status.ts";
 import { runStop } from "./commands/stop.ts";
@@ -177,6 +177,8 @@ async function runCommand(scope: MessageScope, typed: string, args: string): Pro
 			return runDirect(scope, args);
 		case "reasoning":
 			return runReasoning(scope, args);
+		case "tidy":
+			return runTidy(scope, args);
 		case "model":
 			return runModel(scope, args);
 		case "think":

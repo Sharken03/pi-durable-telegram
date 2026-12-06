@@ -55,7 +55,6 @@ export async function postAnswer(
 	rich: boolean,
 	chat: { chatId: number; threadId?: number },
 	markdown: string,
-	document?: { readonly name: string; readonly text: string },
 ): Promise<void> {
 	const where = chat.threadId === undefined ? {} : { threadId: chat.threadId };
 	if (rich) {
@@ -67,7 +66,6 @@ export async function postAnswer(
 			}
 		}
 	} else await sendHtml(port, chat.chatId, markdown, where);
-	if (document !== undefined) await port.sendTextDocument(chat.chatId, document.name, document.text, where);
 }
 
 async function sendHtml(port: TelegramPort, chatId: number, markdown: string, where: { threadId?: number }): Promise<void> {

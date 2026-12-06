@@ -160,6 +160,11 @@ async function setup(
 
 const toolResult = (port: FakeTelegram): string => port.textsIn(CHAT).join("\n");
 
+/** Every text the bot sent to CHAT, also of messages deleted since (/tidy notes deletes passing notices). */
+function sentIn(port: FakeTelegram): string[] {
+	return port.calls.filter((call) => call.method === "sendMessage" && call.chatId === CHAT).map((call) => call.text ?? "");
+}
+
 test("start_worker starts on the phone and the result lands in the chat by itself", async () => {
 	const fake = await fakeHomeAgent();
 	cleanups.push(() => fake.close());
@@ -973,6 +978,44 @@ test("direct in a rich chat: a silent progress message with this turn's steps, t
 	assert.equal(fake.calls.find((call) => call.name === "agent_result")?.args.last_only, true);
 });
 
+test("direct /tidy: an answer deletes its progress message and the passing notices; status off keeps the message", async () => {
+	let active = true;
+	let sends = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: () => ({ id: "w1", cwd: "/c", model: "claude/opus", status: "running" }),
+			agent_status: (args) => ({ id: args.worker_id, status: active ? "running" : "idle", turn_active: active, model: "claude/opus" }),
+			worker_progress: () => ({ progress: ["Read: src/a.ts"], turn_events: 1, partial: "" }),
+			send_to_agent: () => ({ id: "w1", status: "running", delivery: sends++ === 0 ? "steer" : "next_turn" }),
+			agent_result: () => "<worker_log>\nSvaret er 42\n</worker_log>",
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake, 0, { TELEGRAM_RICH: "auto" });
+	const progress = () => port.textsIn(CHAT).filter((text) => text.includes("w1 ·"));
+	const answers = () => port.textsIn(CHAT).filter((text) => text.includes("Svaret er 42"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "første"));
+	await waitFor(() => progress().length === 1, { what: "the progress message" });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "kun dansk"));
+	await waitFor(() => port.textsIn(CHAT).includes("↪ Added to the running turn."), { what: "the steer note" });
+	active = false;
+	await waitFor(() => answers().length === 1, { what: "the first answer" });
+	await waitFor(() => progress().length === 0, { what: "the progress message deleted" });
+	assert.ok(!port.textsIn(CHAT).includes("↪ Added to the running turn."), "the steer note is deleted");
+
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/tidy status off"));
+	await waitFor(() => port.textsIn(CHAT).includes("Tidy: status off · fold on · notes on."), { what: "the /tidy reply" });
+	active = true;
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 5, "anden"));
+	await waitFor(() => progress().length === 1, { what: "the second progress message" });
+	active = false;
+	await waitFor(() => answers().length === 2, { what: "the second answer" });
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	assert.equal(progress().length, 1, "with status off the progress message stays");
+});
+
 test("direct: TELEGRAM_TYPING=off keeps the progress message and sends no typing", async () => {
 	const fake = await fakeHomeAgent({
 		answers: {
@@ -1052,7 +1095,7 @@ test("direct: a used-up Claude account hands the turn to the other account with 
 		resume_session: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0",
 	});
 	assert.ok(
-		port.textsIn(CHAT).some((text) => text.startsWith("↪ Claude account 1 is used up") && text.includes("account 2")),
+		sentIn(port).some((text) => text.startsWith("↪ Claude account 1 is used up") && text.includes("account 2")),
 		"a note says which account takes over",
 	);
 	assert.ok(!port.textsIn(CHAT).some((text) => text.includes("hit your usage limit · resets 3pm\n")), "the refusal is not posted as an answer");
@@ -1080,7 +1123,7 @@ test("direct fallback: a topic with a level hands it to the stand-in from the fi
 	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Hej fra agy")), { what: "the stand-in's answer" });
 	const auto = fake.calls.find((call) => call.name === "start_agent" && call.args.model === "auto");
 	assert.equal(auto?.args.effort, "high", "the level reaches the phone's order");
-	assert.ok(port.textsIn(CHAT).some((text) => text.includes("↪ No Claude account has room. agy/gemini-4-hydrogen-high answers")));
+	assert.ok(sentIn(port).some((text) => text.includes("↪ No Claude account has room. agy/gemini-4-hydrogen-high answers")));
 });
 
 test("direct fallback: a stand-in that cannot run the turn hands it to the next model, once", async () => {
@@ -1124,8 +1167,9 @@ test("direct fallback: a stand-in that cannot run the turn hands it to the next 
 	assert.equal(auto.length, 2, "the order was asked once more");
 	assert.deepEqual(auto[1]?.args.avoid_models, ["agy/gemini-4-hydrogen-high"], "the model that just died is left out");
 	assert.equal(auto[1]?.args.effort, "high", "the topic's level follows the turn");
-	assert.ok(has("agy/gemini-4-hydrogen-high could not run the turn"), "the chat is told what happened");
-	assert.ok(has("deepseek/deepseek-flash answers instead"), "and which model took the turn");
+	const sent = (part: string) => sentIn(port).some((text) => text.includes(part));
+	assert.ok(sent("agy/gemini-4-hydrogen-high could not run the turn"), "the chat is told what happened");
+	assert.ok(sent("deepseek/deepseek-flash answers instead"), "and which model took the turn");
 	assert.equal(starts, 3, "Claude, agy, then DeepSeek: no third hop");
 });
 
@@ -1238,7 +1282,7 @@ test("direct fallback: with no Claude account with room the next free model answ
 	claudeAnswer = "You've hit your usage limit · resets 3pm";
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "anden"));
 	await waitFor(() => has("DeepSeek 1"), { what: "the stand-in's answer" });
-	assert.ok(has("and no Claude account has room. deepseek/deepseek-flash answers until one has"));
+	assert.ok(sentIn(port).some((text) => text.includes("and no Claude account has room. deepseek/deepseek-flash answers until one has")));
 	const auto = fake.calls.find((call) => call.name === "start_agent" && call.args.model === "auto");
 	const task = String(auto?.args.task);
 	assert.match(task, /^\[New session for this topic\. No Claude account has room now/);
@@ -1268,7 +1312,7 @@ test("direct fallback: with no Claude account with room the next free model answ
 	claudeAnswer = "Claude igen";
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 5, "fjerde"));
 	await waitFor(() => has("Claude igen"), { what: "Claude's answer after the stand-in" });
-	assert.ok(has("↪ Claude has room again: back in the Claude session."));
+	assert.ok(sentIn(port).includes("↪ Claude has room again: back in the Claude session."));
 	const back = fake.calls.filter((call) => call.name === "start_agent" && call.args.model === "claude/opus").at(-1);
 	assert.equal(back?.args.resume_session, SESSION);
 	const missed = String(back?.args.task);
@@ -1430,7 +1474,11 @@ test("direct rotation: a gone worker goes on on its own account; with no room th
 	);
 	assert.ok(String(fresh?.task).endsWith("\nanden"));
 	assert.ok(
-		has("🔄 New Claude Code session: the old one's account has no room, and the other account would read its whole context again."),
+		sentIn(port).some((text) =>
+			text.includes(
+				"🔄 New Claude Code session: the old one's account has no room, and the other account would read its whole context again.",
+			),
+		),
 	);
 	const moved = await waitFor(async () => {
 		const now = await direct();
@@ -1451,7 +1499,7 @@ test("direct rotation: a gone worker goes on on its own account; with no room th
 		{ task: "tredje", avoid: undefined, resume: NEW },
 	);
 	assert.equal(fake.calls.filter((call) => call.name === "put_project_file").length, 1, "no seed for the small session");
-	assert.equal(port.textsIn(CHAT).filter((text) => text.startsWith("🔄")).length, 1);
+	assert.equal(sentIn(port).filter((text) => text.startsWith("🔄")).length, 1);
 });
 
 test("direct rc: after an answer the session moves to the Claude app, and the next message brings it back", async () => {

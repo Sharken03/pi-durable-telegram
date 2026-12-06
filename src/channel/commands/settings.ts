@@ -10,6 +10,8 @@ import {
 	isDirectEffort,
 	type PausedDirect,
 	type StoredSettings,
+	TIDY_KEYS,
+	type Tidy,
 	VERBOSE_LEVELS,
 	VOICE_LANGUAGES,
 	type Verbose,
@@ -87,6 +89,43 @@ export async function runReasoning(scope: MessageScope, args: string): Promise<v
 		doc.reasoning = wanted === "show";
 	});
 	await reply(scope, `Reasoning: ${wanted}.`);
+}
+
+const TIDY_HELP =
+	"status: delete Claude Code's progress message when its answer is there; fold: show a long answer's start and " +
+	"fold the rest; notes: delete passing notices (account moves, steer) when the next answer comes";
+
+/** `status on · fold on · notes off`. */
+function tidyLine(tidy: Tidy): string {
+	return TIDY_KEYS.map((key) => `${key} ${tidy[key] ? "on" : "off"}`).join(" · ");
+}
+
+/**
+ * /tidy [status|fold|notes|all on|off]: what this topic keeps out of the chat, or show it. `all` sets the three at
+ * once; every key is on by default.
+ */
+export async function runTidy(scope: MessageScope, args: string): Promise<void> {
+	if (!(await recordKey(scope.conversation, scope.key, BG, scope.updateId))) return;
+	const words = args.trim().toLowerCase().split(/\s+/).filter(Boolean);
+	if (words.length === 0) {
+		const current = viewOf(await stored(scope)).tidy;
+		await reply(scope, `Tidy: ${tidyLine(current)}. Use /tidy status|fold|notes|all on|off (${TIDY_HELP}).`);
+		return;
+	}
+	const [key = "", value = ""] = words;
+	const keys = key === "all" ? TIDY_KEYS : TIDY_KEYS.filter((each) => each === key);
+	if (words.length !== 2 || keys.length === 0 || (value !== "on" && value !== "off")) {
+		await reply(scope, `Unknown choice "${args.trim().slice(0, 30)}". Use /tidy status|fold|notes|all on|off.`);
+		return;
+	}
+	let next = viewOf(undefined).tidy;
+	await save(scope, (doc) => {
+		const tidy = { ...doc.tidy };
+		for (const each of keys) tidy[each] = value === "on";
+		doc.tidy = tidy;
+		next = viewOf(doc).tidy;
+	});
+	await reply(scope, `Tidy: ${tidyLine(next)}.`);
 }
 
 const VOICE_HELP = "da: Danish; da-en: Danish or English, detected per message; en: English";

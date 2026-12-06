@@ -13,6 +13,7 @@ import { sendLag } from "../telegram/trace.ts";
 import { talkSince, withBack, withCarry, withNotes } from "./direct-carry.ts";
 import { ChatInfo, ChatSettings, type DirectMode } from "./docs.ts";
 import { recordIn } from "./intake.ts";
+import { keepNotice } from "./notices.ts";
 import { Memory, memoryLines } from "./memory.ts";
 import { Notes, notesLines } from "./notes.ts";
 import { STAND_IN, type Seed, type SeedSource, seeded, seedFor, withSeed, writeSeed } from "./seed.ts";
@@ -268,13 +269,15 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 		}
 	}
 
-	async function tell(input: DirectInput, text: string): Promise<void> {
+	/** Send a notice to the topic; a `passing` one goes when the next answer comes, with /tidy notes on. */
+	async function tell(input: DirectInput, text: string, passing = false): Promise<void> {
 		try {
-			await deps.port().sendMessage(input.chatId, text, {
+			const id = await deps.port().sendMessage(input.chatId, text, {
 				replyTo: input.messageId,
 				silent: true,
 				...(input.threadId === undefined ? {} : { threadId: input.threadId }),
 			});
+			if (passing) keepNotice(input.chatId, input.threadId, id);
 		} catch (error) {
 			deps.log.warn("direct_notice_failed", { chat: input.chatId, ...telegramErrorSummary(error) });
 		}
@@ -393,6 +396,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 								input,
 								"🔄 New Claude Code session: the old one's account has no room, and the other account would read " +
 									`its whole context again. ${FROM_SEED}`,
+								true,
 							);
 						}
 						if (typeof done.fallback === "string") {
@@ -401,13 +405,14 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 								input,
 								`↪ No Claude account has room. ${done.fallback} answers until one has; ` +
 									"it read the topic's memory and last turns.",
+								true,
 							);
 						} else if (done.fallback === null) {
 							deps.log.info("direct_fallback_back", { chat: input.chatId, model: done.model });
-							await tell(input, "↪ Claude has room again: back in the Claude session.");
+							await tell(input, "↪ Claude has room again: back in the Claude session.", true);
 						}
 						const note = DELIVERY_NOTES[done.delivery ?? ""];
-						if (note !== undefined) await tell(input, note);
+						if (note !== undefined) await tell(input, note, true);
 					} catch (error) {
 						const reason = error instanceof Error ? error.message : errorSummary(error);
 						deps.log.warn("direct_send_failed", { chat: input.chatId, error: reason.slice(0, 300) });

@@ -12,9 +12,12 @@ import { type Step, stepsOf, type Trace } from "./trace.ts";
 
 /** Lines a draft shows (calls and the agent's texts between them); older ones are counted in one "+N earlier" line. */
 export const DRAFT_LINES = 8;
-/** An answer longer than this goes out as answer.md, after its start in the message. */
-export const LONG_ANSWER_CHARS = 4000;
-const START_MAX = 1500;
+/** With /tidy fold on, an answer of at least this many characters shows its start and folds the rest. */
+export const FOLD_FROM = 1200;
+/** The visible start of a folded answer is at most this many characters. */
+const FOLD_START_MAX = 600;
+/** A longer answer is not folded: one fold must fit in one rich message (`RICH_LIMITS`). */
+const FOLD_MAX = 25_000;
 const REASONING_MAX = 4000;
 const STEPS_MAX = 10_000;
 const CHANGES_MAX = 10_000;
@@ -30,7 +33,7 @@ const MINUS = "−";
 const ROW = /<tg-button-row\b[^>]*>[\s\S]*?<\/tg-button-row>/gi;
 
 export type OutDocument = { readonly name: string; readonly text: string };
-/** The final message, the documents after it (answer.md), and the diffs its Full diff buttons send. */
+/** The final message, the documents after it, and the diffs its Full diff buttons send. */
 export type Composed = { readonly markdown: string; readonly documents: OutDocument[]; readonly diffs: DiffFile[] };
 
 /**
@@ -558,35 +561,38 @@ function elapsed(ms: number): string {
 }
 
 /**
- * The start of a long answer, cut at a paragraph outside code and folds (else at a line) and at most `START_MAX`
- * characters, with the answer's button rows; the whole answer goes out as answer.md. A short answer is kept as is.
+ * A long answer with `folds` (/tidy fold on): its start, cut at a paragraph outside code and folds and at most
+ * `FOLD_START_MAX` characters, then the rest in a fold and the rest's button rows under it, so a long topic scrolls past
+ * a few lines per answer. Kept whole: a short answer, one with no paragraph to cut at, one whose rest holds a fold
+ * (not every client shows a fold inside a fold), and one too long for one rich message (it is split into messages).
  */
-export function longAnswer(answer: string): { text: string; document?: OutDocument } {
-	if (answer.length <= LONG_ANSWER_CHARS) return { text: answer };
-	const start = closeOpenFence(answerStart(answer)).trim();
-	const rows = [...answer.matchAll(ROW)].map((match) => match[0]);
-	const text = [start, "_… the full answer is in answer.md_", ...rows].join("\n\n");
-	return { text, document: { name: "answer.md", text: answer } };
+export function longAnswer(answer: string, folds: boolean): string {
+	if (!folds || answer.length < FOLD_FROM || answer.length > FOLD_MAX) return answer;
+	const cut = paragraphCut(answer, FOLD_START_MAX);
+	if (cut === undefined) return answer;
+	const after = answer.slice(cut);
+	const rows = [...after.matchAll(ROW)].map((match) => match[0]);
+	const rest = after.replace(ROW, "").trim();
+	if (rest === "" || /<details\b/i.test(rest)) return answer;
+	const words = rest.split(/\s+/).length;
+	return [answer.slice(0, cut).trim(), fold(`More · ${words} words`, rest), ...rows].join("\n\n");
 }
 
-function answerStart(text: string): string {
+/** The offset of the last blank line outside code, folds and button rows within `max` characters; none: undefined. */
+function paragraphCut(text: string, max: number): number | undefined {
 	let fence: FenceOpener | undefined;
 	let depth = 0;
 	let offset = 0;
-	let paragraph = 0;
-	let line = 0;
+	let paragraph: number | undefined;
 	for (const each of text.split("\n")) {
 		const end = offset + each.length;
-		if (end > START_MAX) break;
-		if (fence === undefined && depth === 0 && each.trim() === "") paragraph = offset;
+		if (end > max) break;
+		if (fence === undefined && depth === 0 && each.trim() === "" && text.slice(0, offset).trim() !== "") paragraph = offset;
 		if (fence === undefined) depth = Math.max(0, depth + tagBalance(each));
 		fence = fence === undefined ? parseFenceOpener(each) : closesFence(each, fence) ? undefined : fence;
-		// Without a paragraph, any line outside folds and button rows ends the start; an open fence is closed later.
-		if (depth === 0) line = end;
 		offset = end + 1;
 	}
-	const cut = paragraph > 0 ? paragraph : line > 0 ? line : codePointCut(text, START_MAX);
-	return text.slice(0, cut);
+	return paragraph;
 }
 
 function tagBalance(line: string): number {
@@ -617,33 +623,30 @@ export type ComposeInput = {
 	/** The context limit for the footer's percentage. */
 	readonly limit: number | undefined;
 	/**
-	 * Rich messages get folds, the footer and the answer.md cut. HTML gets the whole answer only, split into messages
-	 * as before: HTML has no folds.
+	 * Rich messages get folds (a long answer's rest too, with /tidy fold on) and the footer. HTML gets the whole
+	 * answer only, split into messages: HTML has no folds.
 	 */
 	readonly rich: boolean;
 };
 
 /**
- * The final message: reasoning fold (when shown), answer, changes fold, Full diff buttons, footer and steps fold; plus
- * answer.md for a long answer.
+ * The final message: reasoning fold (when shown), answer, changes fold, Full diff buttons, footer and steps fold.
  */
 export function composeAnswer(input: ComposeInput): Composed {
 	const { trace, view } = input;
 	if (!input.rich) return { markdown: input.answer ?? "", documents: [], diffs: [] };
-	const long = input.answer === undefined ? undefined : longAnswer(input.answer);
-	const documents: OutDocument[] = long?.document === undefined ? [] : [long.document];
 	// Verbose off is the answer and the footer only: no steps, no changes.
 	const changes: Changes = view.verbose === "off" ? { diffs: [] } : changesFold(trace);
 	const parts = [
 		view.reasoning ? reasoningFold(trace) : undefined,
-		long?.text,
+		input.answer === undefined ? undefined : longAnswer(input.answer, view.tidy.fold),
 		changes.markdown,
 		changes.row,
 		footerLine(trace, input.limit, loneStep(trace, view.verbose)),
 		// Last, so an open list ends the message and needs no scroll back past it.
 		stepsFold(trace, view.verbose),
 	];
-	return { markdown: join(parts), documents, diffs: changes.diffs };
+	return { markdown: join(parts), documents: [], diffs: changes.diffs };
 }
 
 function join(parts: readonly (string | undefined)[]): string {

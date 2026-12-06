@@ -2,7 +2,6 @@ import type { ChatView } from "../../channel/docs.ts";
 import {
 	longAnswer,
 	loneStep,
-	type OutDocument,
 	reasoningFold,
 	stepsFold,
 } from "../../delivery/run-view.ts";
@@ -84,23 +83,22 @@ export function directFooter(turn: DirectTurn, tool?: string): string | undefine
 
 /**
  * The final message of a direct turn, as the bot's own answers: the reasoning fold (with /reasoning on), the answer,
- * the footer and the steps fold; a long answer is cut and goes out whole as answer.md. HTML gets the answer and the
- * footer only: it has no folds.
+ * the footer and the steps fold; with /tidy fold on, a long answer folds its rest. HTML gets the answer and the footer
+ * only: it has no folds.
  */
-export function directFinal(turn: DirectTurn, view: ChatView, rich: boolean): { markdown: string; document?: OutDocument } {
+export function directFinal(turn: DirectTurn, view: ChatView, rich: boolean): { markdown: string } {
 	const trace = traceOfLines(turn.lines);
 	// Texts after the last call are the answer itself; the steps fold keeps the texts between calls.
 	while (trace.items.at(-1)?.kind === "text") trace.items.pop();
 	const body = turn.answer.trim() === "" && turn.problem === undefined ? "(empty answer)" : turn.answer.trim();
-	const long = rich ? longAnswer(body) : { text: body };
 	const parts = [
 		turn.problem,
 		rich && view.reasoning ? reasoningFold(trace) : undefined,
-		long.text,
+		rich ? longAnswer(body, view.tidy.fold) : body,
 		directFooter(turn, rich ? loneStep(trace, view.verbose) : undefined),
 		// Last, so an open list ends the message and needs no scroll back past it.
 		rich ? stepsFold(trace, view.verbose) : undefined,
 	];
 	const markdown = parts.filter((part): part is string => part !== undefined && part.trim() !== "").join("\n\n");
-	return { markdown, ...(long.document === undefined ? {} : { document: long.document }) };
+	return { markdown };
 }

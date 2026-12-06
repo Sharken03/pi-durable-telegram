@@ -155,21 +155,16 @@ test("T-reasoning: hidden by default; /reasoning show puts a fold above the answ
 	assert.match(shown.text, /^<details><summary>Reasoning<\/summary>\n\nI weigh the options\.\n\n<\/details>\n\nAnswer\./);
 });
 
-test("T-answer-md: a long answer sends its start and the whole text as answer.md, without a second model call", async () => {
+test("T-answer-fold: a long answer shows its start and folds the rest in one message, with no answer.md", async () => {
 	const paragraphs = Array.from({ length: 60 }, (_, i) => `Paragraph ${i}: ${"text ".repeat(15)}`.trim());
 	const long = paragraphs.join("\n\n");
 	const faux = newFaux();
 	faux.setResponses([fauxAssistantMessage(long)]);
 	const { t, port } = await setup(faux);
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "write a lot"));
-	const document = await waitFor(() => port.documentsIn(CHAT)[0], { what: "answer.md" });
-	const start = replyTo(port, 1);
-	assert.ok(start !== undefined);
-	assert.match(start.text, /^Paragraph 0: [\s\S]*\n\n_… the full answer is in answer\.md_\n\n_faux-1 · /);
-	assert.ok(start.text.length < 2000);
-	assert.equal(document.fileName, "answer.md");
-	assert.equal(document.content, long);
-	assert.equal(document.silent, true, "the document after the answer is silent");
+	const shown = await waitFor(() => replyTo(port, 1), { what: "the answer" });
+	assert.match(shown.text, /^Paragraph 0: [\s\S]*\n\n<details><summary>More · \d+ words<\/summary>\n\nParagraph \d+: [\s\S]*Paragraph 59: [\s\S]*<\/details>\n\n_faux-1 · /);
+	assert.deepEqual(port.documentsIn(CHAT), []);
 	assert.equal(faux.state.callCount, 1);
 });
 

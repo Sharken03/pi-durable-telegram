@@ -5,6 +5,7 @@ import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, viewOf } fr
 import { admitIn } from "../../channel/intake.ts";
 import { Memory, type MemoryTask, queueMemory } from "../../channel/memory.ts";
 import { Notes, notesLines } from "../../channel/notes.ts";
+import { keepNotice, takeNotices } from "../../channel/notices.ts";
 import { STAND_IN, seeded } from "../../channel/seed.ts";
 import { normalizeTopicName } from "../../channel/topic-names.ts";
 import { recordTurn, toolLines } from "../../channel/turns.ts";
@@ -571,7 +572,11 @@ export function createWorkerTask(deps: {
 		};
 		const moved = await otherAccount(entry, status, unframe(log), fallback);
 		if (moved !== undefined && "id" in moved) {
-			await deps.port().sendMessage(state.chat.chatId, moved.note, { silent: true, ...where }).catch(() => undefined);
+			const id = await deps
+				.port()
+				.sendMessage(state.chat.chatId, moved.note, { silent: true, ...where })
+				.catch(() => undefined);
+			if (id !== undefined) keepNotice(state.chat.chatId, state.chat.threadId, id);
 			return {
 				moved: { id: moved.id, model: moved.model, ...(moved.retried === true ? { retried: true } : {}) },
 			};
@@ -580,7 +585,7 @@ export function createWorkerTask(deps: {
 		const renamed = takeRename(unframe(log));
 		const { answer, files } = takeFiles(renamed.answer);
 		const name = renamed.name;
-		const { markdown, document } = directFinal(
+		const { markdown } = directFinal(
 			{
 				answer,
 				lines: turn.lines,
@@ -599,13 +604,35 @@ export function createWorkerTask(deps: {
 			rich,
 		);
 		try {
-			await postAnswer(deps.port(), rich, state.chat, markdown, document);
+			await postAnswer(deps.port(), rich, state.chat, markdown);
 		} catch (error) {
 			deps.log.warn("direct_answer_failed", { worker, ...telegramErrorSummary(error) });
 		}
 		await sendPhoneFiles(files, { client: phone, port: deps.port(), log: deps.log }, state.chat);
 		if (name !== undefined) await renameDirectTopic(runtime, state.chat, name);
 		return { answer, lines: turn.lines };
+	}
+
+	/**
+	 * After a direct turn's answer, or its move to another worker: delete its progress message with /tidy status on,
+	 * since the answer's footer holds the same facts. After an answer also the topic's passing notices, with /tidy
+	 * notes on; a move keeps them, as its own notice was just sent. A message already gone is fine. Never throws.
+	 */
+	async function tidyUp(state: State, view: ChatView, answered: boolean): Promise<void> {
+		const port = deps.port();
+		if (state.chat === undefined || port.deleteMessage === undefined) return;
+		const { chatId, threadId } = state.chat;
+		const notices = answered ? takeNotices(chatId, threadId) : [];
+		const gone = [
+			...(view.tidy.status && state.message !== undefined ? [state.message] : []),
+			...(view.tidy.notes ? notices : []),
+		];
+		for (const id of gone) {
+			await port.deleteMessage(chatId, id).catch((error: unknown) => {
+				if (classifyTelegramError(error).kind !== "message_gone")
+					deps.log.warn("direct_tidy_failed", { chat: chatId, ...telegramErrorSummary(error) });
+			});
+		}
 	}
 
 	/**
@@ -706,6 +733,7 @@ export function createWorkerTask(deps: {
 				if (entry?.direct === true) {
 					// A crash between the post and the commit posts the answer again on the rerun: twice, never lost.
 					const { moved, answer, lines } = await postDirect(state, runtime, task.input.worker, entry, status, view);
+					if (answer !== undefined || moved !== undefined) await tidyUp(state, view, answer !== undefined);
 					const session = typeof status?.session === "string" ? status.session : undefined;
 					const app = moved === undefined ? await toApp(state, runtime, task.input.worker, status, context) : undefined;
 					// Background jobs that will wake the worker: keep watching for the answer they bring.

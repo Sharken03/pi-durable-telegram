@@ -116,7 +116,7 @@ async function renderOutcome(job: Job, state: SendState): Promise<Piece[]> {
 }
 
 /**
- * The answer with its folds and footer as messages, then answer.md for a long answer. None when a `keepQuiet` hook
+ * The answer with its folds and footer as messages. None when a `keepQuiet` hook
  * keeps it unsent; rich mode applies `prepareAnswer` hooks to the answer text.
  */
 async function renderAnswer(job: Job, state: SendState, outcome: Extract<Outcome, { kind: "answer" }>): Promise<Piece[]> {

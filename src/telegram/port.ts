@@ -85,7 +85,7 @@ export interface TelegramPort {
 		signal?: AbortSignal,
 		threadId?: number,
 	): Promise<number>;
-	/** Send `text` as a UTF-8 file named `fileName` (an answer.md, a .diff), without writing it to disk. */
+	/** Send `text` as a UTF-8 file named `fileName` (a .diff), without writing it to disk. */
 	sendTextDocument(
 		chatId: number,
 		fileName: string,
