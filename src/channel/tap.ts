@@ -12,6 +12,7 @@ import { APPROVAL_KEY, ApprovalDecision, parseApprovalData } from "./approval.ts
 import { choiceNote, handlePanelTap, isPanelData } from "./commands/model.ts";
 import { FILES_DATA, handleFilesTap } from "./commands/files.ts";
 import { handleReminderTap, REMIND_CANCEL_DATA } from "./commands/reminders.ts";
+import { handleTidyTap, TIDY_DATA } from "./commands/settings.ts";
 import { runStop } from "./commands/stop.ts";
 import { Buttons, ChatInfo, Diffs, Retries, rememberButtons } from "./docs.ts";
 import { admit, admitIn } from "./intake.ts";
@@ -73,6 +74,7 @@ export async function handleTap(rt: ChannelRuntime, query: CallbackQuery): Promi
 			data: query.data,
 			...(threadId === undefined ? {} : { threadId }),
 		});
+	if (query.data.startsWith(TIDY_DATA)) return handleTidyTap(rt, conversation, { chatId, messageId, data: query.data });
 	if (query.data.startsWith(DIFF_DATA)) {
 		const which = query.data.slice(DIFF_DATA.length);
 		rt.track(sendDiff(rt, conversation, tap, which));

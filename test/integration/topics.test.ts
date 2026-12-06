@@ -401,6 +401,27 @@ test("/tidy holds in the chat, in every topic and in a new topic", async () => {
 	});
 });
 
+test("/tidy ui shows a button per setting; a tap turns it over in the whole chat and edits the message", async () => {
+	const { t, port } = await setup(newFaux());
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/tidy"));
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 1, "/tidy"), B));
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 2, "/tidy ui"), A));
+	const [id, panel] = await waitFor(
+		() => [...port.messages.entries()].find(([, message]) => message.text.startsWith("Tidy for every topic")),
+		{ what: "the panel" },
+	);
+	assert.deepEqual(
+		panel.buttons?.map((row) => row.map((button) => button.data)),
+		[["ork:tidy:status"], ["ork:tidy:fold"], ["ork:tidy:notes"]],
+	);
+	assert.ok(panel.buttons?.[1]?.[0]?.text.startsWith("✅ Fold"));
+	await t.agent.channel.handleUpdate(callbackUpdate(CHAT, id, "ork:tidy:fold", { threadId: A }));
+	await waitFor(() => port.messages.get(id)?.text.includes("fold off"), { what: "the edited panel" });
+	assert.ok(port.messages.get(id)?.buttons?.[1]?.[0]?.text.startsWith("⬜ Fold"));
+	for (const each of [await conversation(t), await conversation(t, A), await conversation(t, B)])
+		assert.equal(viewOf(await t.agent.harness.snapshot(ChatSettings, each.id, BG)).tidy.fold, false);
+});
+
 test("a new topic takes the chat's /direct choice, but not its Claude Code session", async () => {
 	const { t, port } = await setup(newFaux());
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/verbose off"));
