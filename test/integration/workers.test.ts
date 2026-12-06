@@ -7,6 +7,7 @@ import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
 import { ChatMap, ChatSettings, chatKey, TopicNames } from "../../src/channel/docs.ts";
 import { Notes } from "../../src/channel/notes.ts";
+import { PROJECT_RULES } from "../../src/channel/seed.ts";
 import { Memory } from "../../src/channel/memory.ts";
 import { type TurnData, TurnEntry } from "../../src/channel/turns.ts";
 import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpers/agent.ts";
@@ -608,7 +609,7 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("fra Opus")), { what: "the first answer" });
 	const start = fake.calls.find((call) => call.name === "start_agent");
 	assert.deepEqual(start?.args, {
-		task: "hvad koster en ovn?",
+		task: `hvad koster en ovn?\n\n${PROJECT_RULES}`,
 		cwd: "/phone/projekter/chats/telegram-main",
 		model: "claude/opus",
 		any_account: true,
@@ -890,7 +891,7 @@ test("direct: a file goes to the phone first, and the session is told where it i
 	assert.match(String(put?.args.path), /^\/phone\/projekter\/chats\/telegram-main\/inbox\/\d{4}-\d{2}-\d{2}\/7-tilbud\.pdf$/);
 	assert.equal(put?.args.content_base64, "AQID");
 	const task = String(fake.calls.find((call) => call.name === "start_agent")?.args.task);
-	assert.equal(task, `[attachment] document saved on the phone at ${String(put?.args.path)}`);
+	assert.equal(task, `[attachment] document saved on the phone at ${String(put?.args.path)}\n\n${PROJECT_RULES}`);
 });
 
 test("direct: /stop interrupts the turn and keeps the session; /new ends it and the next message starts a new one", async () => {
@@ -1192,6 +1193,8 @@ test("direct fallback: a topic with a level hands it to the stand-in from the fi
 	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Hej fra agy")), { what: "the stand-in's answer" });
 	const auto = fake.calls.find((call) => call.name === "start_agent" && call.args.model === "auto");
 	assert.equal(auto?.args.effort, "high", "the level reaches the phone's order");
+	assert.match(String(auto?.args.task), /read that project's AGENTS\.md and CLAUDE\.md and follow them/, "the rules ride along without a seed");
+	assert.ok(String(auto?.args.task).startsWith("første"), "the user's message comes first");
 	assert.ok(sentIn(port).some((text) => text.includes("↪ No Claude account has room. agy/gemini-4-hydrogen-high answers")));
 });
 
@@ -1431,7 +1434,7 @@ test("direct rotation: after a long pause a large session starts over from the s
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "første"));
 	await waitFor(async () => (await direct())?.context === 120_000, { what: "the first turn's end" });
-	assert.equal(fake.calls.find((call) => call.name === "start_agent")?.args.task, "første", "an empty topic has no seed");
+	assert.equal(fake.calls.find((call) => call.name === "start_agent")?.args.task, `første\n\n${PROJECT_RULES}`, "an empty topic has no seed, and still carries the rules");
 
 	// Two hours later the cache is cold, and 120k tokens cost more than the seed.
 	idleS = 7200;

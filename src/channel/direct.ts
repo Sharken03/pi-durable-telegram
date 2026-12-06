@@ -17,7 +17,7 @@ import { recordIn } from "./intake.ts";
 import { keepNotice } from "./notices.ts";
 import { Memory, memoryLines } from "./memory.ts";
 import { Notes, notesLines } from "./notes.ts";
-import { STAND_IN, type Seed, type SeedSource, seeded, seedFor, withSeed, writeSeed } from "./seed.ts";
+import { PROJECT_RULES, STAND_IN, type Seed, type SeedSource, seeded, seedFor, withSeed, writeSeed } from "./seed.ts";
 import { type ChannelRuntime, type CommandScope, type MessageScope, reply } from "./scope.ts";
 
 /** The folder of a direct topic without a project, inside the phone's projects directory. */
@@ -236,14 +236,17 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 		cwd: string,
 		text: string,
 		seedWith: (why: string, pays?: (seed: Seed) => boolean) => Promise<string | undefined>,
+		ruleRides = false,
 	): Promise<Delivered> {
+		// The rules ride along on the phone's task only, never on the turn's own words.
+		const phone = ruleRides ? `${text}\n\n${PROJECT_RULES}` : text;
 		// A window that is gone already is fine: the session file is what the start below resumes.
 		if (direct.app === true && direct.session !== undefined)
 			await client.json("close_in_app", { session: direct.session }).catch(() => undefined);
 		const send = async (): Promise<Delivered | undefined> => {
 			if (direct.worker === undefined) return undefined;
 			try {
-				const sent = await client.json<Sent>("send_to_agent", { worker_id: direct.worker, text });
+				const sent = await client.json<Sent>("send_to_agent", { worker_id: direct.worker, text: phone });
 				return { ...sent, id: direct.worker };
 			} catch (error) {
 				if (!(error instanceof Error && UNKNOWN_WORKER.test(error.message))) throw error;
@@ -269,7 +272,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 				...(direct.session === undefined || !resume ? {} : { resume_session: direct.session }),
 			});
 		const next = async (avoid: string[] = []): Promise<Delivered> => {
-			const seed = (await seedWith(STAND_IN)) ?? text;
+			const seed = (await seedWith(STAND_IN)) ?? phone;
 			const startAuto = (leaving: string[]) =>
 				start({
 					task: seed,
@@ -297,7 +300,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 		const roomless = (error: unknown) => error instanceof Error && NO_ROOM.test(error.message);
 		if (direct.fallback !== undefined) {
 			try {
-				const back = await claude(withBack(direct.fallback.model, direct.log, direct.fallback.turns, text));
+				const back = await claude(withBack(direct.fallback.model, direct.log, direct.fallback.turns, phone));
 				if (direct.worker !== undefined)
 					await client.json("stop_agent", { worker_id: direct.worker }).catch(() => undefined);
 				return { ...back, fallback: null };
@@ -314,7 +317,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 				direct.keep !== true && direct.app !== true) {
 				// Another account would write the session's whole context again, uncached.
 				try {
-					return await claude(text, otherAccounts(account));
+					return await claude(phone, otherAccounts(account));
 				} catch (error) {
 					if (!roomless(error)) throw error;
 				}
@@ -326,7 +329,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 				);
 				if (fresh !== undefined) return { ...(await claude(fresh, [], false)), rotated: session };
 			}
-			return await claude(text);
+			return await claude(phone);
 		} catch (error) {
 			if (!roomless(error)) throw error;
 			return await next();
@@ -416,6 +419,8 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 					const cwd = settings?.project ?? posix.join(deps.phoneProjects, DIRECT_HOME);
 					const client = phoneClient();
 					let done: Delivered | undefined;
+					// A topic with no seed still gets the project rules on its first phone task.
+					let ruleRides = false;
 					let text = input.text;
 					if (client === undefined) await tell(input, "Direct mode needs the workers plugin, and it is off. Use /plugins.");
 					else if (direct === undefined) await tell(input, "Direct mode is off in this topic; send the message again.");
@@ -457,7 +462,9 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 								text = withSeed(fresh.seed, fresh.why, path, source.topic, message);
 							} else if (direct.worker === undefined && direct.session === undefined) {
 								// The first message, a new model, or /new.
-								text = (await seeded(source, "", message)) ?? message;
+								const seededText = await seeded(source, "", message);
+								text = seededText ?? message;
+								ruleRides = seededText === undefined;
 							} else if (direct.notes === true) {
 								// The session just compacted: it reads the topic's memory once.
 								const { doc, fallback } = await source.memory();
@@ -467,7 +474,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 									deps.log.info("direct_notes_sent", { chat: input.chatId, chars: items.length });
 								}
 							}
-							done = await deliver(client, direct, cwd, text, (why, pays) => seeded(source, why, message, pays));
+							done = await deliver(client, direct, cwd, text, (why, pays) => seeded(source, why, message, pays), ruleRides);
 							if (done.rotated !== undefined) {
 								deps.log.info("direct_rotated", { chat: input.chatId, session: done.rotated, why: "account" });
 								await tell(

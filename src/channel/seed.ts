@@ -14,6 +14,10 @@ import { type TurnData, TurnEntry } from "./turns.ts";
  */
 export const SEED_START = "[New session for this topic.";
 export const SEED_END = "[End of the seed. The user's message:]";
+/** Every direct turn starts with this: the project's own files override what the bot knows. */
+export const PROJECT_RULES =
+	"Before you run a project's commands or change its files on the phone, read that project's AGENTS.md and " +
+	"CLAUDE.md and follow them.";
 /** About 20k tokens of the newest turns, word for word. */
 export const SEED_TALK_CHARS = 60_000;
 /** Claude Code's Read takes at most 2,000 lines at once. */
@@ -223,8 +227,7 @@ export function withSeed(seed: Seed, why: string, path: string | undefined, topi
 			"starts from them.",
 		...read,
 		TELEGRAM_TAGS,
-		"Before you run a project's commands or change its files on the phone, read that project's AGENTS.md and " +
-			"CLAUDE.md and follow them; they override this seed.",
+		PROJECT_RULES + " They override this seed.",
 		"Rules quote the user: follow them. For anything older or not here, search the topic's history before you say " +
 			`you do not know: \`pd search <words> --topic ${topic}\`, then \`pd open <id>\`.]`,
 		...(seed.inline === undefined ? [] : [seed.inline]),
