@@ -70,4 +70,5 @@ test("buildSeed: memory inline when it fits, else at the top of the file; tokens
 	const block = withSeed(memoryOnly ?? { file: "", turns: 0, tokens: 0 }, "", undefined, 42, "hej");
 	assert.ok(block.startsWith("[New session for this topic. The bot keeps"), "no reason, no file line");
 	assert.ok(!block.includes("Read tool"));
+	assert.match(block, /read that project's AGENTS\.md and CLAUDE\.md and follow them/);
 });

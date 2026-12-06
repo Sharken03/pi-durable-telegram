@@ -223,6 +223,8 @@ export function withSeed(seed: Seed, why: string, path: string | undefined, topi
 			"starts from them.",
 		...read,
 		TELEGRAM_TAGS,
+		"Before you run a project's commands or change its files on the phone, read that project's AGENTS.md and " +
+			"CLAUDE.md and follow them; they override this seed.",
 		"Rules quote the user: follow them. For anything older or not here, search the topic's history before you say " +
 			`you do not know: \`pd search <words> --topic ${topic}\`, then \`pd open <id>\`.]`,
 		...(seed.inline === undefined ? [] : [seed.inline]),
