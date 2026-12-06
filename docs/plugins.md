@@ -196,6 +196,20 @@ buttons.
 - With `TELEGRAM_RICH=never` there are no buttons: the question asks for a typed reply, which answers it as above.
 - A button only works in the chat its question was sent to. Turning the plugin off leaves a waiting question to expire.
 
+## Simplified Technical English: `ste`
+
+Uses the rule engine of [agent-ste](https://www.npmjs.com/package/agent-ste) (ASD-STE100) directly, without its pi
+extension. The plugin gives three things:
+
+- A short prompt section: replies in the user's language with STE principles, English text in STE.
+- A `ste_lint` tool that lists the faults of a draft, with line and fix.
+- A note on the result of a file write or edit (`write`, `edit`, and the phone's `edit_project_file` and
+  `replace_in_file`) whose new text breaks a hard rule. The note lists at most 8 faults. It never blocks the
+  write: the agent fixes text it wrote and keeps text the user gave it.
+
+Danish text gets only the sentence length check; the word list and the grammar rules are English. The engine loads
+at the first write or `ste_lint` call (about 15 MB).
+
 ## Write your own
 
 A plugin is an ES module whose default export is a function. It receives a small context and returns a pi-durable

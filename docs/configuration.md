@@ -32,7 +32,7 @@ variables win over the file). Invalid values stop the daemon at start with one l
 | `TELEGRAM_TYPING` | no | `on` | `on`: the bot shows "typing" while it works; `off`: no indicator at all (the worker progress message already shows a turn runs, and a long turn keeps the indicator up the whole time) |
 | `TELEGRAM_TOPIC_NAMES` | no | `auto` | `auto`: the agent gives new topics with implicit Telegram titles a short task name; `manual`: rename only when asked. Explicit names and unknown titles of older topics are kept |
 | `PI_LOG_LEVEL` | no | `info` | `debug`, `info`, `warn` or `error` |
-| `PI_PLUGINS` | no | none | Comma-separated plugins to load: `search`, `mcp`, `skills`, `helpers`, `reminders`, `history`, `approval`, a path (absolute, `~` or relative to `PI_WORKDIR`) or an npm package installed in `<PI_DATA_DIR>/plugins`; see [plugins](plugins.md) |
+| `PI_PLUGINS` | no | none | Comma-separated plugins to load: `search`, `mcp`, `skills`, `helpers`, `reminders`, `history`, `approval`, `ste`, a path (absolute, `~` or relative to `PI_WORKDIR`) or an npm package installed in `<PI_DATA_DIR>/plugins`; see [plugins](plugins.md) |
 | `PI_SEARCH_PROVIDER` | no | first key found | `search` plugin: `tavily`, `exa`, `brave` or `parallel` |
 | `TAVILY_API_KEY` | no | | `search` plugin: Tavily key |
 | `EXA_API_KEY` | no | | `search` plugin: Exa key |

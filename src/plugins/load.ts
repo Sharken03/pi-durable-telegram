@@ -54,6 +54,7 @@ export const BUILTIN: Record<string, () => Promise<{ default: unknown }>> = {
 	ebay: () => import("./ebay.ts"),
 	history: () => import("./history/index.ts"),
 	approval: () => import("./approval.ts"),
+	ste: () => import("./ste.ts"),
 };
 const LOAD_MS = 60_000;
 const LATE = `did not finish loading in ${LOAD_MS / 1000} s`;

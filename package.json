@@ -64,6 +64,7 @@
     "@earendil-works/pi-durable": "1.8.0",
     "@earendil-works/pi-mcp": "1.8.0",
     "@earendil-works/pi-schema": "1.8.0",
+    "agent-ste": "0.5.4",
     "grammy": "1.46.0",
     "proper-lockfile": "4.1.2"
   },
