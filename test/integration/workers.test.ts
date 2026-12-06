@@ -1038,7 +1038,9 @@ test("direct /tidy: an answer deletes its progress message and the passing notic
 		what: "a key alone shows the settings",
 	});
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/tidy status off"));
-	await waitFor(() => port.textsIn(CHAT).includes("Tidy: status off · fold on · notes on."), { what: "the /tidy reply" });
+	await waitFor(() => port.textsIn(CHAT).includes("Tidy: status off · fold on · notes on in 1 topic(s) of this chat."), {
+		what: "the /tidy reply",
+	});
 	active = true;
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 5, "anden"));
 	await waitFor(() => progress().length === 1, { what: "the second progress message" });

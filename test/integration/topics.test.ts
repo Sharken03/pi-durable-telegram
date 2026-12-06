@@ -5,7 +5,7 @@ import { afterEach, test } from "node:test";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { type FauxProviderHandle, fauxAssistantMessage, type Message } from "@earendil-works/pi-ai";
 import { LiveDoc } from "@earendil-works/pi-durable";
-import { ChatInfo, ChatMap, ChatSettings } from "../../src/channel/docs.ts";
+import { ChatInfo, ChatMap, ChatSettings, viewOf } from "../../src/channel/docs.ts";
 import { withoutTimeStamp } from "../../src/channel/time-stamp.ts";
 import { TelegramApiError } from "../../src/telegram/errors.ts";
 import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpers/agent.ts";
@@ -382,6 +382,23 @@ test("/verbose on all sets the level in the chat and in every topic", async () =
 	for (const each of all) {
 		assert.equal((await t.agent.harness.snapshot(ChatSettings, each.id, BG))?.verbose, "on");
 	}
+});
+
+test("/tidy holds in the chat, in every topic and in a new topic", async () => {
+	const { t, port } = await setup(newFaux());
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/tidy"));
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 2, "/tidy"), B));
+	const known = [await conversation(t), await conversation(t, B)];
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 3, "/tidy fold off"), A));
+	await waitFor(() => textsIn(port, A).some((text) => text.startsWith("Tidy: status on · fold off · notes on in 3 topic(s)")), {
+		what: "the reply",
+	});
+	for (const each of known) assert.equal(viewOf(await t.agent.harness.snapshot(ChatSettings, each.id, BG)).tidy.fold, false);
+	const C = A + B + 1;
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 4, "/tidy"), C));
+	await waitFor(() => textsIn(port, C).some((text) => text.startsWith("Tidy: status on · fold off · notes on.")), {
+		what: "the new topic's settings",
+	});
 });
 
 test("a new topic takes the chat's /direct choice, but not its Claude Code session", async () => {

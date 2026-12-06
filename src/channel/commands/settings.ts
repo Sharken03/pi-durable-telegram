@@ -56,7 +56,17 @@ export async function runVerbose(scope: MessageScope, args: string): Promise<voi
 }
 
 /** Set the level in every conversation of the scope's Telegram chat (its topics and the chat itself); how many. */
-async function verboseEverywhere(scope: MessageScope, level: Verbose): Promise<number> {
+function verboseEverywhere(scope: MessageScope, level: Verbose): Promise<number> {
+	return everywhere(scope, (doc) => {
+		doc.verbose = level;
+	});
+}
+
+/**
+ * Change the settings of every conversation of the scope's Telegram chat: its topics and the chat itself, whose
+ * settings new topics take. How many conversations changed.
+ */
+async function everywhere(scope: MessageScope, change: (doc: StoredSettings) => void): Promise<number> {
 	const chats = (await scope.rt.harness.snapshot(ChatMap, BG))?.chats ?? {};
 	const own = String(scope.chatId);
 	let count = 0;
@@ -64,9 +74,7 @@ async function verboseEverywhere(scope: MessageScope, level: Verbose): Promise<n
 		if (key !== own && !key.startsWith(`${own}:`)) continue;
 		const conversation = await scope.rt.harness.conversation(id as ConversationId, BG);
 		if (conversation === undefined) continue;
-		await conversation.commit(async (tx) => {
-			(await tx.doc(ChatSettings, conversation.id)).verbose = level;
-		}, BG);
+		await conversation.commit(async (tx) => change(await tx.doc(ChatSettings, conversation.id)), BG);
 		count += 1;
 	}
 	return count;
@@ -101,8 +109,8 @@ function tidyLine(tidy: Tidy): string {
 }
 
 /**
- * /tidy [status|fold|notes|all on|off]: what this topic keeps out of the chat, or show it. `all` sets the three at
- * once; every key is on by default.
+ * /tidy [status|fold|notes|all on|off]: what the chat keeps out of its topics, or show it. A change holds in every
+ * topic of the Telegram chat and in new ones; `all` sets the three at once; every key is on by default.
  */
 export async function runTidy(scope: MessageScope, args: string): Promise<void> {
 	if (!(await recordKey(scope.conversation, scope.key, BG, scope.updateId))) return;
@@ -124,14 +132,14 @@ export async function runTidy(scope: MessageScope, args: string): Promise<void> 
 		await reply(scope, `Unknown choice "${args.trim().slice(0, 30)}". Use /tidy status|fold|notes|all on|off.`);
 		return;
 	}
-	let next = viewOf(undefined).tidy;
-	await save(scope, (doc) => {
+	// Tidy holds for the whole chat: every topic, and through the chat's own settings every new topic.
+	const count = await everywhere(scope, (doc) => {
 		const tidy = { ...doc.tidy };
 		for (const each of keys) tidy[each] = value === "on";
 		doc.tidy = tidy;
-		next = viewOf(doc).tidy;
 	});
-	await reply(scope, `Tidy: ${tidyLine(next)}.`);
+	const next = viewOf(await stored(scope)).tidy;
+	await reply(scope, `Tidy: ${tidyLine(next)} in ${count} topic(s) of this chat.`);
 }
 
 const VOICE_HELP = "da: Danish; da-en: Danish or English, detected per message; en: English";
