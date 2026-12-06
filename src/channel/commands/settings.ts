@@ -300,9 +300,9 @@ async function keepDirect(scope: MessageScope, options: string[]): Promise<strin
 	});
 	if (!on) return "Direct mode is off in this topic.";
 	return choice === "on"
-		? "Keep: on. The Claude Code session keeps its context, also after a long pause."
+		? "Keep: on. The session keeps its context, also after a long pause."
 		: "Keep: off. After a pause of over 1 hour, a new effort or another account, and above 200k tokens, the next " +
-				"message starts a new Claude Code session from the topic's memory and last turns. /direct back goes on in " +
+				"message starts a new session from the topic's memory and last turns. /direct back goes on in " +
 				"the old one.";
 }
 

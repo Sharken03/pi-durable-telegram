@@ -40,7 +40,7 @@ test("/direct: off by default; opus or sonnet with an effort; a bad choice is re
 	await say("/direct sonnet medium", (text) => text.startsWith("Direct: claude/sonnet, effort medium."));
 	await say("/direct sonnet", (text) => text === "Direct: claude/sonnet, effort phone default. Messages in this topic go to Claude Code on the phone.");
 	assert.deepEqual(await settings(), { model: "claude/sonnet" });
-	await say("/direct keep on", (text) => text.startsWith("Keep: on. The Claude Code session keeps its context"));
+	await say("/direct keep on", (text) => text.startsWith("Keep: on. The session keeps its context"));
 	assert.deepEqual(await settings(), { model: "claude/sonnet", keep: true });
 	await say("/status", (text) => text.includes("keep on: the session keeps its context"));
 	await say("/direct opus high", (text) => text.includes("keep on"));
@@ -75,7 +75,7 @@ test("/direct back: goes on in the session the idle reset or /new left, and back
 
 	await say("/direct back", (text) => text === "Direct mode is off in this topic.");
 	await say("/direct opus high", (text) => text.startsWith("Direct: claude/opus, effort high."));
-	await say("/direct back", (text) => text === "There is no earlier Claude Code session to go back to.");
+	await say("/direct back", (text) => text === "There is no earlier session to go back to.");
 	const conversation = await t.agent.harness.conversation(await id(), BG);
 	assert.ok(conversation !== undefined);
 	await conversation.commit(async (tx) => {
@@ -87,7 +87,7 @@ test("/direct back: goes on in the session the idle reset or /new left, and back
 		doc.direct.context = 5000;
 		doc.direct.previous = { session: "old-session-1234", account: "claude2" };
 	}, BG);
-	await say("/direct back", (text) => text.startsWith("The next message goes on in the earlier Claude Code session (old-sess)."));
+	await say("/direct back", (text) => text.startsWith("The next message goes on in the earlier session (old-sess)."));
 	assert.deepEqual(await settings(), {
 		model: "claude/opus",
 		effort: "high",

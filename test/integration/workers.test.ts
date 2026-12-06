@@ -856,7 +856,7 @@ test("direct: a session the phone forgot starts again; a failed start is said in
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "første"));
 	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("svar")), { what: "the first answer" });
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "anden"));
-	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Claude Code on the phone did not get the message")), {
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("The worker on the phone did not get the message")), {
 		what: "the failure",
 	});
 	assert.deepEqual(
@@ -910,10 +910,10 @@ test("direct: /stop interrupts the turn and keeps the session; /new ends it and 
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "første"));
 	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("svar")), { what: "the first answer" });
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/stop"));
-	await waitFor(() => port.textsIn(CHAT).includes("Stopped. The Claude Code session is kept."));
+	await waitFor(() => port.textsIn(CHAT).includes("Stopped. The session is kept."));
 	assert.deepEqual(fake.calls.find((call) => call.name === "worker_interrupt")?.args, { worker_id: "w1" });
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/new"));
-	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("New Claude Code session")));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("New session")));
 	assert.deepEqual(fake.calls.find((call) => call.name === "stop_agent")?.args, { worker_id: "w1" });
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 5, "anden"));
 	await waitFor(() => starts === 2, { what: "a new session" });
@@ -1545,7 +1545,7 @@ test("direct rotation: a gone worker goes on on its own account; with no room th
 	assert.ok(
 		sentIn(port).some((text) =>
 			text.includes(
-				"🔄 New Claude Code session: the old one's account has no room, and the other account would read its whole context again.",
+				"🔄 New session: the old one's account has no room, and the other account would read its whole context again.",
 			),
 		),
 	);

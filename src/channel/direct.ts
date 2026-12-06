@@ -472,7 +472,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 								deps.log.info("direct_rotated", { chat: input.chatId, session: done.rotated, why: "account" });
 								await tell(
 									input,
-									"🔄 New Claude Code session: the old one's account has no room, and the other account would read " +
+									"🔄 New session: the old one's account has no room, and the other account would read " +
 										`its whole context again. ${FROM_SEED}`,
 									true,
 								);
@@ -494,7 +494,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 						} catch (error) {
 							const reason = error instanceof Error ? error.message : errorSummary(error);
 							deps.log.warn("direct_send_failed", { chat: input.chatId, error: reason.slice(0, 300) });
-							await tell(input, `Claude Code on the phone did not get the message: ${reason.slice(0, 300)}`);
+							await tell(input, `The worker on the phone did not get the message: ${reason.slice(0, 300)}`);
 						} finally {
 							shown();
 						}
@@ -573,10 +573,10 @@ export async function stopDirect(scope: CommandScope): Promise<boolean> {
 	}
 	try {
 		const done = await found.client.json<{ stop_reason?: string }>("worker_interrupt", { worker_id: found.worker });
-		await reply(scope, done.stop_reason === "no_turn" ? "Nothing is running." : "Stopped. The Claude Code session is kept.");
+		await reply(scope, done.stop_reason === "no_turn" ? "Nothing is running." : "Stopped. The session is kept.");
 	} catch (error) {
 		const reason = error instanceof Error ? error.message : errorSummary(error);
-		await reply(scope, `Could not stop Claude Code: ${reason.slice(0, 300)}`);
+		await reply(scope, `Could not stop the worker: ${reason.slice(0, 300)}`);
 	}
 	return true;
 }
@@ -618,7 +618,7 @@ export async function newDirect(scope: CommandScope): Promise<boolean> {
 		}
 		delete doc.pausedDirect;
 	}, BG);
-	await reply(scope, "New Claude Code session: the next message starts it. The old session is kept on the phone.");
+	await reply(scope, "New session: the next message starts it. The old session is kept on the phone.");
 	return true;
 }
 
@@ -694,7 +694,7 @@ export async function pauseDirect(scope: CommandScope): Promise<boolean> {
 export async function backDirect(scope: CommandScope): Promise<string> {
 	const direct = (await scope.rt.harness.snapshot(ChatSettings, scope.conversation.id, BG))?.direct;
 	if (direct === undefined) return "Direct mode is off in this topic.";
-	if (direct.previous === undefined) return "There is no earlier Claude Code session to go back to.";
+	if (direct.previous === undefined) return "There is no earlier session to go back to.";
 	const client = phoneClient();
 	if (direct.worker !== undefined && client !== undefined) {
 		const worker = direct.worker;
@@ -721,6 +721,6 @@ export async function backDirect(scope: CommandScope): Promise<string> {
 	}, BG);
 	scope.rt.log.info("direct_back", { chat: scope.chatId, session: back });
 	return back === undefined
-		? "There is no earlier Claude Code session to go back to."
-		: `The next message goes on in the earlier Claude Code session (${back.slice(0, 8)}). Its first turn reads its whole context again.`;
+		? "There is no earlier session to go back to."
+		: `The next message goes on in the earlier session (${back.slice(0, 8)}). Its first turn reads its whole context again.`;
 }
