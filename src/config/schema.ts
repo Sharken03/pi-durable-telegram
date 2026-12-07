@@ -46,6 +46,8 @@ export type Config = {
 	readonly plugins: readonly string[];
 	/** `PI_VISION_MODEL`: describes images for a main model without image input; undefined when `off`. */
 	readonly visionModel: { readonly provider: string; readonly modelId: string } | undefined;
+	/** `SHARE_PAGES_URL` and `SHARE_PAGES_PORT`: shared answers as the bot's own HTML pages; undefined: Telegraph. */
+	readonly sharePages: { readonly baseUrl: string; readonly port: number } | undefined;
 };
 
 export type ConfigProblem = { readonly variable: string; readonly message: string };
@@ -131,6 +133,7 @@ export function parseConfig(env: Env, defaults: ConfigDefaults = { cwd: process.
 	const contextCap = parseContextCap(env.PI_CONTEXT_CAP, out);
 	const plugins = parseList(env.PI_PLUGINS);
 	const visionModel = parseVisionModel(env.PI_VISION_MODEL, out);
+	const sharePages = parseSharePages(env.SHARE_PAGES_URL, env.SHARE_PAGES_PORT, out);
 	if (out.problems.length > 0) throw new ConfigError(out.problems);
 	return {
 		botToken,
@@ -160,6 +163,7 @@ export function parseConfig(env: Env, defaults: ConfigDefaults = { cwd: process.
 		contextCap,
 		plugins,
 		visionModel,
+		sharePages,
 	};
 }
 
@@ -273,6 +277,23 @@ function parseApiRoot(value: string | undefined, out: Collector): string {
 	const raw = nonEmpty(value) ?? "https://api.telegram.org";
 	if (!/^https?:\/\/[^\s/]+(\/[^\s]*)?$/.test(raw)) out.add("TELEGRAM_API_ROOT", "must be an http(s) URL");
 	return raw.replace(/\/+$/, "");
+}
+
+/** The public https address of the share pages and the loopback port behind it (default 18960); no address: none. */
+function parseSharePages(url: string | undefined, port: string | undefined, out: Collector): Config["sharePages"] {
+	const raw = nonEmpty(url);
+	if (raw === undefined) return undefined;
+	if (!/^https:\/\/[^\s/?#]+(\/[^\s?#]*)?$/.test(raw)) {
+		out.add("SHARE_PAGES_URL", "must be an https URL without query or fragment");
+		return undefined;
+	}
+	const rawPort = nonEmpty(port) ?? "18960";
+	const number = /^\d+$/.test(rawPort) ? Number(rawPort) : Number.NaN;
+	if (!(Number.isSafeInteger(number) && number >= 1024 && number <= 65535)) {
+		out.add("SHARE_PAGES_PORT", "must be a port number from 1024 to 65535");
+		return undefined;
+	}
+	return { baseUrl: raw.replace(/\/+$/, ""), port: number };
 }
 
 function parseContextCap(value: string | undefined, out: Collector): number | undefined {

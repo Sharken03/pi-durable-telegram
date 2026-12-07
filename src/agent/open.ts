@@ -119,6 +119,7 @@ export async function openAgent(config: Config, deps: OpenAgentDeps = {}): Promi
 			limits: deps.limits,
 			contextCap: config.contextCap,
 			telegraph: deps.telegraph,
+			sharePages: config.sharePages,
 		}),
 	});
 	const registry = createRegistry();

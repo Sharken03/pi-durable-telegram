@@ -6,12 +6,16 @@ import { flattenFolds, stripButtons } from "./rich.ts";
 export type TelegraphNode = string | TelegraphElement;
 export type TelegraphElement = { tag: string; attrs?: { href?: string }; children?: TelegraphNode[] };
 
+/** How a table comes out: "cards" for Telegraph, which has no tables; "table" for an HTML page. */
+export type TableForm = "cards" | "table";
+
 /**
  * An answer's Markdown as Telegraph content. Headings become h3/h4, lists, quotes, code and rules keep their form,
  * and a table becomes one card per row (its first cell in bold, then `header: cell` lines), since Telegraph has no
- * tables. Folds and buttons become plain text, as in the HTML fallback.
+ * tables. With `tables: "table"` a table stays a table (table, thead, tbody, tr, th, td), for an HTML page. Folds and
+ * buttons become plain text, as in the HTML fallback.
  */
-export function markdownToTelegraph(markdown: string): TelegraphNode[] {
+export function markdownToTelegraph(markdown: string, options: { tables?: TableForm } = {}): TelegraphNode[] {
 	const lines = flattenFolds(stripButtons(markdown)).replace(/\r\n?/g, "\n").split("\n");
 	const out: TelegraphNode[] = [];
 	let index = 0;
@@ -38,7 +42,7 @@ export function markdownToTelegraph(markdown: string): TelegraphNode[] {
 			continue;
 		}
 		if (isTableRow(line) && isTableRule(lines[index + 1] ?? "")) {
-			index = table(lines, index, out);
+			index = options.tables === "table" ? realTable(lines, index, out) : table(lines, index, out);
 			continue;
 		}
 		if (/^ {0,3}> ?/.test(line)) {
@@ -166,6 +170,26 @@ function table(lines: readonly string[], from: number, out: TelegraphNode[]): nu
 		});
 		if (children.length > 0) out.push({ tag: "p", children });
 	}
+	return index;
+}
+
+/** A table as a table: the header row in thead, the other rows in tbody, each row cut or filled to the header's width. */
+function realTable(lines: readonly string[], from: number, out: TelegraphNode[]): number {
+	const headers = cells(lines[from] ?? "");
+	const row = (values: readonly string[], tag: "th" | "td"): TelegraphElement => ({
+		tag: "tr",
+		children: headers.map((_header, at) => ({ tag, children: inline(values[at] ?? "") })),
+	});
+	const body: TelegraphNode[] = [];
+	let index = from + 2;
+	for (; index < lines.length && isTableRow(lines[index] ?? ""); index++) body.push(row(cells(lines[index] ?? ""), "td"));
+	out.push({
+		tag: "table",
+		children: [
+			{ tag: "thead", children: [row(headers, "th")] },
+			{ tag: "tbody", children: body },
+		],
+	});
 	return index;
 }
 

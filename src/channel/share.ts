@@ -33,7 +33,10 @@ async function answerText(conversation: Conversation, entry: number): Promise<st
 
 export type ShareResult = { url: string } | { problem: string };
 
-/** Publish the answer of `entry` as a Telegraph page titled after the topic; the link or what went wrong. */
+/**
+ * Publish the answer of `entry` as a page titled after the topic; the link or what went wrong. The bot's own HTML page
+ * keeps the answer's tables; without it (not set up, or its server did not start) the page goes to Telegraph.
+ */
 export async function shareAnswer(
 	rt: ChannelRuntime,
 	conversation: Conversation,
@@ -42,19 +45,31 @@ export async function shareAnswer(
 ): Promise<ShareResult> {
 	const text = await answerText(conversation, entry);
 	if (text === undefined || text.trim() === "") return { problem: "That answer has no text to share." };
-	const content = markdownToTelegraph(text);
+	const pages = rt.pages?.ready === true ? rt.pages : undefined;
+	const content = markdownToTelegraph(text, { tables: pages === undefined ? "cards" : "table" });
 	if (telegraphText(content).trim() === "") return { problem: "That answer has no text to share." };
 	const topic = (await rt.harness.snapshot(TopicNames, BG))?.topics[chatKey(where.chatId, where.threadId)]?.name;
 	const heading = /^ {0,3}#{1,6}\s+(.+?)\s*#*\s*$/m.exec(text)?.[1];
+	const title = topic ?? heading ?? "Answer";
 	try {
-		const url = await (rt.telegraph ?? defaultTelegraph()).publish(topic ?? heading ?? "Answer", content);
+		const url =
+			pages === undefined
+				? await (rt.telegraph ?? defaultTelegraph()).publish(title, content)
+				: await pages.publish(title, sharedLine(rt.now()), content);
 		rt.log.info("answer_shared", { chat: where.chatId, entry });
 		return { url };
 	} catch (error) {
 		rt.log.warn("share_failed", { chat: where.chatId, entry, error: errorSummary(error) });
-		const why = error instanceof TelegraphError ? error.message : "Telegraph did not answer";
+		const reason = pages === undefined ? "Telegraph did not answer" : "it could not be saved";
+		const why = error instanceof TelegraphError ? error.message : reason;
 		return { problem: `⚠️ The page could not be made: ${why}.` };
 	}
+}
+
+/** The page's date line, as `7/12-2026 09:30`. */
+function sharedLine(now: Date): string {
+	const two = (n: number) => String(n).padStart(2, "0");
+	return `${now.getDate()}/${now.getMonth() + 1}-${now.getFullYear()} ${two(now.getHours())}:${two(now.getMinutes())}`;
 }
 
 let fallback: Telegraph | undefined;

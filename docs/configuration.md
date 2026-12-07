@@ -31,6 +31,8 @@ variables win over the file). Invalid values stop the daemon at start with one l
 | `TELEGRAM_DRAFTS` | no | `on` | `on`: rich answers and direct turns stream as native drafts; `off`: they stream by editing one message in the topic. The Telegram app shows a draft's busy button in every topic of the chat in place of the send button, so `off` keeps the other topics usable |
 | `TELEGRAM_TYPING` | no | `on` | `on`: the bot shows "typing" while it works; `off`: no indicator at all (the worker progress message already shows a turn runs, and a long turn keeps the indicator up the whole time) |
 | `TELEGRAM_TOPIC_NAMES` | no | `auto` | `auto`: the agent gives new topics with implicit Telegram titles a short task name; `manual`: rename only when asked. Explicit names and unknown titles of older topics are kept |
+| `SHARE_PAGES_URL` | no | none | Public https address of the bot's own pages of shared answers (`/share`, ✍️), such as `https://share.example.duckdns.org`. The bot serves them on `127.0.0.1:SHARE_PAGES_PORT`, and a reverse proxy forwards the address there (see `ops/share.caddy`). A page keeps the answer's tables and is public to anyone with its link. Unset: shared answers go to Telegraph, with tables as cards |
+| `SHARE_PAGES_PORT` | no | `18960` | Loopback port of the share pages server |
 | `PI_LOG_LEVEL` | no | `info` | `debug`, `info`, `warn` or `error` |
 | `PI_PLUGINS` | no | none | Comma-separated plugins to load: `search`, `mcp`, `skills`, `helpers`, `reminders`, `history`, `approval`, `ste`, a path (absolute, `~` or relative to `PI_WORKDIR`) or an npm package installed in `<PI_DATA_DIR>/plugins`; see [plugins](plugins.md) |
 | `PI_SEARCH_PROVIDER` | no | first key found | `search` plugin: `tavily`, `exa`, `brave` or `parallel` |

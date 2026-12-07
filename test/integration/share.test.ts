@@ -125,3 +125,37 @@ test("asciiTitle spells Danish letters out and keeps the title readable", () => 
 	assert.equal(asciiTitle("Café ✍️"), "Cafe");
 	assert.equal(asciiTitle("✍️"), "Answer");
 });
+
+test("with SHARE_PAGES_URL, /share makes the bot's own HTML page, which keeps the table", async () => {
+	const { dir, cleanup } = await tempDir();
+	const port = new FakeTelegram();
+	const faux = newFaux();
+	faux.setResponses([fauxAssistantMessage("## Væve\n\n| Væv | Pris |\n|---|---|\n| **Ashford** <x> | [1.843 kr.](https://skytten.dk) |")]);
+	const calls: Call[] = [];
+	const pagesPort = 20000 + Math.floor(Math.random() * 20000);
+	const t = await startTestAgent({
+		dir,
+		faux,
+		port,
+		deps: { telegraph: fakeTelegraph(calls) },
+		config: { SHARE_PAGES_URL: "https://share.example.org/", SHARE_PAGES_PORT: String(pagesPort) },
+	});
+	cleanups.push(cleanup, () => t.close());
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "væve?"));
+	await answerMessage(port, "Ashford");
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "/share"));
+	const link = await waitFor(() => port.created(CHAT).find((m) => m.replyTo === 2)?.text);
+	const id = /^🔗 https:\/\/share\.example\.org\/([A-Za-z0-9_-]{22})$/.exec(link)?.[1];
+	assert.ok(id !== undefined, link);
+	assert.equal(calls.length, 0, "Telegraph is not used");
+	const response = await fetch(`http://127.0.0.1:${pagesPort}/${id}`);
+	assert.equal(response.status, 200);
+	assert.match(response.headers.get("content-security-policy") ?? "", /default-src 'none'/);
+	const page = await response.text();
+	assert.match(page, /<title>Væve<\/title>/);
+	assert.match(page, /<table><thead><tr><th>Væv<\/th><th>Pris<\/th><\/tr><\/thead>/);
+	assert.match(page, /<td><b>Ashford<\/b> &lt;x&gt;<\/td>/, "the answer's text is escaped");
+	assert.match(page, /<a href="https:\/\/skytten\.dk" rel="noopener noreferrer">1\.843 kr\.<\/a>/);
+	assert.equal((await fetch(`http://127.0.0.1:${pagesPort}/${"A".repeat(22)}`)).status, 404);
+	assert.equal((await fetch(`http://127.0.0.1:${pagesPort}/../durable.sqlite`)).status, 404);
+});

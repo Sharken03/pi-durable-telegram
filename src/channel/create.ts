@@ -32,6 +32,7 @@ import { createMemoryTask } from "./memory.ts";
 import { importTurns } from "./turns-import.ts";
 import { ChannelHookSet } from "./hooks.ts";
 import type { ChannelRuntime } from "./scope.ts";
+import { SharePages } from "./share-pages.ts";
 import type { TopicNamesMode } from "./topic-names.ts";
 
 export type TelegramChannelOptions = {
@@ -79,6 +80,8 @@ export type TelegramChannelOptions = {
 	readonly editRetryDelaysMs?: readonly number[];
 	/** Publishes shared answers on Telegraph (tests); default: an account made at the first share. */
 	readonly telegraph?: Telegraph;
+	/** Shared answers as the bot's own HTML pages, served on a loopback port; absent: Telegraph. */
+	readonly sharePages?: { readonly baseUrl: string; readonly port: number };
 	/** The owner's channel hooks; plugins add to the set after the channel exists. Default: an empty set. */
 	readonly hooks?: ChannelHookSet;
 };
@@ -252,9 +255,15 @@ class Lifecycle {
 	#parked = false;
 	/** grammY's loop waits on a handler that never settles; it issues no further getUpdates. */
 	#frozen = false;
+	/** The bot's own HTML pages of shared answers, when SHARE_PAGES_URL is set. */
+	readonly #pages: SharePages | undefined;
 
 	constructor(deps: LifecycleDeps) {
 		this.#d = deps;
+		const pages = deps.options.sharePages;
+		const dataDir = deps.options.dataDir;
+		this.#pages =
+			pages === undefined || dataDir === undefined ? undefined : new SharePages({ ...pages, dataDir, log: deps.log });
 	}
 
 	async start(harness: Harness, context: Context, polling: boolean, plugins: PluginReport): Promise<void> {
@@ -268,6 +277,7 @@ class Lifecycle {
 		if (changed > 0) this.#d.log.info("chats_reconfigured", { count: changed });
 		await updateMenu(rt, true);
 		harness.resume();
+		await this.#pages?.start();
 		if (polling) await this.#startPolling(rt);
 		this.#notifyPlugins(rt);
 	}
@@ -318,6 +328,7 @@ class Lifecycle {
 			now: () => new Date(),
 			plugins,
 			...(options.telegraph === undefined ? {} : { telegraph: options.telegraph }),
+			...(this.#pages === undefined ? {} : { pages: this.#pages }),
 		};
 	}
 
@@ -410,6 +421,7 @@ class Lifecycle {
 			return;
 		}
 		await this.#stopPolling();
+		await this.#pages?.stop();
 	}
 
 	async #stopPolling(): Promise<void> {
