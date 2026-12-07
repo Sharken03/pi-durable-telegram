@@ -94,11 +94,12 @@ export const CHAPTER_GAP_MS = 60 * 60_000;
 const TURN_CHARS = 4_000;
 const TOOL_LINES = 12;
 const REMOVED_KEEP = 40;
-const MAX_OUTPUT_TOKENS = 8_000;
-const TIMEOUT_MS = 300_000;
+export const MAX_OUTPUT_TOKENS = 8_000;
+export const TIMEOUT_MS = 300_000;
 const KINDS: readonly MemoryKind[] = ["rule", "decision", "fact", "open"];
 
-const PROMPT = [
+/** The update model's instructions; ops/memory-eval.ts checks how a model follows them. */
+export const MEMORY_PROMPT = [
 	"You keep the memory of one long chat between a user and an assistant (Claude Code or the bot's own model).",
 	"The input is JSON: the memory's items with their ids and dates, its budget in characters, and the turns since the",
 	"last update, oldest first, each with its id, the time it ended, the user's message, the answer and the tools used.",
@@ -264,10 +265,9 @@ export function turnChars(turn: Pick<TurnData, "q" | "a">): number {
 	return Math.min(turn.q.length, TURN_CHARS) + Math.min(turn.a.length, TURN_CHARS);
 }
 
-async function update(deps: Deps, doc: MemoryDoc, turns: readonly ReadTurn[], runtime: Runtime): Promise<MemoryChange | string> {
-	const model = deps.models?.getModel(deps.model.provider, deps.model.modelId);
-	if (deps.models === undefined || model === undefined) return "no model";
-	const input = {
+/** What the update model reads: the items with their ids, the budget, and the turns, each cut short. */
+export function memoryInput(doc: MemoryDoc, turns: readonly ReadTurn[]): object {
+	return {
 		budget_chars: BUDGET_CHARS,
 		used_chars: used(doc.items.filter((item) => item.kind !== "rule")),
 		items: doc.items.map(({ id, kind, date, text, why, source, priority }) => ({
@@ -287,11 +287,17 @@ async function update(deps: Deps, doc: MemoryDoc, turns: readonly ReadTurn[], ru
 			...(turn.tools === undefined ? {} : { tools: turn.tools.slice(-TOOL_LINES) }),
 		})),
 	};
+}
+
+async function update(deps: Deps, doc: MemoryDoc, turns: readonly ReadTurn[], runtime: Runtime): Promise<MemoryChange | string> {
+	const model = deps.models?.getModel(deps.model.provider, deps.model.modelId);
+	if (deps.models === undefined || model === undefined) return "no model";
+	const input = memoryInput(doc, turns);
 	try {
 		const answer = await deps.models.completeSimple(
 			model,
 			{
-				systemPrompt: PROMPT,
+				systemPrompt: MEMORY_PROMPT,
 				messages: [{ role: "user", content: [{ type: "text", text: JSON.stringify(input) }], timestamp: runtime.now() }],
 			},
 			{ maxTokens: MAX_OUTPUT_TOKENS, timeoutMs: TIMEOUT_MS, signal: runtime.signal },
