@@ -28,7 +28,7 @@ F2. Routing: in a direct topic a plain message (text, voice as text, caption) do
       process resumes its session with `--resume`).
     Attachments: the bot puts the file on the phone (`put_project_file` to `<cwd>/inbox/<date>/`) and adds the
     path to the message.
-F3. Output: the existing worker progress message (tool lines; at `/verbose on` the newest thought, at `full` all).
+F3. Output: the existing worker progress message (at `/verbose on` the newest thought only, at `full` also the tool lines and every thought).
     It is the live view of the turn: a native draft was tried first, but it cannot be read back and most clients
     and topics do not render it, so a direct topic shows the message instead — silent, edited as steps arrive, and
     only with the lines this turn wrote (`turn_events`), never an older turn's. At `/verbose off` and with

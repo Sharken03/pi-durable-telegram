@@ -24,8 +24,11 @@ export type WorkerView = {
 
 /** The longest progress message; Telegram allows 4096, and the phone caps each line at 80 characters. */
 export const PROGRESS_MAX_CHARS = 3500;
-/** Progress lines asked from the phone and shown, per /verbose level; `off` shows no progress message. */
-export const PROGRESS_LINES = { on: 8, full: 25 } as const;
+/**
+ * Progress lines asked from the phone per /verbose level; `off` shows no progress message. `on` shows only the newest
+ * thought or text, so it asks as many lines as `full`: a run of tool calls after a thought must not hide it.
+ */
+export const PROGRESS_LINES = { on: 25, full: 25 } as const;
 
 const ICON: Record<string, string> = { done: "✅", idle: "✅", running: "✅", stopped: "⏹", failed: "❌", stalled: "⚠️" };
 
@@ -70,10 +73,10 @@ function noteOf(line: string): string | undefined {
 }
 
 /**
- * The one Telegram message that shows a worker's progress, as Telegram HTML: a head line, the phone's last tool lines,
- * each as inline code, and under them the worker's newest thought or short text, so the user can steer it in time.
- * With `full` every thought and text shows in order, and each run of tool lines between them is a code block, which
- * clients show with a copy button. The phone writes the lines (a tool line at most 80 characters, a thought at most
+ * The one Telegram message that shows a worker's progress, as Telegram HTML: a head line and under it the worker's
+ * newest thought or short text, so the user can steer it in time. Tool calls show only with `full`: then every
+ * thought and text shows in order, and each run of tool lines between them is a code block, which clients show with
+ * a copy button. The phone writes the lines (a tool line at most 80 characters, a thought at most
  * 240), so the bot only escapes and cuts them.
  */
 export function formatProgress(worker: string, view: WorkerView, lines: readonly string[], full = false): string {
@@ -85,11 +88,9 @@ export function formatProgress(worker: string, view: WorkerView, lines: readonly
 		while (kept.length > 1 && top.length + body.length + 1 > PROGRESS_MAX_CHARS) body = fullBody((kept = kept.slice(1)));
 		return body === "" ? top : `${top}\n${body}`;
 	}
-	const tools = lines.filter((line) => noteOf(line) === undefined).map((line) => `<code>${escapeHtml(line)}</code>`);
+	// A note is at most 240 characters, so head and note stay far below PROGRESS_MAX_CHARS.
 	const last = lines.flatMap((line) => noteOf(line) ?? []).at(-1);
-	const tail = last === undefined ? "" : `\n${last}`;
-	while (tools.length > 1 && top.length + tools.join("\n").length + tail.length + 1 > PROGRESS_MAX_CHARS) tools.shift();
-	return tools.length === 0 ? `${top}${tail}` : `${top}\n${tools.join("\n")}${tail}`;
+	return last === undefined ? top : `${top}\n${last}`;
 }
 
 /** `full` lines: notes as they are, and each run of tool lines between them as one code block. */

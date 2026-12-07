@@ -339,8 +339,8 @@ test("T-worker-progress: one progress message per worker, edited to its end stat
 	assert.equal(message?.silent, true, "progress makes no sound");
 	assert.match(message?.text ?? "", /^<b>✅ w1 · claude\/sonnet · hub · done<\/b>$/, "the end state replaces the lines");
 	assert.ok(
-		port.calls.some((call) => call.method === "sendMessage" && /⏳ w1[\s\S]*<code>bash: npm test<\/code>\n<code>edit: src\/app\.ts &lt;\d&gt;<\/code>/.test(call.text ?? "")),
-		"while it works the message shows the phone's lines, escaped",
+		port.calls.some((call) => call.method === "sendMessage" && /^<b>⏳ w1 · [^<]*working<\/b>$/.test(call.text ?? "")),
+		"while it works the message shows the head line: tool lines need /verbose full",
 	);
 	assert.match(seen.find((text) => text.startsWith("[worker")) ?? "", /^\[worker w1 done, 12s/, "an idle live worker wakes the chat as done");
 });
@@ -922,7 +922,7 @@ test("direct: /stop interrupts the turn and keeps the session; /new ends it and 
 	assert.equal(faux.state.callCount, 0);
 });
 
-test("direct in a rich chat: a silent progress message with this turn's steps, then the answer", async () => {
+test("direct in a rich chat with verbose full: a silent progress message with this turn's steps, then the answer", async () => {
 	let active = true;
 	let polls = 0;
 	const fake = await fakeHomeAgent({
@@ -954,6 +954,7 @@ test("direct in a rich chat: a silent progress message with this turn's steps, t
 	cleanups.push(() => fake.close());
 	const { t, port } = await directSetup(fake, 0, { TELEGRAM_RICH: "auto" });
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/reasoning show"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 5, "/verbose full"));
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "/direct opus"));
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "kør testen"));
 	// The topic shows the turn as a progress message every client renders; a native draft would be invisible in most.
@@ -1099,7 +1100,7 @@ test("direct: TELEGRAM_TYPING=off keeps the progress message and sends no typing
 	const { t, port } = await directSetup(fake, 0, { TELEGRAM_TYPING: "off" });
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "kør"));
-	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("README")), { what: "the progress message" });
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("⏳ w1")), { what: "the progress message" });
 	assert.equal(port.count("sendChatAction"), 0, "the indicator is off, the message still shows the turn");
 });
 

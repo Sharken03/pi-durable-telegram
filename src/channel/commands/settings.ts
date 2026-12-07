@@ -26,8 +26,9 @@ import type { InlineButton } from "../../telegram/port.ts";
 import { telegramErrorSummary } from "../../telegram/errors.ts";
 
 const VERBOSE_HELP =
-	"off: the answer only; on: tool calls in the draft, steps and changes folds, and a short progress message per " +
-	"agent on the phone; full: also arguments and results, and a longer progress message";
+	"off: the answer only; on: tool calls in the draft, steps and changes folds, and a progress message per agent on " +
+	"the phone with its newest thought; full: also arguments and results, and the agent's tool calls in its progress " +
+	"message and answer";
 
 /**
  * /verbose [off|on|full] [all]: set how much of a run this chat shows, or show the current level. With `all`: every
