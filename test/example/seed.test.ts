@@ -100,3 +100,11 @@ test("buildSeed: each tool call for the newest three turns, one line for the old
 	assert.equal(file.split("Tools:\n- Edit: a.ts\n- Bash: ls").length - 1, 3);
 	assert.match(file, /## #1 [^\n]*\nUser:\nq\n\nAnswer:\na\nTools: Edit 1, Bash 1; changed: a\.ts\n\n## #2 /);
 });
+
+test("buildSeed: an imported turn, older than its id, is counted and shown the same way", () => {
+	const turn = (id: number, at: number) => ({ id, turn: { at: DAY + at, q: "q", a: "a", model: "m", tools: ["Bash: ls"] } });
+	// Turn 9 was imported: newest id, oldest time. newestTurns counted it, 8 and 7 with each call.
+	const file = buildSeed({}, [turn(9, 0), turn(5, 1), turn(7, 2), turn(8, 3)])?.file ?? "";
+	assert.match(file, /## #9 [^\n]*\nUser:\nq\n\nAnswer:\na\nTools:\n- Bash: ls/);
+	assert.match(file, /## #5 [^\n]*\nUser:\nq\n\nAnswer:\na\nTools: Bash 1\n/);
+});

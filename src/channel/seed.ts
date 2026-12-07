@@ -215,7 +215,9 @@ export function buildSeed(
 	const known = parts.length === 0 ? undefined : parts.join("\n");
 	if (known === undefined && turns.length === 0) return undefined;
 	const inline = known !== undefined && known.length <= Math.min(INLINE_CHARS, room) ? known : undefined;
-	const talk = turns.map(({ id, turn }, i) => turnText(id, turn, "pd open", turns.length - i <= FULL_TOOLS));
+	// The same turns as newestTurns counted with each call: the newest ids, which it reads first.
+	const full = new Set(turns.map(({ id }) => id).sort((x, y) => y - x).slice(0, FULL_TOOLS));
+	const talk = turns.map(({ id, turn }) => turnText(id, turn, "pd open", full.has(id)));
 	const file = [
 		...(known !== undefined && inline === undefined ? [known, ""] : []),
 		...(turns.length === 0

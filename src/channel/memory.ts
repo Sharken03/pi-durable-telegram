@@ -627,7 +627,7 @@ export async function rebuildMemory(tx: Tx, task: MemoryTask, conversationId: Co
 
 /**
  * The newest `count` chapters, oldest first, one paragraph each with its time and turn ids; with `before`, only those
- * that start before it.
+ * of them that start before it (an older chapter does not come in their place).
  */
 export function chapterLines(doc: MemoryDoc | undefined, count: number, before?: number): string | undefined {
 	const chapters = (doc?.chapters ?? []).slice(-count).filter((chapter) => before === undefined || chapter.from < before);
