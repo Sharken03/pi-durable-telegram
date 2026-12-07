@@ -13,7 +13,7 @@ const ID = /^[A-Za-z0-9_-]{22}$/;
 /** The headers of every page: no scripts, no outside content but https images, not indexed, no referrer. */
 const PAGE_HEADERS = {
 	"content-type": "text/html; charset=utf-8",
-	"content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src https:; base-uri 'none'; form-action 'none'",
+	"content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; img-src https:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
 	"x-content-type-options": "nosniff",
 	"x-robots-tag": "noindex, nofollow",
 	"referrer-policy": "no-referrer",
@@ -61,10 +61,14 @@ export class SharePages {
 	/** Start the server; a failure (a port in use) is logged and leaves `ready` false, so sharing uses Telegraph. */
 	async start(): Promise<void> {
 		const server = createServer((request, response) => {
-			void this.#answer(request.method, request.url).then(({ status, body }) => {
-				response.writeHead(status, status === 200 ? PAGE_HEADERS : { "content-type": "text/plain; charset=utf-8" });
-				response.end(request.method === "HEAD" ? undefined : body);
-			});
+			void this.#answer(request.method, request.url)
+				.then(({ status, body }) => {
+					const plain = { "content-type": "text/plain; charset=utf-8", ...(status === 405 ? { allow: "GET, HEAD" } : {}) };
+					response.writeHead(status, status === 200 ? PAGE_HEADERS : plain);
+					response.end(request.method === "HEAD" ? undefined : body);
+				})
+				// A socket closed mid-answer must not end the bot.
+				.catch(() => response.destroy());
 		});
 		this.#server = server;
 		await new Promise<void>((resolve) => {

@@ -108,3 +108,16 @@ test("config examples", () => {
 	assert.equal(custom.telegramApiRoot, "http://localhost:8081");
 	assert.equal(parseConfig({ ...base, XDG_STATE_HOME: "/state" }, defaults).dataDir, "/state/pi-durable-telegram");
 });
+
+test("SHARE_PAGES_URL: an https host without a path; SHARE_PAGES_PORT defaults to 18960", () => {
+	const base = { TELEGRAM_BOT_TOKEN: `12345:${"x".repeat(32)}`, TELEGRAM_ALLOWED_USER_IDS: "1" };
+	assert.equal(parseConfig(base, defaults).sharePages, undefined);
+	assert.deepEqual(parseConfig({ ...base, SHARE_PAGES_URL: "https://share.example.org/" }, defaults).sharePages, {
+		baseUrl: "https://share.example.org",
+		port: 18960,
+	});
+	for (const url of ["http://share.example.org", "https://example.org/share", "https://a.org?x=1"]) {
+		assert.deepEqual(problemsOf({ ...base, SHARE_PAGES_URL: url }), ["SHARE_PAGES_URL"], url);
+	}
+	assert.deepEqual(problemsOf({ ...base, SHARE_PAGES_URL: "https://a.org", SHARE_PAGES_PORT: "80" }), ["SHARE_PAGES_PORT"]);
+});

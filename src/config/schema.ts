@@ -279,12 +279,15 @@ function parseApiRoot(value: string | undefined, out: Collector): string {
 	return raw.replace(/\/+$/, "");
 }
 
-/** The public https address of the share pages and the loopback port behind it (default 18960); no address: none. */
+/**
+ * The public https address of the share pages (a host, no path: the server answers `/<id>` only) and the loopback
+ * port behind it (default 18960); no address: none.
+ */
 function parseSharePages(url: string | undefined, port: string | undefined, out: Collector): Config["sharePages"] {
 	const raw = nonEmpty(url);
 	if (raw === undefined) return undefined;
-	if (!/^https:\/\/[^\s/?#]+(\/[^\s?#]*)?$/.test(raw)) {
-		out.add("SHARE_PAGES_URL", "must be an https URL without query or fragment");
+	if (!/^https:\/\/[^\s/?#@]+\/?$/.test(raw)) {
+		out.add("SHARE_PAGES_URL", "must be an https address without a path, such as https://share.example.org");
 		return undefined;
 	}
 	const rawPort = nonEmpty(port) ?? "18960";

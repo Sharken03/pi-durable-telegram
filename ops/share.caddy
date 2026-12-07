@@ -2,6 +2,8 @@
 #
 # Copy this file as the admin user (shark) to ~/.config/caddy/sites/share.caddy on the Pi and reload Caddy. The
 # Pi's Caddy (from heating-hub) imports that folder; DUCKDNS_DOMAIN and DUCKDNS_TOKEN come from its environment.
+# The router forwards port 443 from outside to the Pi's 8443 (see heating-hub), so SHARE_PAGES_URL has no port:
+# SHARE_PAGES_URL=https://share.<DUCKDNS_DOMAIN>.duckdns.org
 # No login: a page is public to anyone with its link, whose id is 16 random bytes. The bot answers only GET and
 # HEAD of /<id> on 127.0.0.1:18960 (SHARE_PAGES_PORT) and sends its own security headers.
 share.{$DUCKDNS_DOMAIN}.duckdns.org:8443 {

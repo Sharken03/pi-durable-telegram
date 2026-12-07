@@ -412,6 +412,7 @@ class Lifecycle {
 
 	async stop(): Promise<void> {
 		this.#stopping = true;
+		await this.#pages?.stop();
 		await withTimeout(Promise.allSettled([...this.#tracked]), DRAIN_MS);
 		// Checked synchronously right before bot.stop() computes its offset: no update can slip in between.
 		if (this.#pollingBusy || this.#parked) {
@@ -421,7 +422,6 @@ class Lifecycle {
 			return;
 		}
 		await this.#stopPolling();
-		await this.#pages?.stop();
 	}
 
 	async #stopPolling(): Promise<void> {
