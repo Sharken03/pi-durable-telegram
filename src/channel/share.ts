@@ -108,9 +108,17 @@ export function addsShareReaction(update: Pick<MessageReactionUpdated, "old_reac
  * any other message is ignored. Never throws.
  */
 export async function shareFromReaction(rt: ChannelRuntime, update: MessageReactionUpdated): Promise<void> {
-	if (!addsShareReaction(update)) return;
 	const chatId = update.chat.id;
 	const messageId = update.message_id;
+	const shares = addsShareReaction(update);
+	// Reaction kinds only (emoji, custom_emoji, paid), never message text: shows that Telegram sends reactions.
+	rt.log.info("reaction_received", {
+		chat: chatId,
+		message: messageId,
+		kinds: update.new_reaction.map((reaction) => reaction.type).join(","),
+		shares,
+	});
+	if (!shares) return;
 	try {
 		const found = await findAnswer(rt, chatId, messageId);
 		if (found === undefined) {
