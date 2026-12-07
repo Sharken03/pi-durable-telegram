@@ -625,9 +625,12 @@ export async function rebuildMemory(tx: Tx, task: MemoryTask, conversationId: Co
 	await queueMemory(tx, task, conversationId, now - QUIET_MS);
 }
 
-/** The newest `count` chapters, oldest first, one paragraph each with its time and turn ids. */
-export function chapterLines(doc: MemoryDoc | undefined, count: number): string | undefined {
-	const chapters = (doc?.chapters ?? []).slice(-count);
+/**
+ * The newest `count` chapters, oldest first, one paragraph each with its time and turn ids; with `before`, only those
+ * that start before it.
+ */
+export function chapterLines(doc: MemoryDoc | undefined, count: number, before?: number): string | undefined {
+	const chapters = (doc?.chapters ?? []).slice(-count).filter((chapter) => before === undefined || chapter.from < before);
 	if (chapters.length === 0) return undefined;
 	return chapters
 		.map((chapter) => `${minuteOf(chapter.from)} – ${minuteOf(chapter.to)} (#${chapter.first}–#${chapter.last}) ${chapter.title}\n${chapter.text}`)

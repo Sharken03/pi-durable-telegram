@@ -18,8 +18,8 @@ export const SEED_END = "[End of the seed. The user's message:]";
 export const PROJECT_RULES =
 	"Before you run a project's commands or change its files on the phone, read that project's AGENTS.md and " +
 	"CLAUDE.md and follow them.";
-/** About 20k tokens of the newest turns, word for word. */
-export const SEED_TALK_CHARS = 60_000;
+/** About 20k tokens of the newest turns, word for word (Danish markdown is about 2 characters per token). */
+export const SEED_TALK_CHARS = 40_000;
 /** Claude Code's Read takes at most 2,000 lines at once. */
 const SEED_LINES = 1_800;
 /** One message or answer in the file; a longer one is cut and names its entry for `pd open`. */
@@ -28,8 +28,11 @@ const TURN_CHARS = 8_000;
 const INLINE_CHARS = 14_000;
 /** Claude Code's own start in a direct session (system prompt, tools), measured 2/12: about 17k tokens. */
 export const START_TOKENS = 17_000;
-const CHARS_PER_TOKEN = 3.5;
+/** Measured 7/12 on the seed files as Read shows them (with line numbers): Danish markdown. */
+const CHARS_PER_TOKEN = 2;
 const CHAPTERS = 3;
+/** The newest turns show each tool call; older turns show one line that counts them and names the changed files. */
+const FULL_TOOLS = 3;
 /** The phone takes a task of at most 20,000 characters; the seed's own lines need some of it. */
 const TASK_ROOM = 18_500;
 
@@ -141,7 +144,7 @@ export async function newestTurns(reader: Reader, context: Context): Promise<{ i
 		for (const entry of page.items) {
 			if (!TurnEntry.is(entry)) continue;
 			const turn = entry.data as TurnData;
-			const text = turnText(Number(entry.id), turn);
+			const text = turnText(Number(entry.id), turn, "pd open", out.length < FULL_TOOLS);
 			const count = text.split("\n").length + 1;
 			if (out.length > 0 && (chars + text.length > SEED_TALK_CHARS || lines + count > SEED_LINES))
 				return out.sort((a, b) => a.turn.at - b.turn.at);
@@ -155,13 +158,41 @@ export async function newestTurns(reader: Reader, context: Context): Promise<{ i
 }
 
 /**
- * One turn as the file shows it: its entry id and time, the user's message, the answer, and the tools it used. A cut
- * text names the command that opens the whole turn: `pd open` on the phone, `history_open` for the bot.
+ * One turn as the file shows it: its entry id and time, the user's message, the answer, and the tools it used: each
+ * call, or with `allTools` false one line from `toolSummary`. A cut text names the command that opens the whole turn:
+ * `pd open` on the phone, `history_open` for the bot.
  */
-export function turnText(id: number, turn: TurnData, open = "pd open"): string {
+export function turnText(id: number, turn: TurnData, open = "pd open", allTools = true): string {
 	const head = `## #${id} · ${minuteOf(turn.at)} UTC · ${turn.model}`;
-	const tools = turn.tools === undefined || turn.tools.length === 0 ? [] : ["Tools:", ...turn.tools.map((line) => `- ${line}`)];
+	const lines = turn.tools ?? [];
+	const tools = lines.length === 0 ? [] : allTools ? ["Tools:", ...lines.map((line) => `- ${line}`)] : [toolSummary(lines)];
 	return [head, "User:", cut(turn.q, id, open), "", "Answer:", cut(turn.a, id, open), ...tools].join("\n");
+}
+
+/** The tools that change a file: their tool line names the file. */
+const CHANGES = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"]);
+const EARLIER = /^… (\d+) earlier calls$/;
+
+/** One line for a turn's tool lines: the calls per tool, most first, and the files the turn changed. */
+export function toolSummary(lines: readonly string[]): string {
+	const counts = new Map<string, number>();
+	const changed = new Set<string>();
+	let earlier = 0;
+	for (const line of lines) {
+		const skipped = EARLIER.exec(line);
+		if (skipped !== null) {
+			earlier += Number(skipped[1]);
+			continue;
+		}
+		const colon = line.indexOf(":");
+		const name = (colon < 0 ? line : line.slice(0, colon)).trim();
+		counts.set(name, (counts.get(name) ?? 0) + 1);
+		const file = colon < 0 ? "" : line.slice(colon + 1).trim();
+		if (CHANGES.has(name) && file !== "") changed.add(file);
+	}
+	const each = [...counts].sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} ${n}`);
+	if (earlier > 0) each.push(`${earlier} earlier`);
+	return `Tools: ${each.join(", ")}${changed.size === 0 ? "" : `; changed: ${[...changed].join(", ")}`}`;
 }
 
 /**
@@ -175,7 +206,8 @@ export function buildSeed(
 	room = INLINE_CHARS,
 ): Seed | undefined {
 	const items = memoryLines(memory.doc, { guide: true }) ?? memory.fallback;
-	const chapters = chapterLines(memory.doc, CHAPTERS);
+	// A chapter that starts after the oldest turn in the file only retells turns the file has word for word.
+	const chapters = chapterLines(memory.doc, CHAPTERS, turns[0]?.turn.at);
 	const parts = [
 		...(items === undefined ? [] : ["Memory:", items]),
 		...(chapters === undefined ? [] : ["", "Recent chapters, oldest first (UTC):", chapters]),
@@ -183,7 +215,7 @@ export function buildSeed(
 	const known = parts.length === 0 ? undefined : parts.join("\n");
 	if (known === undefined && turns.length === 0) return undefined;
 	const inline = known !== undefined && known.length <= Math.min(INLINE_CHARS, room) ? known : undefined;
-	const talk = turns.map(({ id, turn }) => turnText(id, turn));
+	const talk = turns.map(({ id, turn }, i) => turnText(id, turn, "pd open", turns.length - i <= FULL_TOOLS));
 	const file = [
 		...(known !== undefined && inline === undefined ? [known, ""] : []),
 		...(turns.length === 0
@@ -191,7 +223,7 @@ export function buildSeed(
 			: [
 					`# The topic's last ${turns.length} turns, word for word, oldest first`,
 					"Each turn: its entry id (for `pd open <id>`), when it ended, the model, the user's message, the answer, " +
-						"and the tools it used.",
+						`and the tools it used: each call in the newest ${FULL_TOOLS} turns, a count and the changed files before them.`,
 					"",
 					talk.join("\n\n"),
 				]),
