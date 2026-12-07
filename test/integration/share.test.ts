@@ -17,7 +17,7 @@ type Call = { method: string; fields: Record<string, string> };
 
 /** Telegraph's API in memory: an account, then pages at telegra.ph/<ascii title>-<n>. */
 function fakeTelegraph(calls: Call[]): Telegraph {
-	const fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+	const fake = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
 		const method = String(input).split("/").at(-1) ?? "";
 		const fields = Object.fromEntries(new URLSearchParams(String(init?.body)));
 		calls.push({ method, fields });
@@ -26,8 +26,8 @@ function fakeTelegraph(calls: Call[]): Telegraph {
 				? { access_token: "t0k" }
 				: { path: `${(fields.title ?? "").replace(/ /g, "-")}-${calls.length}`, url: `https://telegra.ph/${(fields.title ?? "").replace(/ /g, "-")}-${calls.length}` };
 		return new Response(JSON.stringify({ ok: true, result }));
-	}) as typeof fetch;
-	return new Telegraph({ fetch });
+	};
+	return new Telegraph({ fetch: fake as typeof fetch });
 }
 
 async function setup(answers: string[]): Promise<{ t: TestAgent; port: FakeTelegram; calls: Call[] }> {
@@ -90,7 +90,7 @@ test("/share as a reply shares the answer it replies to", async () => {
 		chat: { id: CHAT, type: "private", first_name: "U" },
 		from: { id: 1, is_bot: true, first_name: "Bot" },
 		text: first.text,
-	};
+	} as never;
 	await t.agent.channel.handleUpdate(update);
 	await waitFor(() => port.created(CHAT).find((m) => m.replyTo === 3));
 	const page = calls.find((call) => call.method === "createPage");
