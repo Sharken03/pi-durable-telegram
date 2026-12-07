@@ -9,7 +9,7 @@ export const TELEGRAPH_CONTENT_BYTES = 64 * 1024;
 export class TelegraphError extends Error {}
 
 export type TelegraphOptions = {
-	/** A token from the env (`TELEGRAPH_TOKEN`); without it the first page creates an account. */
+	/** An account's token (tests); without it the first page creates an account. */
 	readonly token?: string;
 	readonly origin?: string;
 	readonly fetch?: typeof fetch;
@@ -40,7 +40,10 @@ export class Telegraph {
 			signal,
 		);
 		if (asciiTitle(name) !== name) {
-			await this.#call("editPage", { access_token: token, path: page.path, title: name, author_name: "Orkestrator", content: json }, signal);
+			// The page exists already: a failed edit leaves it with the ASCII title, and the link still works.
+			await this.#call("editPage", { access_token: token, path: page.path, title: name, author_name: "Orkestrator", content: json }, signal).catch(
+				() => undefined,
+			);
 		}
 		return page.url;
 	}
