@@ -48,32 +48,41 @@ export function trouble(status: string | undefined): string | undefined {
 
 /**
  * Send Markdown to the chat as the bot's answers are sent: rich messages when the chat uses them, else Telegram HTML;
- * a chunk Telegram refuses goes again as plain text.
+ * a chunk Telegram refuses goes again as plain text. The ids of the sent messages go into `sent`, which is also
+ * returned: a caller that catches a failed send still has the ids of the messages before it.
  */
 export async function postAnswer(
 	port: TelegramPort,
 	rich: boolean,
 	chat: { chatId: number; threadId?: number },
 	markdown: string,
-): Promise<void> {
+	sent: number[] = [],
+): Promise<number[]> {
 	const where = chat.threadId === undefined ? {} : { threadId: chat.threadId };
 	if (rich) {
 		for (const part of splitRich(markdown)) {
 			try {
-				await port.sendMessage(chat.chatId, part, { rich: true, ...where });
+				sent.push(await port.sendMessage(chat.chatId, part, { rich: true, ...where }));
 			} catch {
-				await sendHtml(port, chat.chatId, flattenFolds(part), where);
+				await sendHtml(port, chat.chatId, flattenFolds(part), where, sent);
 			}
 		}
-	} else await sendHtml(port, chat.chatId, markdown, where);
+	} else await sendHtml(port, chat.chatId, markdown, where, sent);
+	return sent;
 }
 
-async function sendHtml(port: TelegramPort, chatId: number, markdown: string, where: { threadId?: number }): Promise<void> {
+async function sendHtml(
+	port: TelegramPort,
+	chatId: number,
+	markdown: string,
+	where: { threadId?: number },
+	sent: number[],
+): Promise<void> {
 	for (const chunk of splitForTelegram(markdown)) {
 		try {
-			await port.sendMessage(chatId, chunk.html, { html: true, ...where });
+			sent.push(await port.sendMessage(chatId, chunk.html, { html: true, ...where }));
 		} catch {
-			await port.sendMessage(chatId, chunk.plain, where);
+			sent.push(await port.sendMessage(chatId, chunk.plain, where));
 		}
 	}
 }

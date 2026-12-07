@@ -24,6 +24,7 @@ import type { FatalHandler } from "../runtime/fatal.ts";
 import { errorSummary, type Logger, silentLogger } from "../runtime/log.ts";
 import { ensurePrivateDir, makePrivate } from "../runtime/private-dir.ts";
 import type { TelegramPort } from "../telegram/port.ts";
+import type { Telegraph } from "../telegram/telegraph.ts";
 import { buildCatalog, parseRef, providersOf } from "./choices.ts";
 import { createEmptyAnswerExtension } from "./empty-answer.ts";
 import { createAgentModels, resolveModel, StartupError } from "./models.ts";
@@ -61,6 +62,8 @@ export type OpenAgentDeps = {
 	readonly restart?: (reason: string) => void;
 	/** Makes smaller copies of images too large for the model; default pi-images, null for none. */
 	readonly images?: ImageProcessor | null;
+	/** Publishes shared answers; default a Telegraph account made at the first share. */
+	readonly telegraph?: Telegraph;
 };
 
 export const DATABASE_FILE = "durable.sqlite";
@@ -115,6 +118,7 @@ export async function openAgent(config: Config, deps: OpenAgentDeps = {}): Promi
 			editRetryDelaysMs: deps.editRetryDelaysMs,
 			limits: deps.limits,
 			contextCap: config.contextCap,
+			telegraph: deps.telegraph,
 		}),
 	});
 	const registry = createRegistry();

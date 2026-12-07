@@ -11,7 +11,7 @@ export function updateKind(update: Update): string {
 
 type Parties = { chat: { id: number; type: string } | undefined; from: { id: number; is_bot: boolean } | undefined };
 
-/** Chat and sender of the kinds the channel handles: messages, button taps and draft stops. */
+/** Chat and sender of the kinds the channel handles: messages, button taps, draft stops and reactions. */
 function partiesOf(update: Update): Parties | undefined {
 	if (update.message !== undefined) return { chat: update.message.chat, from: update.message.from };
 	const query = update.callback_query;
@@ -19,11 +19,13 @@ function partiesOf(update: Update): Parties | undefined {
 	const stopped = update.stopped_message_generation;
 	// A stop names no sender; it comes from a private chat, whose id is the user's id.
 	if (stopped !== undefined) return { chat: stopped.chat, from: { id: stopped.chat.id, is_bot: false } };
+	const reaction = update.message_reaction;
+	if (reaction !== undefined) return { chat: reaction.chat, from: reaction.user };
 	return undefined;
 }
 
 /**
- * Only private messages, taps and stops from allow-listed, non-bot users in their own chat pass. The log fields carry
+ * Only private messages, taps, stops and reactions from allow-listed, non-bot users in their own chat pass. The log fields carry
  * ids and the update kind, never text or captions.
  */
 export function checkAccess(update: Update, allowed: ReadonlySet<number>): AccessDecision {

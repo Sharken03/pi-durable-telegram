@@ -44,6 +44,7 @@ import { draftScope } from "./draft-stop.ts";
 import { admit, type DuplicateReason, knownAs } from "./intake.ts";
 import { forwardMarker } from "./provenance.ts";
 import { type ChannelRuntime, type MessageScope, reply } from "./scope.ts";
+import { runShare, shareFromReaction } from "./share.ts";
 import { isStrayData, parkInNewTopic, strayTap } from "./stray-topics.ts";
 import { handleTap } from "./tap.ts";
 import { withTimeStamp } from "./time-stamp.ts";
@@ -80,6 +81,11 @@ async function route(rt: ChannelRuntime, update: Update): Promise<void> {
 	if (update.stopped_message_generation !== undefined) {
 		const draft = update.stopped_message_generation;
 		return stopFromDraft(rt, access.chatId, draft.draft_id, update.update_id);
+	}
+	// A reaction may share an answer; it runs detached, as it waits on Telegraph.
+	if (update.message_reaction !== undefined) {
+		rt.track(shareFromReaction(rt, update.message_reaction));
+		return;
 	}
 	const message = update.message as Message;
 	if (isTopicServiceOnly(message)) return rememberTopicName(rt.harness, message, BG);
@@ -165,6 +171,8 @@ async function runCommand(scope: MessageScope, typed: string, args: string): Pro
 			return detach(scope, "new", () => runNew(scope));
 		case "stop":
 			return detach(scope, "stop", () => runStop(scope));
+		case "share":
+			return detach(scope, "share", () => runShare(scope));
 		case "project":
 			return runProject(scope, args);
 		case "compact":

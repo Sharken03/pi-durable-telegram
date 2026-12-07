@@ -11,12 +11,14 @@ import {
 	UserEntry,
 } from "@earendil-works/pi-durable";
 import {
+	AnswerMessages,
 	Buttons,
 	DEFAULT_VIEW,
 	Delivered,
 	type DiffFile,
 	Diffs,
 	Retries,
+	rememberAnswer,
 	rememberButtons,
 	rememberDiffs,
 	rememberRetry,
@@ -246,7 +248,8 @@ async function sleepBeforeRetry(job: Job, state: SendState, delay: number, rateL
 
 /**
  * Commit the chunk's outcome. In the same commit, a sent rich chunk with the model's callback buttons keeps its
- * Markdown, a sent chunk with Full diff buttons keeps its diffs, and a sent error message keeps its request for Retry.
+ * Markdown, a sent chunk with Full diff buttons keeps its diffs, a sent error message keeps its request for Retry,
+ * and a sent message of an answer points to the answer's entry.
  */
 async function record(job: Job, state: SendState, index: number, sent: Sent, chunk?: Piece): Promise<SendState> {
 	const { inFlight: _cleared, editAttempts: _edits, rateLimitWaits: _waits, previewSkipped: _skipped, ...rest } = state;
@@ -268,6 +271,9 @@ async function record(job: Job, state: SendState, index: number, sent: Sent, chu
 		if (markdown !== undefined && hasCallbackButtons(markdown))
 			rememberButtons(await tx.doc(Buttons, id), sent.messageId, markdown);
 		if (diffs !== undefined) rememberDiffs(await tx.doc(Diffs, id), sent.messageId, diffs);
+		// `/share` and the ✍️ reaction find the answer's text by any of its messages.
+		if (state.outcome.kind === "answer" && chunk.document === undefined)
+			rememberAnswer(await tx.doc(AnswerMessages, id), [sent.messageId], state.outcome.entryId);
 	});
 	return next;
 }

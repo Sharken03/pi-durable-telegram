@@ -21,6 +21,7 @@ import { withoutTyping } from "../telegram/quiet-typing.ts";
 import { RICH_REJECTED_FILE, richRejectLog } from "../telegram/rich-log.ts";
 import { tracePort } from "../telegram/trace.ts";
 import type { TelegramPort } from "../telegram/port.ts";
+import type { Telegraph } from "../telegram/telegraph.ts";
 import { createRetryTransformer } from "../telegram/retry.ts";
 import { updateMenu } from "./commands/model.ts";
 import { ConversationDirectory, type StoredChoice } from "./conversations.ts";
@@ -76,6 +77,8 @@ export type TelegramChannelOptions = {
 	readonly previewIntervalMs?: number;
 	/** Pauses between final preview edits while Telegram is unreachable, before a new message is sent instead. */
 	readonly editRetryDelaysMs?: readonly number[];
+	/** Publishes shared answers on Telegraph (tests); default: an account made at the first share. */
+	readonly telegraph?: Telegraph;
 	/** The owner's channel hooks; plugins add to the set after the channel exists. Default: an empty set. */
 	readonly hooks?: ChannelHookSet;
 };
@@ -314,6 +317,7 @@ class Lifecycle {
 			onFatal: this.#d.onFatal,
 			now: () => new Date(),
 			plugins,
+			...(options.telegraph === undefined ? {} : { telegraph: options.telegraph }),
 		};
 	}
 
@@ -343,7 +347,7 @@ class Lifecycle {
 			let started = false;
 			this.#polling = bot
 				.start({
-					allowed_updates: ["message", "callback_query", "stopped_message_generation"],
+					allowed_updates: ["message", "callback_query", "stopped_message_generation", "message_reaction"],
 					onStart: (info) => {
 						started = true;
 						log.info("polling_started", { bot: info.username, allowed_users: rt.allowed.size });

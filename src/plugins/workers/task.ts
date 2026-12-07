@@ -1,7 +1,16 @@
 import { BACKGROUND_CONTEXT as BG, type Context } from "@earendil-works/chord/context";
 import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
 import { appendTurn, compacted, withoutCarry, withoutSeed } from "../../channel/direct-carry.ts";
-import { ChatInfo, ChatSettings, type ChatView, chatKey, TopicNames, viewOf } from "../../channel/docs.ts";
+import {
+	AnswerMessages,
+	ChatInfo,
+	ChatSettings,
+	type ChatView,
+	chatKey,
+	rememberAnswer,
+	TopicNames,
+	viewOf,
+} from "../../channel/docs.ts";
 import { admitIn } from "../../channel/intake.ts";
 import { Memory, type MemoryTask, queueMemory } from "../../channel/memory.ts";
 import { Notes, notesLines } from "../../channel/notes.ts";
@@ -532,6 +541,8 @@ export function createWorkerTask(deps: {
 		moved?: { id: string; model: string; retried?: boolean };
 		answer?: string;
 		lines?: readonly string[];
+		/** The answer's Telegram messages. */
+		sent?: number[];
 	}> {
 		if (state.chat === undefined || state.chat.chatId === 0 || client === undefined) return {};
 		// The answer is written to the worker's log before the turn ends, so the live text is the answer when the
@@ -601,14 +612,15 @@ export function createWorkerTask(deps: {
 			view,
 			rich,
 		);
+		const sent: number[] = [];
 		try {
-			await postAnswer(deps.port(), rich, state.chat, markdown);
+			await postAnswer(deps.port(), rich, state.chat, markdown, sent);
 		} catch (error) {
 			deps.log.warn("direct_answer_failed", { worker, ...telegramErrorSummary(error) });
 		}
 		await sendPhoneFiles(files, { client: phone, port: deps.port(), log: deps.log }, state.chat);
 		if (name !== undefined) await renameDirectTopic(runtime, state.chat, name);
-		return { answer, lines: turn.lines };
+		return { answer, lines: turn.lines, sent };
 	}
 
 	/**
@@ -730,7 +742,7 @@ export function createWorkerTask(deps: {
 				if (status !== undefined) await showProgress(state, task.input.worker, status, runtime.now(), true, verbose);
 				if (entry?.direct === true) {
 					// A crash between the post and the commit posts the answer again on the rerun: twice, never lost.
-					const { moved, answer, lines } = await postDirect(state, runtime, task.input.worker, entry, status, view);
+					const { moved, answer, lines, sent } = await postDirect(state, runtime, task.input.worker, entry, status, view);
 					if (answer !== undefined || moved !== undefined) await tidyUp(state, view, answer !== undefined);
 					const session = typeof status?.session === "string" ? status.session : undefined;
 					const app = moved === undefined ? await toApp(state, runtime, task.input.worker, status, context) : undefined;
@@ -753,7 +765,7 @@ export function createWorkerTask(deps: {
 							const model = status?.model ?? entry.model;
 							const account = model.split("/", 1)[0];
 							const used = status?.usage?.used;
-							await recordTurn(tx, runtime.conversationId, {
+							const turnId = await recordTurn(tx, runtime.conversationId, {
 								at: runtime.now(),
 								started: entry.started,
 								q,
@@ -767,6 +779,9 @@ export function createWorkerTask(deps: {
 								...(lines === undefined || lines.length === 0 ? {} : { tools: toolLines(lines) }),
 								source: "live",
 							});
+							// `/share` and the ✍️ reaction find the answer's text by any of its messages.
+							if (sent !== undefined && sent.length > 0)
+								rememberAnswer(await tx.doc(AnswerMessages, runtime.conversationId), sent, turnId);
 							if (deps.memory !== undefined)
 								await queueMemory(tx, deps.memory, runtime.conversationId, runtime.now(), { q, a: answer });
 						}

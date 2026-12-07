@@ -53,7 +53,7 @@ export function toolLines(lines: readonly string[]): string[] {
 	});
 }
 
-/** Append a finished turn to the topic's conversation, in the caller's commit. */
-export async function recordTurn(tx: Tx, conversationId: ConversationId, data: TurnData): Promise<void> {
-	await tx.appendEntry(TurnEntry, conversationId, { data });
+/** Append a finished turn to the topic's conversation, in the caller's commit; the entry's id. */
+export async function recordTurn(tx: Tx, conversationId: ConversationId, data: TurnData): Promise<number> {
+	return Number((await tx.appendEntry(TurnEntry, conversationId, { data })).id);
 }

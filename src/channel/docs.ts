@@ -98,6 +98,32 @@ export function rememberButtons(
 	while (doc.order.length > BUTTONS_RING_SIZE) delete doc.messages[String(doc.order.shift())];
 }
 
+/** The answer behind each Telegram message of the topic's recent answers: the entry that holds its text. */
+export const AnswerMessages = defineDoc<{ refs: Record<string, number>; order: number[] }>({
+	kind: "tg.answer-messages",
+	version: 1,
+	checkpointWhen: () => false,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({ refs: {}, order: [] }),
+});
+
+/** Messages kept per topic: an answer of several messages takes one place per message. */
+export const ANSWER_RING_SIZE = 300;
+
+/**
+ * Keep `entry` as the answer of `messageIds`: an assistant entry (an answer of the bot's model) or a turn entry (a
+ * direct answer). The oldest messages beyond ANSWER_RING_SIZE are dropped.
+ */
+export function rememberAnswer(doc: { refs: Record<string, number>; order: number[] }, messageIds: readonly number[], entry: number): void {
+	for (const id of messageIds) {
+		if (!Object.hasOwn(doc.refs, String(id))) doc.order.push(id);
+		doc.refs[String(id)] = entry;
+	}
+	while (doc.order.length > ANSWER_RING_SIZE) delete doc.refs[String(doc.order.shift())];
+}
+
 /** What a `/files` or `/git` message shows: the root it stays in, the directory, its entries, an open file, a repo. */
 export type FileView = {
 	root: string;

@@ -12,6 +12,7 @@ import type { FatalHandler } from "../runtime/fatal.ts";
 import type { Logger } from "../runtime/log.ts";
 import { telegramErrorSummary } from "../telegram/errors.ts";
 import type { TelegramPort } from "../telegram/port.ts";
+import type { Telegraph } from "../telegram/telegraph.ts";
 import type { ConversationDirectory } from "./conversations.ts";
 import type { ChannelHookSet } from "./hooks.ts";
 
@@ -49,6 +50,8 @@ export type ChannelRuntime = {
 	readonly onFatal: FatalHandler;
 	readonly now: () => Date;
 	readonly plugins: PluginReport;
+	/** Publishes shared answers (`/share`, the ✍️ reaction); absent: one account made for the process. */
+	readonly telegraph?: Telegraph;
 };
 
 /** One incoming message being handled. */

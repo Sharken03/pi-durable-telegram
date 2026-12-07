@@ -5,7 +5,7 @@ import { afterEach, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
-import { ChatMap, ChatSettings, chatKey, TopicNames } from "../../src/channel/docs.ts";
+import { AnswerMessages, ChatMap, ChatSettings, chatKey, TopicNames } from "../../src/channel/docs.ts";
 import { Notes } from "../../src/channel/notes.ts";
 import { PROJECT_RULES } from "../../src/channel/seed.ts";
 import { Memory } from "../../src/channel/memory.ts";
@@ -644,6 +644,13 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 		"each turn is kept whole as a tg.turn entry",
 	);
 	assert.ok(entries.filter((entry) => TurnEntry.is(entry)).every((entry) => entry.model === undefined), "the bot's model never reads them");
+	const answerIds = port.created(CHAT).filter((m) => m.text.includes("fra Opus")).map((m) => m.id);
+	const refs = (await t.agent.harness.snapshot(AnswerMessages, conversation, BG))?.refs ?? {};
+	assert.deepEqual(
+		answerIds.map((id) => refs[String(id)]),
+		entries.filter((entry) => TurnEntry.is(entry)).map((entry) => Number(entry.id)),
+		"each answer's message points to its turn, for /share",
+	);
 	const memory = await t.agent.harness.snapshot(Memory, conversation, BG);
 	assert.ok(memory?.taskId !== undefined && (memory.due ?? 0) > Date.now(), "the topic's memory waits for the topic to go quiet");
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 30, "kun dansk"));

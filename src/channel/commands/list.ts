@@ -4,6 +4,7 @@ import type { BotCommandSpec } from "../../telegram/port.ts";
 const BEFORE_PRESETS: readonly BotCommandSpec[] = [
 	{ command: "new", description: "Start a fresh context (history is kept)" },
 	{ command: "stop", description: "Stop the current run; queued messages continue" },
+	{ command: "share", description: "Share the last answer as a link (or reply to an answer, or react ✍️)" },
 	{ command: "compact", description: "Compact the context, optionally with instructions" },
 	{ command: "status", description: "Model, context, spend and queue" },
 	{ command: "cost", description: "Quota left at the providers" },

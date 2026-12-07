@@ -88,6 +88,7 @@ test("T-panel: /model, /m, /think and /t show the same panel; the aliases are no
 	const expectedMenu = [
 		"new",
 		"stop",
+		"share",
 		"compact",
 		"status",
 		"cost",
@@ -216,7 +217,7 @@ test("T-presets-checked: a preset level the model lacks becomes the nearest lowe
 	assert.match(warnings, /\\"Bad\\" is not a command name/);
 	assert.match(warnings, /unknown model \\"faux\/none\\"/);
 	assert.deepEqual(
-		port.commands.map((c) => c.command).filter((name) => !["new", "stop", "compact", "status", "project"].includes(name)),
+		port.commands.map((c) => c.command).filter((name) => !["new", "stop", "share", "compact", "status", "project"].includes(name)),
 		["cost", "login", "plugins", "files", "git", "reminders", "model", "think", "mid", "verbose", "reasoning", "tidy", "voice", "direct", "notes", "help"],
 	);
 	assert.equal((await send(t, port, 1, "/mid")).text, "Model: faux-think · low (mid).");

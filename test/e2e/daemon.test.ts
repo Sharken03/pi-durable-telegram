@@ -129,7 +129,7 @@ test("E2E-sigterm: SIGTERM mid-stream exits 0, confirms the offset and releases 
 			timeoutMs: 20_000,
 		});
 		const polled = api.calls.find((call) => call.method === "getUpdates")?.body.allowed_updates;
-		assert.deepEqual(polled, ["message", "callback_query", "stopped_message_generation"]);
+		assert.deepEqual(polled, ["message", "callback_query", "stopped_message_generation", "message_reaction"]);
 		const started = Date.now();
 		child.process.kill("SIGTERM");
 		const { code } = await child.exited;
