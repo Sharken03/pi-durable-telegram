@@ -2,6 +2,7 @@ import { posix } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
 import type { Cursor, EntryQuery, EntryRecord, Page } from "@earendil-works/pi-durable";
 import type { WorkerClient } from "../plugins/workers/rpc.ts";
+import { codePointCut, tail as endOf } from "../format/escape.ts";
 import { errorSummary, type Logger } from "../runtime/log.ts";
 import { chapterLines, type MemoryDoc, memoryLines } from "./memory.ts";
 import { type TurnData, TurnEntry } from "./turns.ts";
@@ -18,14 +19,30 @@ export const SEED_END = "[End of the seed. The user's message:]";
 export const PROJECT_RULES =
 	"Before you run a project's commands or change its files on the phone, read that project's AGENTS.md and " +
 	"CLAUDE.md and follow them.";
-/** About 22k tokens of the newest turns, word for word, at FILE_CHARS_PER_TOKEN. */
+/** At most about 22k tokens of the newest turns at FILE_CHARS_PER_TOKEN. */
 export const SEED_TALK_CHARS = 40_000;
+/** At most this many turns: older answers are cut short, so more would fit in SEED_TALK_CHARS than a session uses. */
+export const SEED_TURNS = 24;
+/**
+ * The file drops its oldest turns until it is below this, so one Read takes it in (Read stops near 25k tokens). The
+ * newest turn and a memory that does not fit in front of the message always stay, so a rare file is larger.
+ */
+export const SEED_FILE_CHARS = 40_000;
+/**
+ * How much of an answer the file shows, by the turn's place from the newest (0 = the newest): the newest FULL_TOOLS
+ * word for word, then the start and the end, then only the start. Measured 8/12 on 40 new sessions: most of what the
+ * first answer used came from the 3 newest turns; older answers' later parts were seldom used, and `pd open` gets them.
+ */
+const MIDDLE_TURNS = 8;
+const MIDDLE_HEAD = 1_200;
+const MIDDLE_TAIL = 300;
+const OLDER_HEAD = 400;
 /** Claude Code's Read takes at most 2,000 lines at once. */
 const SEED_LINES = 1_800;
 /** One message or answer in the file; a longer one is cut and names its entry for `pd open`. */
 const TURN_CHARS = 8_000;
 /** The memory in front of the message when it fits; the phone's limit leaves the rest for the user's message. */
-const INLINE_CHARS = 14_000;
+const INLINE_CHARS = 16_000;
 /**
  * Claude Code's own start in a direct session (system prompt, tools, the folder's CLAUDE.md), measured 8/12 on 26 new
  * sessions: 21k in a folder with a short CLAUDE.md, 25k with a long one.
@@ -136,8 +153,8 @@ export function seedPath(phoneProjects: string, conversation: number): string {
 }
 
 /**
- * The newest turns that fit in SEED_TALK_CHARS and SEED_LINES as the file shows them, oldest first, with their entry
- * ids. Imported turns have newer ids than their time: the turns are sorted by the time they ended.
+ * The newest turns, at most SEED_TURNS, that fit in SEED_TALK_CHARS and SEED_LINES as the file shows them, oldest
+ * first, with their entry ids. Imported turns have newer ids than their time: the turns are sorted by the time they ended.
  */
 export async function newestTurns(reader: Reader, context: Context): Promise<{ id: number; turn: TurnData }[]> {
 	const out: { id: number; turn: TurnData }[] = [];
@@ -149,8 +166,9 @@ export async function newestTurns(reader: Reader, context: Context): Promise<{ i
 		for (const entry of page.items) {
 			if (!TurnEntry.is(entry)) continue;
 			const turn = entry.data as TurnData;
-			const text = turnText(Number(entry.id), turn, "pd open", out.length < FULL_TOOLS);
+			const text = seedTurnText(Number(entry.id), turn, out.length);
 			const count = text.split("\n").length + 1;
+			if (out.length >= SEED_TURNS) return out.sort((a, b) => a.turn.at - b.turn.at);
 			if (out.length > 0 && (chars + text.length > SEED_TALK_CHARS || lines + count > SEED_LINES))
 				return out.sort((a, b) => a.turn.at - b.turn.at);
 			out.push({ id: Number(entry.id), turn });
@@ -167,11 +185,29 @@ export async function newestTurns(reader: Reader, context: Context): Promise<{ i
  * call, or with `allTools` false one line from `toolSummary`. A cut text names the command that opens the whole turn:
  * `pd open` on the phone, `history_open` for the bot.
  */
-export function turnText(id: number, turn: TurnData, open = "pd open", allTools = true): string {
+export function turnText(
+	id: number,
+	turn: TurnData,
+	open = "pd open",
+	allTools = true,
+	answer?: { head: number; tail: number },
+): string {
 	const head = `## #${id} · ${minuteOf(turn.at)} UTC · ${turn.model}`;
 	const lines = turn.tools ?? [];
 	const tools = lines.length === 0 ? [] : allTools ? ["Tools:", ...lines.map((line) => `- ${line}`)] : [toolSummary(lines)];
-	return [head, "User:", cut(turn.q, id, open), "", "Answer:", cut(turn.a, id, open), ...tools].join("\n");
+	const said = answer === undefined ? cut(turn.a, id, open) : shorten(turn.a, id, open, answer.head, answer.tail);
+	return [head, "User:", cut(turn.q, id, open), "", "Answer:", said, ...tools].join("\n");
+}
+
+/** A turn as the seed file shows it, by its place from the newest turn (0 = the newest). */
+export function seedTurnText(id: number, turn: TurnData, place: number): string {
+	const answer =
+		place < FULL_TOOLS
+			? undefined
+			: place < MIDDLE_TURNS
+				? { head: MIDDLE_HEAD, tail: MIDDLE_TAIL }
+				: { head: OLDER_HEAD, tail: 0 };
+	return turnText(id, turn, "pd open", place < FULL_TOOLS, answer);
 }
 
 /** The tools that change a file: their tool line names the file. */
@@ -211,8 +247,11 @@ export function buildSeed(
 	room = INLINE_CHARS,
 ): Seed | undefined {
 	const items = memoryLines(memory.doc, { guide: true }) ?? memory.fallback;
-	// A chapter that starts after the oldest turn in the file only retells turns the file has word for word.
-	const chapters = chapterLines(memory.doc, CHAPTERS, turns[0]?.turn.at);
+	// A chapter that starts after the oldest whole answer only retells turns the file has word for word; older chapters
+	// cover the turns whose answers the file cuts.
+	const whole = newestFirst(turns).slice(0, FULL_TOOLS);
+	const wholeFrom = whole.length === 0 ? undefined : Math.min(...whole.map(({ turn }) => turn.at));
+	const chapters = chapterLines(memory.doc, CHAPTERS, wholeFrom);
 	const parts = [
 		...(items === undefined ? [] : ["Memory:", items]),
 		...(chapters === undefined ? [] : ["", "Recent chapters, oldest first (UTC):", chapters]),
@@ -220,26 +259,36 @@ export function buildSeed(
 	const known = parts.length === 0 ? undefined : parts.join("\n");
 	if (known === undefined && turns.length === 0) return undefined;
 	const inline = known !== undefined && known.length <= Math.min(INLINE_CHARS, room) ? known : undefined;
-	// The same turns as newestTurns counted with each call: the newest ids, which it reads first.
-	const full = new Set(turns.map(({ id }) => id).sort((x, y) => y - x).slice(0, FULL_TOOLS));
-	const talk = turns.map(({ id, turn }) => turnText(id, turn, "pd open", full.has(id)));
-	const file = [
-		...(known !== undefined && inline === undefined ? [known, ""] : []),
-		...(turns.length === 0
-			? []
-			: [
-					`# The topic's last ${turns.length} turns, word for word, oldest first`,
-					"Each turn: its entry id (for `pd open <id>`), when it ended, the model, the user's message, the answer, " +
-						`and the tools it used: each call in the newest ${FULL_TOOLS} turns, a count and the changed files before them.`,
-					"",
-					talk.join("\n\n"),
-				]),
-	].join("\n");
+	// Each turn's place among the kept turns: by id, the newest first, as newestTurns read them.
+	const talkOf = (kept: typeof turns) => {
+		const places = new Map(newestFirst(kept).map(({ id }, place) => [id, place]));
+		return kept.map(({ id, turn }) => seedTurnText(id, turn, places.get(id) ?? 0));
+	};
+	const fileOf = (from: number) =>
+		[
+			...(known !== undefined && inline === undefined ? [known, ""] : []),
+			...(from >= turns.length
+				? []
+				: [
+						`# The topic's last ${turns.length - from} turns, oldest first`,
+						"Each turn: its entry id (for `pd open <id>`), when it ended, the model, the user's message, the answer, " +
+							`and the tools it used: each call in the newest ${FULL_TOOLS} turns, a count and the changed files before them. ` +
+							`The newest ${Math.min(FULL_TOOLS, turns.length - from)} answers are word for word; older ones are cut ` +
+							"where `… cut` says, and `pd open <id>` gives the whole turn.",
+						"",
+						talkOf(turns.slice(from)).join("\n\n"),
+					]),
+		].join("\n");
+	// The oldest turns go until one Read takes the whole file in; the newest turn always stays.
+	let from = 0;
+	let file = fileOf(from);
+	while (file.length > SEED_FILE_CHARS && from < turns.length - 1) file = fileOf(++from);
+	const kept = turns.slice(from);
 	return {
 		file,
 		...(inline === undefined ? {} : { inline }),
-		turns: turns.length,
-		...(turns[0] === undefined ? {} : { from: turns[0].turn.at }),
+		turns: kept.length,
+		...(kept[0] === undefined ? {} : { from: kept[0].turn.at }),
 		tokens:
 			START_TOKENS + Math.round(file.length / FILE_CHARS_PER_TOKEN + (inline?.length ?? 0) / INLINE_CHARS_PER_TOKEN),
 	};
@@ -257,7 +306,7 @@ export function withSeed(seed: Seed, why: string, path: string | undefined, topi
 			: [
 					`Before you answer, read ${path} with your Read tool: ` +
 						(seed.turns > 0
-							? `the topic's last ${seed.turns} turns word for word${seed.from === undefined ? "" : ` (since ${minuteOf(seed.from)} UTC)`}, with the tools each turn used, so you know what was read and done.`
+							? `the topic's last ${seed.turns} turns${seed.from === undefined ? "" : ` (since ${minuteOf(seed.from)} UTC)`}, the newest ${Math.min(seed.turns, FULL_TOOLS)} word for word, with the tools each turn used, so you know what was read and done.`
 							: "the topic's memory.") +
 						(seed.inline === undefined && seed.turns > 0 ? " The topic's memory is at its top." : ""),
 				];
@@ -273,6 +322,19 @@ export function withSeed(seed: Seed, why: string, path: string | undefined, topi
 		SEED_END,
 		text,
 	].join("\n");
+}
+
+/** The turns by id, the newest first: the order newestTurns reads them in. */
+function newestFirst<T extends { id: number }>(turns: readonly T[]): T[] {
+	return [...turns].sort((a, b) => b.id - a.id);
+}
+
+/** The start and the end of a long text, and a line between them that names what opens the whole of it. */
+function shorten(text: string, id: number, open: string, head: number, tail: number): string {
+	const gone = text.length - head - tail;
+	if (gone <= 0) return text;
+	const start = text.slice(0, codePointCut(text, head));
+	return `${start}\n… cut: ${gone} characters; ${open} ${id}${tail === 0 ? "" : `\n${endOf(text, tail)}`}`;
 }
 
 function cut(text: string, id: number, open: string): string {

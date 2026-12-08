@@ -1454,7 +1454,7 @@ test("direct rotation: after a long pause a large session starts over from the s
 	assert.equal(put?.args.path, `/phone/projekter/chats/.seeds/${topic}.md`);
 	assert.equal(put?.args.overwrite, true);
 	const file = Buffer.from(String(put?.args.content_base64), "base64").toString();
-	assert.match(file, /^# The topic's last 1 turns, word for word, oldest first\n/);
+	assert.match(file, /^# The topic's last 1 turns, oldest first\n/);
 	assert.match(file, /\nUser:\nførste\n\nAnswer:\nSvar fra w1$/);
 	const start = fake.calls.filter((call) => call.name === "start_agent")[1];
 	assert.equal(start?.args.resume_session, undefined, "a new session");

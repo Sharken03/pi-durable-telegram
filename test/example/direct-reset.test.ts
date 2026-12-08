@@ -51,7 +51,7 @@ test("seed block: the reason, the file to read, the lookup, the memory, then the
 	assert.ok(seed !== undefined);
 	const text = withSeed(seed, "This topic's previous session (abc) was idle.", "/p/chats/.seeds/3.md", 3, withCarry(["User: x"], "Hej"));
 	assert.ok(text.startsWith("[New session for this topic. This topic's previous session (abc) was idle. The bot keeps"));
-	assert.match(text, /\nBefore you answer, read \/p\/chats\/\.seeds\/3\.md with your Read tool: the topic's last 1 turns word for word/);
+	assert.match(text, /\nBefore you answer, read \/p\/chats\/\.seeds\/3\.md with your Read tool: the topic's last 1 turns( \(since [^)]*\))?, the newest 1 word for word/);
 	assert.match(text, /`pd search <words> --topic 3`/);
 	assert.match(text, /\nMemory:\nRules:\n- Kun dansk \(2026-12-02\)\n\[End of the seed\. The user's message:\]\n/);
 	assert.equal(withoutCarry(text), "Hej");

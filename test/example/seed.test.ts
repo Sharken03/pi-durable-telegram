@@ -8,9 +8,12 @@ import {
 	FILE_CHARS_PER_TOKEN,
 	INLINE_CHARS_PER_TOKEN,
 	newestTurns,
+	SEED_FILE_CHARS,
 	SEED_TALK_CHARS,
+	SEED_TURNS,
 	START_TOKENS,
 	seedPath,
+	seedTurnText,
 	toolSummary,
 	turnText,
 	withSeed,
@@ -47,9 +50,9 @@ test("toolSummary: calls per tool, most first, earlier calls, and the changed fi
 });
 
 test("newestTurns: the newest turns that fit as the file shows them, sorted by the time they ended", async () => {
-	// Each big turn is about 8,100 characters in the file (its answer is cut there): four fit in SEED_TALK_CHARS.
+	// Each big turn is about 8,100 characters in the file (its message is cut there): four fit in SEED_TALK_CHARS.
 	const entries = [
-		...Array.from({ length: 10 }, (_, i) => turnEntry(i + 1, { at: DAY + (i + 1) * 1_000, q: "q", a: "y".repeat(9_000), model: "m" })),
+		...Array.from({ length: 10 }, (_, i) => turnEntry(i + 1, { at: DAY + (i + 1) * 1_000, q: "y".repeat(9_000), a: "a", model: "m" })),
 		other(11),
 		// Imported after the others, but older: it sorts by its time.
 		turnEntry(12, { at: DAY, q: "importeret", a: "kort", model: "m" }),
@@ -58,6 +61,28 @@ test("newestTurns: the newest turns that fit as the file shows them, sorted by t
 	assert.deepEqual(turns.map((each) => each.id), [12, 7, 8, 9, 10]);
 	assert.ok(SEED_TALK_CHARS < 5 * 8_080);
 	assert.deepEqual(await newestTurns(reader([other(1)]) as never, BG), []);
+	const many = Array.from({ length: 30 }, (_, i) => turnEntry(i + 1, { at: DAY + i, q: "q", a: "a", model: "m" }));
+	const newest = await newestTurns(reader(many) as never, BG);
+	assert.equal(newest.length, SEED_TURNS);
+	assert.equal(newest[0]?.id, 30 - SEED_TURNS + 1);
+});
+
+test("seedTurnText: the newest three answers whole, then the start and the end, then only the start", () => {
+	const turn = { at: DAY, q: "q", a: `${"a".repeat(2_000)}${"z".repeat(1_000)}`, model: "m" };
+	assert.match(seedTurnText(5, turn, 2), /\nAnswer:\na{2000}z{1000}$/);
+	assert.match(seedTurnText(5, turn, 3), /\nAnswer:\na{1200}\n… cut: 1500 characters; pd open 5\nz{300}$/);
+	assert.match(seedTurnText(5, turn, 8), /\nAnswer:\na{400}\n… cut: 2600 characters; pd open 5$/);
+	assert.match(seedTurnText(5, { ...turn, a: "kort" }, 8), /\nAnswer:\nkort$/);
+});
+
+test("buildSeed: the file stays below one Read and drops its oldest turns", () => {
+	const turns = Array.from({ length: 6 }, (_, i) => ({ id: i + 1, turn: { at: DAY + i, q: "q".repeat(7_000), a: "a", model: "m" } }));
+	const seed = buildSeed({}, turns);
+	assert.ok((seed?.file.length ?? 0) <= SEED_FILE_CHARS);
+	assert.equal(seed?.turns, 5);
+	assert.equal(seed?.from, DAY + 1);
+	assert.ok(seed?.file.startsWith("# The topic's last 5 turns, oldest first\n"));
+	assert.ok(!seed?.file.includes("## #1 "));
 });
 
 test("buildSeed: memory inline when it fits, else at the top of the file; tokens count both; nothing for an empty topic", () => {
@@ -79,7 +104,7 @@ test("buildSeed: memory inline when it fits, else at the top of the file; tokens
 		`Memory:\n${MEMORY_GUIDE}\n\nRules (the user's words):\n- "Kun dansk" (2026-12-03, #9)\n\nRecent chapters, oldest first (UTC):\n` +
 			"2026-12-04 07:00 – 2026-12-04 08:01 (#1–#2) Start\nVi gik i gang.",
 	);
-	assert.ok(seed?.file.startsWith("# The topic's last 1 turns, word for word, oldest first\n"));
+	assert.ok(seed?.file.startsWith("# The topic's last 1 turns, oldest first\n"));
 	assert.equal(seed?.turns, 1);
 	assert.equal(seed?.from, DAY);
 	const fileTokens = (seed?.file.length ?? 0) / FILE_CHARS_PER_TOKEN;
@@ -111,4 +136,21 @@ test("buildSeed: an imported turn, older than its id, is counted and shown the s
 	const file = buildSeed({}, [turn(9, 0), turn(5, 1), turn(7, 2), turn(8, 3)])?.file ?? "";
 	assert.match(file, /## #9 [^\n]*\nUser:\nq\n\nAnswer:\na\nTools:\n- Bash: ls/);
 	assert.match(file, /## #5 [^\n]*\nUser:\nq\n\nAnswer:\na\nTools: Bash 1\n/);
+});
+
+test("buildSeed: a chapter over turns whose answers are cut stays; one over the whole answers goes", () => {
+	const turns = [1, 2, 3, 4, 5].map((id) => ({ id, turn: { at: DAY + id * 60_000, q: "q", a: "a", model: "m" } }));
+	const doc: MemoryDoc = {
+		items: [],
+		nextId: 1,
+		removed: [],
+		chapters: [
+			{ from: DAY + 60_000, to: DAY + 120_000, first: 1, last: 2, title: "Afkortet", text: "Tur 1 og 2." },
+			{ from: DAY + 180_000, to: DAY + 300_000, first: 3, last: 5, title: "Hele", text: "Tur 3 til 5." },
+		],
+		cursor: 5,
+	};
+	const seed = buildSeed({ doc }, turns);
+	assert.match(seed?.inline ?? "", /Afkortet/);
+	assert.doesNotMatch(seed?.inline ?? "", /Hele/);
 });
