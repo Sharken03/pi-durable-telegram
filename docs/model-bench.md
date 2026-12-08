@@ -16,6 +16,12 @@ read the env file):
 
 - `--variants`: `provider/model:effort`, comma-separated. Add `+helper` for the web rule that sends research to a
   helper. The default is the DeepSeek set of 29/11. List a variant twice to see how much the answers vary.
+- `+live` takes the web rule from the host's `~/work/.mcp.json`, so the bench uses the rule the bot uses now.
+- `@<chars>` gives the web server another `maxInlineContentChars` (the limit for the text of one search; 30000 by
+  default), for example `deepseek/deepseek-flash:low+live@15000`. The bench copies the host's `web-search.json`
+  without the Exa key to the run's temporary directory; the key goes to the web server only in its environment.
+  Compare with `@30000`, so both variants use the same path.
+- Each line has the model requests, input tokens (new and cached), cost, and the web calls with their characters.
 - `--cases`: `C1,C3,...`; the default is all. A case is one message or several in one chat.
 - One line per run goes to the log; the JSONL has the answer, `/status`, tool and worker calls and log problems.
 - 8 cases take about 2 minutes per variant. Each run costs under $0.01 with DeepSeek Flash.

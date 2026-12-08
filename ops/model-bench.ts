@@ -4,8 +4,9 @@
  *
  *   node ops/model-bench.ts --env-file <env file> [--variants deepseek/deepseek-flash:low+helper,...] [--cases C1,C3]
  *
- * A variant is `provider/model:effort`, with `+<rule>` for another web rule (`+v2`, `+helper`; `base` is the live one). A case is
- * one message, or several in one chat (a follow-up question). How to run it and the results so far:
+ * A variant is `provider/model:effort`, with `+<rule>` for another web rule (`+v2`, `+helper`, `+live` = the rule in
+ * the host's ~/work/.mcp.json) and `@<chars>` for another `maxInlineContentChars` of the web server (`@15000`). A case
+ * is one message, or several in one chat (a follow-up question). How to run it and the results so far:
  * docs/model-bench.md.
  *
  * Web search is real. Workers and the phone's file tools go to a fake home-agent on 127.0.0.1 with its own small
@@ -15,6 +16,7 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { openAgent } from "../src/agent/open.ts";
 import { loadConfig } from "../src/config/load.ts";
@@ -127,13 +129,70 @@ const RULES: Record<string, string> = {
 	v2: `${WEB_RULE} ${FETCH_RULE} ${SOURCE_RULE}`,
 	helper: `${WEB_RULE} ${FETCH_RULE} ${HELPER_RULE}`,
 };
-function webConfig(home: string, rule: string, phone: string) {
+/** The web rule of the live bot, from the host's ~/work/.mcp.json. */
+async function liveRule(home: string): Promise<string> {
+	const live = JSON.parse(await readFile(join(home, "work/.mcp.json"), "utf8")) as {
+		mcpServers?: { web?: { instructions?: string } };
+	};
+	const rule = live.mcpServers?.web?.instructions;
+	if (!rule) throw new Error("no web instructions in ~/work/.mcp.json");
+	return rule;
+}
+
+/** Env name that carries the Exa key from the live web config to the bench's web server, in memory only. */
+const EXA_KEY_ENV = "BENCH_EXA_API_KEY";
+
+/**
+ * A copy of the live web config in `dir` with another `maxInlineContentChars`. The Exa key is left out of the copy:
+ * it goes to the web server through `EXA_KEY_ENV`, so no key is written to disk.
+ */
+async function webSettings(home: string, dir: string, chars: number): Promise<Record<string, string>> {
+	const { exaApiKey, ...live } = JSON.parse(await readFile(join(home, ".pi/agent/web-search.json"), "utf8")) as Record<
+		string,
+		unknown
+	>;
+	await mkdir(dir, { recursive: true, mode: 0o700 });
+	await writeFile(join(dir, "web-search.json"), JSON.stringify({ ...live, maxInlineContentChars: chars }), { mode: 0o600 });
+	if (typeof exaApiKey === "string" && exaApiKey !== "") process.env[EXA_KEY_ENV] = exaApiKey;
+	return {
+		PI_CODING_AGENT_DIR: dir,
+		...(typeof exaApiKey === "string" && exaApiKey !== "" ? { EXA_API_KEY: `\${${EXA_KEY_ENV}}` } : {}),
+	};
+}
+
+/** Model requests, input tokens (new and cached), cost and characters of web results in one run's database. */
+function usage(dataDir: string) {
+	const db = new DatabaseSync(join(dataDir, "durable.sqlite"), { readOnly: true });
+	try {
+		const totals = { requests: 0, input: 0, cost: 0, webCalls: 0, webChars: 0 };
+		for (const row of db.prepare("select record from entries").all() as { record: string }[]) {
+			const entry = JSON.parse(row.record) as { kind?: string; model?: Record<string, unknown>[] };
+			const message = entry.model?.[0];
+			if (entry.kind === "pi.assistant" && message?.usage) {
+				const used = message.usage as { input?: number; cacheRead?: number; cost?: { total?: number } };
+				totals.requests++;
+				totals.input += (used.input ?? 0) + (used.cacheRead ?? 0);
+				totals.cost += used.cost?.total ?? 0;
+			}
+			if (entry.kind === "pi.tool-result" && String(message?.toolName).startsWith("mcp__web__")) {
+				totals.webCalls++;
+				for (const part of (message?.content ?? []) as { text?: string }[]) totals.webChars += part.text?.length ?? 0;
+			}
+		}
+		return totals;
+	} finally {
+		db.close();
+	}
+}
+
+function webConfig(home: string, rule: string, phone: string, env?: Record<string, string>) {
 	const web = {
 		command: join(home, "node/bin/node"),
 		args: [join(home, "mcp/web/node_modules/pi-web-access/dist/mcp-cli.js")],
 		cwd: "/tmp",
 		untrusted: true,
 		instructions: rule,
+		...(env === undefined ? {} : { env }),
 	};
 	// The phone's file tools, as agent8t in the live config, on the fake home-agent.
 	return JSON.stringify({ mcpServers: { web, agent8t: { url: phone } } });
@@ -148,20 +207,24 @@ function option(name: string): string | undefined {
 }
 
 async function runCase(variant: string, caseId: string, base: Record<string, string>) {
-	const [model = "", ruleName = "base"] = variant.split("+");
-	const rule = RULES[ruleName];
-	if (rule === undefined) throw new Error(`no rule ${ruleName}; use ${Object.keys(RULES).join(", ")}`);
+	const [name = "", chars] = variant.split("@");
+	const [model = "", ruleName = "base"] = name.split("+");
+	const userHome = process.env.HOME ?? "";
+	const rule = ruleName === "live" ? await liveRule(userHome) : RULES[ruleName];
+	if (rule === undefined) throw new Error(`no rule ${ruleName}; use live, ${Object.keys(RULES).join(", ")}`);
+	if (chars !== undefined && !/^\d+$/.test(chars)) throw new Error(`@${chars}: give a number of characters`);
 	const [ref = "", effort = "low"] = model.split(":");
 	const [provider = "", ...rest] = ref.split("/");
 	const dir = await mkdtemp(join(tmpdir(), "bench-"));
 	const work = join(dir, "work");
 	await mkdir(work, { recursive: true });
-	const agents = await readFile(join(process.env.HOME ?? "", "work/AGENTS.md"), "utf8").catch(() => "");
+	const agents = await readFile(join(userHome, "work/AGENTS.md"), "utf8").catch(() => "");
 	await writeFile(join(work, "AGENTS.md"), agents);
 	const workerCalls: string[] = [];
 	const files = phoneFiles();
 	const home = await fakeHomeAgent(workerCalls, files);
-	await writeFile(join(work, ".mcp.json"), webConfig(process.env.HOME ?? "", rule, home.url));
+	const webEnv = chars === undefined ? undefined : await webSettings(userHome, join(dir, "web"), Number(chars));
+	await writeFile(join(work, ".mcp.json"), webConfig(userHome, rule, home.url, webEnv));
 	Object.assign(process.env, base, {
 		PI_PROVIDER: provider,
 		PI_MODEL: rest.join("/"),
@@ -207,7 +270,17 @@ async function runCase(variant: string, caseId: string, base: Record<string, str
 		const context = /Context: ([0-9.]+k?) \//.exec(status)?.[1];
 		const problems = logs.filter((line) => /problem|FATAL|error/i.test(line));
 		const phone = { files, calls: workerCalls };
-		return { seconds, context, checks: check(caseId, answer, phone), answer, status, workerCalls, tools, problems };
+		await agent.channel.stop().catch(() => undefined);
+		await agent.harness.close(BG).catch(() => undefined);
+		const used = (() => {
+			try {
+				return usage(join(dir, "data"));
+			} catch (error) {
+				problems.push(`usage: ${String(error)}`);
+				return undefined;
+			}
+		})();
+		return { seconds, context, usage: used, checks: check(caseId, answer, phone), answer, status, workerCalls, tools, problems };
 	} finally {
 		await agent.channel.stop().catch(() => undefined);
 		await agent.harness.close(BG).catch(() => undefined);
@@ -235,7 +308,11 @@ for (const caseId of cases) {
 		const result = await runCase(variant, caseId, base).catch((error: unknown) => ({ error: String(error) }));
 		const row = { caseId, variant, ...result };
 		await writeFile(out, `${JSON.stringify(row)}\n`, { flag: "a" });
-		const line = "error" in result ? `ERROR ${result.error}` : `${result.seconds.toFixed(1)} s, context ${result.context ?? "?"}, ${result.workerCalls.length} worker calls${result.checks ? `, checks ${result.checks.passed}/${result.checks.total}` : ""}`;
+		const used = "error" in result ? undefined : result.usage;
+		const spent = used
+			? `, ${used.requests} requests, ${Math.round(used.input / 1000)}k input, $${used.cost.toFixed(4)}, web ${used.webCalls} calls ${Math.round(used.webChars / 1000)}k chars`
+			: "";
+		const line = "error" in result ? `ERROR ${result.error}` : `${result.seconds.toFixed(1)} s, context ${result.context ?? "?"}${spent}, ${result.workerCalls.length} worker calls${result.checks ? `, checks ${result.checks.passed}/${result.checks.total}` : ""}`;
 		console.log(`${caseId} ${variant}: ${line}`);
 	}
 }
