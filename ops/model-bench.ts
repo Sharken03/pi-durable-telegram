@@ -79,13 +79,16 @@ const CHECKS: Record<string, { expect: RegExp[]; minLinks?: number }> = {
 	S8: { expect: [/\b1[56][.:]\d{2}\b/] },
 	S9: { expect: [/Wolford/i, /ikke (kunne )?bekræfte|ikke bekræftet|kunne ikke|fandt ikke|ikke fundet|usikker|alle er bekræftet/i], minLinks: 2 },
 };
+/** The answer without its step lists. The "More" fold holds the answer itself (/tidy fold), so it stays. */
+const withoutSteps = (answer: string) => answer.replace(/<details><summary>(?!More )[\s\S]*?<\/details>/g, "");
+
 /** How many checks the final answer passes; the step lists and links inside them do not count. */
 function check(caseId: string, answer: string, phone?: Phone) {
 	const own = PHONE_CHECKS[caseId];
-	if (own !== undefined && phone !== undefined) return own(answer.replace(/<details>[\s\S]*?<\/details>/g, ""), phone);
+	if (own !== undefined && phone !== undefined) return own(withoutSteps(answer), phone);
 	const rule = CHECKS[caseId];
 	if (rule === undefined) return undefined;
-	const text = answer.replace(/<details>[\s\S]*?<\/details>/g, "");
+	const text = withoutSteps(answer);
 	const failed = rule.expect.filter((pattern) => !pattern.test(text)).map(String);
 	const links = new Set(text.match(/https?:\/\/[^\s)\]>"]+/g) ?? []).size;
 	if (rule.minLinks !== undefined && links < rule.minLinks) failed.push(`links ${links} < ${rule.minLinks}`);
