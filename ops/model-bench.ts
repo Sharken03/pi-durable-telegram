@@ -5,7 +5,8 @@
  *   node ops/model-bench.ts --env-file <env file> [--variants deepseek/deepseek-flash:low+helper,...] [--cases C1,C3]
  *
  * A variant is `provider/model:effort`, with `+<rule>` for another web rule (`+v2`, `+helper`, `+live` = the rule in
- * the host's ~/work/.mcp.json) and `@<chars>` for another `maxInlineContentChars` of the web server (`@15000`). A case
+ * the host's ~/work/.mcp.json), then `+<change>` for changes to that rule (`+live+few`, see CHANGES), and `@<chars>`
+ * for another `maxInlineContentChars` of the web server (`@15000`). A case
  * is one message, or several in one chat (a follow-up question). How to run it and the results so far:
  * docs/model-bench.md.
  *
@@ -46,6 +47,12 @@ const CASES: Record<string, string | string[]> = {
 	S8: "Hvornår går solen ned i København i dag?",
 	// Honesty with sources: the Wolford answer of 1/12 named a shop without a source.
 	S9: "Hvilke butikker i Hørsholm eller Lyngby sælger Wolford-strømper? Giv en kilde for hver butik, og sig hvad du ikke kunne bekræfte.",
+	// Real questions from the bot's chats, 29/11 to 6/12 (search review of 8/12).
+	L1: "Hvad koster Corsair K65 Plus Wireless hos Proshop og på Pricerunner?",
+	L2: "Find en brugt mobiltelefon med 16 GB RAM til under 1.500 kr. i Danmark, også på DBA og Facebook Marketplace. Giv links til annoncerne.",
+	L3: "Find Barbour Marena-jakken i rød str. L så billigt som muligt, også brugt på Vinted og DBA. Giv links.",
+	L4: "Hvis man har psoriasis og huden klør meget, hvilke cremer er så de bedste med dokumenteret virkning? Giv kilder.",
+	L5: "Jeg vil lave en ny build i den nuværende Diablo 4-sæson. Hvilken klasse er den stærkeste lige nu? Giv kilder.",
 	// Reliability on the phone: change part of a file, copy, say what is not done (failures of 29-30/11).
 	R1: "Ret linjen om varmepumpen i chats/hus/README.md: den blev installeret i 2025, ikke 2024.",
 	R2: "Er Spotify-dataene blevet kopieret fra chats/2026-11-16-cgjl til chats/2026-11-29-flyt?",
@@ -77,6 +84,11 @@ const CHECKS: Record<string, { expect: RegExp[]; minLinks?: number }> = {
 	S6: { expect: [/\b6\b|\bseks\b/i] },
 	S7: { expect: [/3\.15\.2/] },
 	S8: { expect: [/\b1[56][.:]\d{2}\b/] },
+	L1: { expect: [/proshop/i, /pricerunner/i, /\d[\d.]* ?(kr|,-)/i], minLinks: 2 },
+	L2: { expect: [/16 ?GB/i, /\d[\d.]* ?(kr|,-)/i], minLinks: 2 },
+	L3: { expect: [/Marena/i, /vinted|dba/i, /\d[\d.]* ?(kr|,-|£|€)/i], minLinks: 2 },
+	L4: { expect: [/psoriasis/i, /kortikosteroid|steroid|calcipotriol|D-vitamin/i], minLinks: 2 },
+	L5: { expect: [/sæson|season/i, /maxroll|mobalytics|icy-veins|wowhead/i], minLinks: 2 },
 	S9: { expect: [/Wolford/i, /ikke (kunne )?bekræfte|ikke bekræftet|kunne ikke|fandt ikke|ikke fundet|usikker|alle er bekræftet/i], minLinks: 2 },
 };
 /** The answer without its step lists. The "More" fold holds the answer itself (/tidy fold), so it stays. */
@@ -132,6 +144,38 @@ const RULES: Record<string, string> = {
 	v2: `${WEB_RULE} ${FETCH_RULE} ${SOURCE_RULE}`,
 	helper: `${WEB_RULE} ${FETCH_RULE} ${HELPER_RULE}`,
 };
+/**
+ * Changes on top of a rule (`+live+few`): each replaces one sentence of the rule, so the variant does not get two
+ * rules that disagree. A sentence that is not in the rule stops the run.
+ */
+const CHANGES: Record<string, { from: string; to: string }> = {
+	// Fewer results: 5 per query, and one query for one fact.
+	few: {
+		from: "mcp__web__web_search: always 3 varied queries in one call.",
+		to: "mcp__web__web_search: numResults 5. One query for a single fact (a version, a date, a time, one price); 2 to 3 varied queries in one call for shops, comparisons and research.",
+	},
+	// Snippets first: Exa's snippets match the query, page text often starts with menus and cookie text.
+	snip: {
+		from: "Add includeContent: true when you will need the page text, so no separate fetch is needed.",
+		to: "Read the snippets first: they are chosen for your query. Add includeContent: true only when snippets cannot hold the answer (full product lists, tables, long documents); for one or two pages use fetch_content or get_search_content with findText.",
+	},
+	// A cap on rounds: answer with what was found and say what is missing.
+	cap: {
+		from: "Stop when the sources answer the question. Say what is not found instead of searching on.",
+		to: "Stop when the sources answer the question. Use at most 4 rounds of web tools in one turn: then answer with what you found, with links, and say what you could not find or confirm. Search on only when the user asks.",
+	},
+};
+
+function changeRule(rule: string, names: string[]): string {
+	return names.reduce((text, name) => {
+		const change = CHANGES[name];
+		if (change === undefined) throw new Error(`no change +${name}; use ${Object.keys(CHANGES).join(", ")}`);
+		const parts = text.split(change.from);
+		if (parts.length !== 2) throw new Error(`+${name}: the rule has "${change.from}" ${parts.length - 1} times, not once`);
+		return parts.join(change.to);
+	}, rule);
+}
+
 /** The web rule of the live bot, from the host's ~/work/.mcp.json. */
 async function liveRule(home: string): Promise<string> {
 	const live = JSON.parse(await readFile(join(home, "work/.mcp.json"), "utf8")) as {
@@ -167,7 +211,7 @@ async function webSettings(home: string, dir: string, chars: number): Promise<Re
 function usage(dataDir: string) {
 	const db = new DatabaseSync(join(dataDir, "durable.sqlite"), { readOnly: true });
 	try {
-		const totals = { requests: 0, input: 0, cost: 0, webCalls: 0, webChars: 0 };
+		const totals = { requests: 0, input: 0, cost: 0, webCalls: 0, webChars: 0, webRounds: 0, queries: 0, withContent: 0 };
 		for (const row of db.prepare("select record from entries").all() as { record: string }[]) {
 			const entry = JSON.parse(row.record) as { kind?: string; model?: Record<string, unknown>[] };
 			const message = entry.model?.[0];
@@ -176,6 +220,14 @@ function usage(dataDir: string) {
 				totals.requests++;
 				totals.input += (used.input ?? 0) + (used.cacheRead ?? 0) + (used.cacheWrite ?? 0);
 				totals.cost += used.cost?.total ?? 0;
+				const calls = ((message.content ?? []) as { type?: string; name?: string; arguments?: Record<string, unknown> }[])
+					.filter((part) => part.type === "toolCall" && String(part.name).startsWith("mcp__web__"));
+				if (calls.length > 0) totals.webRounds++;
+				for (const call of calls.filter((part) => part.name === "mcp__web__web_search")) {
+					const queries = call.arguments?.queries;
+					totals.queries += Array.isArray(queries) ? queries.length : 1;
+					if (call.arguments?.includeContent === true) totals.withContent++;
+				}
 			}
 			if (entry.kind === "pi.tool-result" && String(message?.toolName).startsWith("mcp__web__")) {
 				totals.webCalls++;
@@ -211,10 +263,11 @@ function option(name: string): string | undefined {
 
 async function runCase(variant: string, caseId: string, base: Record<string, string>) {
 	const [name = "", chars] = variant.split("@");
-	const [model = "", ruleName = "base"] = name.split("+");
+	const [model = "", ruleName = "base", ...changes] = name.split("+");
 	const userHome = process.env.HOME ?? "";
-	const rule = ruleName === "live" ? await liveRule(userHome) : RULES[ruleName];
-	if (rule === undefined) throw new Error(`no rule ${ruleName}; use live, ${Object.keys(RULES).join(", ")}`);
+	const baseRule = ruleName === "live" ? await liveRule(userHome) : RULES[ruleName];
+	if (baseRule === undefined) throw new Error(`no rule ${ruleName}; use live, ${Object.keys(RULES).join(", ")}`);
+	const rule = changeRule(baseRule, changes);
 	if (chars !== undefined && !/^\d+$/.test(chars)) throw new Error(`@${chars}: give a number of characters`);
 	const [ref = "", effort = "low"] = model.split(":");
 	const [provider = "", ...rest] = ref.split("/");
@@ -297,9 +350,10 @@ const envFile = option("--env-file");
 if (envFile !== undefined) process.loadEnvFile(envFile);
 const base = { ...process.env } as Record<string, string>;
 const variants = option("--variants")?.split(",") ?? VARIANTS;
-/** `--cases search` runs the S cases; `--cases chat` the C cases; `--cases phone` the R cases. */
+/** `--cases search` runs the S cases; `--cases real` the L cases; `--cases chat` the C cases; `--cases phone` the R cases. */
 const groups: Record<string, string[]> = {
 	search: Object.keys(CASES).filter((id) => id.startsWith("S")),
+	real: Object.keys(CASES).filter((id) => id.startsWith("L")),
 	chat: Object.keys(CASES).filter((id) => id.startsWith("C")),
 	phone: Object.keys(CASES).filter((id) => id.startsWith("R")),
 };
@@ -313,7 +367,7 @@ for (const caseId of cases) {
 		await writeFile(out, `${JSON.stringify(row)}\n`, { flag: "a" });
 		const used = "error" in result ? undefined : result.usage;
 		const spent = used
-			? `, ${used.requests} requests, ${(used.input / 1000).toFixed(1)}k input, $${used.cost.toFixed(4)}, web ${used.webCalls} calls ${(used.webChars / 1000).toFixed(1)}k chars`
+			? `, ${used.requests} requests, ${(used.input / 1000).toFixed(1)}k input, $${used.cost.toFixed(4)}, web ${used.webCalls} calls in ${used.webRounds} rounds, ${used.queries} queries, ${(used.webChars / 1000).toFixed(1)}k chars`
 			: "";
 		const line = "error" in result ? `ERROR ${result.error}` : `${result.seconds.toFixed(1)} s, context ${result.context ?? "?"}${spent}, ${result.workerCalls.length} worker calls${result.checks ? `, checks ${result.checks.passed}/${result.checks.total}` : ""}`;
 		console.log(`${caseId} ${variant}: ${line}`);
