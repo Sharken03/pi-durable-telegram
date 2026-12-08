@@ -199,7 +199,7 @@ test("H-rich-pasted-search: talk and all see the pasted text, labelled; author h
 	assert.deepEqual([human.status, human.pastedDropped, human.unknownDropped], ["none", 1, 0]);
 	assert.match(
 		render(ix, { query, author: "human" }, human),
-		/\npasted rows left out \(sent by Алекс, whose words is unknown\): 1; author any shows them\n/,
+		/\npasted rows left out \(sent by Алекс, whose words are unknown\): 1; author any shows them\n/,
 	);
 	for (const args of [{}, { author: "pi" as const }]) {
 		const other = search(ix, { query, ...args });

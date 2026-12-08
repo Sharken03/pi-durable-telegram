@@ -169,9 +169,9 @@ function usage(dataDir: string) {
 			const entry = JSON.parse(row.record) as { kind?: string; model?: Record<string, unknown>[] };
 			const message = entry.model?.[0];
 			if (entry.kind === "pi.assistant" && message?.usage) {
-				const used = message.usage as { input?: number; cacheRead?: number; cost?: { total?: number } };
+				const used = message.usage as { input?: number; cacheRead?: number; cacheWrite?: number; cost?: { total?: number } };
 				totals.requests++;
-				totals.input += (used.input ?? 0) + (used.cacheRead ?? 0);
+				totals.input += (used.input ?? 0) + (used.cacheRead ?? 0) + (used.cacheWrite ?? 0);
 				totals.cost += used.cost?.total ?? 0;
 			}
 			if (entry.kind === "pi.tool-result" && String(message?.toolName).startsWith("mcp__web__")) {
@@ -310,7 +310,7 @@ for (const caseId of cases) {
 		await writeFile(out, `${JSON.stringify(row)}\n`, { flag: "a" });
 		const used = "error" in result ? undefined : result.usage;
 		const spent = used
-			? `, ${used.requests} requests, ${Math.round(used.input / 1000)}k input, $${used.cost.toFixed(4)}, web ${used.webCalls} calls ${Math.round(used.webChars / 1000)}k chars`
+			? `, ${used.requests} requests, ${(used.input / 1000).toFixed(1)}k input, $${used.cost.toFixed(4)}, web ${used.webCalls} calls ${(used.webChars / 1000).toFixed(1)}k chars`
 			: "";
 		const line = "error" in result ? `ERROR ${result.error}` : `${result.seconds.toFixed(1)} s, context ${result.context ?? "?"}${spent}, ${result.workerCalls.length} worker calls${result.checks ? `, checks ${result.checks.passed}/${result.checks.total}` : ""}`;
 		console.log(`${caseId} ${variant}: ${line}`);
