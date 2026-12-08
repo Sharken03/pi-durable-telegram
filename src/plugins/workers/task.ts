@@ -26,7 +26,7 @@ import { topicNotModified } from "../../telegram/rename-topic.ts";
 import { postAnswer, takeRename, trouble, unframe } from "./direct-answer.ts";
 import { sendPhoneFiles, takeFiles } from "./direct-files.ts";
 import { directFinal } from "./direct-view.ts";
-import { formatProgress, PROGRESS_LINES, turnActive, type WorkerView } from "./progress.ts";
+import { formatProgress, PROGRESS_LINES, turnActive, type WorkerView, withAnswerSoFar } from "./progress.ts";
 import type { WorkerClient } from "./rpc.ts";
 
 /**
@@ -312,19 +312,25 @@ export function createWorkerTask(deps: {
 		now: number,
 		final: boolean,
 		verbose: "off" | "on" | "full",
+		writing = false,
 	): Promise<State> {
 		if (!progressOn || state.chat === undefined || client === undefined) return state;
 		if (final && state.message === undefined) return state; // a worker done before the first poll needs no message
 		// /verbose off shows no progress; a message sent before the switch still gets its end state.
 		if (!final && verbose === "off") return state;
 		let lines: readonly string[] = [];
+		let partial = "";
 		if (!final && verbose !== "off") {
 			const count = PROGRESS_LINES[verbose];
 			const read = await client
-				.json<{ progress?: unknown; turn_events?: unknown }>("worker_progress", { worker_id: worker, lines: count }, undefined, {
-					idempotent: true,
-				})
+				.json<{ progress?: unknown; turn_events?: unknown; partial?: unknown }>(
+					"worker_progress",
+					{ worker_id: worker, lines: count },
+					undefined,
+					{ idempotent: true },
+				)
 				.catch(() => undefined);
+			if (writing && typeof read?.partial === "string") partial = read.partial;
 			const all = Array.isArray(read?.progress)
 				? read.progress.filter((line): line is string => typeof line === "string")
 				: [];
@@ -332,7 +338,8 @@ export function createWorkerTask(deps: {
 			const fresh = typeof read?.turn_events === "number" ? Math.max(0, read.turn_events) : all.length;
 			lines = fresh === 0 ? [] : all.slice(-Math.min(fresh, all.length)).slice(-count);
 		}
-		const text = formatProgress(worker, view, final ? [] : lines, verbose === "full");
+		// A direct turn also shows the answer as it is written; the finished answer comes as its own message.
+		const text = withAnswerSoFar(formatProgress(worker, view, final ? [] : lines, verbose === "full"), partial);
 		if (text === state.text || (!final && state.at !== undefined && now - state.at < MIN_EDIT_MS)) return state;
 		const { chatId, threadId } = state.chat;
 		try {
@@ -729,7 +736,7 @@ export function createWorkerTask(deps: {
 					// "typing" while any worker runs, direct or started by the bot, so the topic looks busy until the answer.
 					state = entry?.direct === true ? await showDirect(state, runtime) : await showTyping(state, runtime.now());
 					const before = state.message;
-					state = await showProgress(state, task.input.worker, status, runtime.now(), false, verbose);
+					state = await showProgress(state, task.input.worker, status, runtime.now(), false, verbose, entry?.direct === true);
 					// A new message clears "typing" in Telegram: show it again at once.
 					if (state.message !== before) state = await showTyping({ ...state, typed: undefined }, runtime.now());
 					// The Telegram app hides "typing" about 6 s after the last one, and a poll itself takes some seconds: a

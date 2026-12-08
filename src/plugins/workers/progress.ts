@@ -1,4 +1,4 @@
-import { escapeHtml } from "../../format/escape.ts";
+import { escapeHtml, tail } from "../../format/escape.ts";
 
 /** A worker as home-agent's `agent_status` and `worker_progress` describe it; every field after `status` may be absent. */
 export type WorkerView = {
@@ -111,4 +111,25 @@ function fullBody(lines: readonly string[]): string {
 	}
 	flush();
 	return parts.join("\n");
+}
+
+/** The answer text in a progress message: the end of what is being written, so the reader sees it before the turn ends. */
+export const ANSWER_SO_FAR_CHARS = 1_500;
+
+/**
+ * `text` with the end of the answer being written under it, as plain text: at most ANSWER_SO_FAR_CHARS, and never past
+ * PROGRESS_MAX_CHARS. A cut start shows "…". Nothing is added for empty text.
+ */
+export function withAnswerSoFar(text: string, partial: string): string {
+	const said = partial.trim();
+	if (said === "") return text;
+	// "\n\n" and "…" also take room.
+	const room = Math.min(ANSWER_SO_FAR_CHARS, PROGRESS_MAX_CHARS - text.length - 3);
+	if (room < 100) return text;
+	// Escaping makes the text longer, so the end is cut until its escaped form fits.
+	let take = Math.min(said.length, room);
+	let shown = escapeHtml(tail(said, take));
+	while (shown.length > room && take > 50) shown = escapeHtml(tail(said, (take -= 50)));
+	if (shown.length > room) return text;
+	return `${text}\n\n${take < said.length ? "…" : ""}${shown}`;
 }

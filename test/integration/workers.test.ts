@@ -969,6 +969,7 @@ test("direct in a rich chat with verbose full: a silent progress message with th
 	assert.match(progress, /claude\/opus/, "the head line names the worker");
 	assert.match(progress, /Jeg kigger i testen/, "this turn's words are in the message");
 	assert.doesNotMatch(progress, /old turn line/, "only this turn's lines");
+	assert.match(progress, /\n\nSvaret er$/, "the answer being written shows at the end");
 	assert.equal(port.drafts.length, 0, "a direct topic sends no draft");
 	assert.ok(port.calls.some((call) => call.method === "sendChatAction"), "typing shows while it works");
 	// The phone's next poll brings another step; Telegram allows an edit per 5 s, so this waits for the first one.
