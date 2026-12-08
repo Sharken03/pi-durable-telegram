@@ -29,26 +29,26 @@ function built(): { fx: Fixture; ix: HistoryIndex } {
 	return { fx, ix };
 }
 const ids = (text: string, section: string) =>
-	[...(text.split(`${section}:\n`)[1]?.split(/\n(?:до|после):/)[0] ?? "").matchAll(/^#(\d+)/gm)].map((m) =>
+	[...(text.split(`${section}:\n`)[1]?.split(/\n(?:before|after):/)[0] ?? "").matchAll(/^#(\d+)/gm)].map((m) =>
 		Number(m[1]),
 	);
 
 test("H-open-neighbours: rows of the same conversation in order, not id±N", () => {
 	const { ix } = built();
 	const text = openEntry(ix, { id: 15, before: 2, after: 2 });
-	assert.match(text, /^#15 · 2026-11-01 14:02 · результат bash · нить 3 · pi.tool-result/);
+	assert.match(text, /^#15 · 2026-11-01 14:02 · result bash · thread 3 · pi.tool-result/);
 	assert.match(text, /\/dev\/sda1 80G 61G 19G/);
-	assert.deepEqual(ids(text, "до"), [11, 13], "16 and 17 belong to the helper's conversation");
-	assert.deepEqual(ids(text, "после"), [20, 24]);
-	assert.deepEqual(ids(openEntry(ix, { id: 20, before: 2, after: 0 }), "до"), [13, 15], "not the helper's 16, 17");
+	assert.deepEqual(ids(text, "before"), [11, 13], "16 and 17 belong to the helper's conversation");
+	assert.deepEqual(ids(text, "after"), [20, 24]);
+	assert.deepEqual(ids(openEntry(ix, { id: 20, before: 2, after: 0 }), "before"), [13, 15], "not the helper's 16, 17");
 	assert.deepEqual(
-		ids(openEntry(ix, { id: 27, before: 0, after: 2 }), "после"),
+		ids(openEntry(ix, { id: 27, before: 0, after: 2 }), "after"),
 		[29, 31],
 		"the prompt entry 28 is left out",
 	);
 	const last = openEntry(ix, { id: 35, after: 5 });
-	assert.match(last, /после: конец разговора/);
-	assert.match(openEntry(ix, { id: 99 }), /записи #99 нет/);
+	assert.match(last, /after: end of the conversation/);
+	assert.match(openEntry(ix, { id: 99 }), /entry #99 is not/);
 });
 
 test("H-open-full: the original in full, thinking left out, calls shown", () => {
@@ -57,17 +57,17 @@ test("H-open-full: the original in full, thinking left out, calls shown", () => 
 	assert.match(text, /Проверяю диск\./);
 	assert.match(text, /→ bash\ncommand: df -h \/srv/);
 	assert.doesNotMatch(text, /секретное рассуждение/);
-	assert.match(openEntry(ix, { id: 16 }), /нить 1334 \(помощник, задача 1333\) · pi.user/);
-	assert.match(openEntry(ix, { id: 16 }), /вход\(helper_assignment\)/);
+	assert.match(openEntry(ix, { id: 16 }), /thread 1334 \(helper, task 1333\) · pi.user/);
+	assert.match(openEntry(ix, { id: 16 }), /input\(helper_assignment\)/);
 });
 
 test("H-open-episode: from the run's input to the next input, with the helpers it started", () => {
 	const { ix } = built();
 	const text = openEntry(ix, { id: 15, episode: true });
-	assert.match(text, /эпизод: #11 … #20, записей 4/);
+	assert.match(text, /episode: #11 … #20, 4 entries/);
 	assert.match(text, /▶ #15/);
 	assert.doesNotMatch(text, /#24 ·/);
-	assert.match(text, /помощник: нить 1334 \(задача 1333\), первая запись #16/);
+	assert.match(text, /helper: thread 1334 \(task 1333\), first entry #16/);
 });
 
 test("H-plugin: history is a builtin; its tools search and open over the data directory", async () => {
@@ -82,11 +82,11 @@ test("H-plugin: history is a builtin; its tools search and open over the data di
 		return ((result?.output ?? []) as { text: string }[])[0]?.text ?? "";
 	};
 	const found = await run(searchTool, { query: "прибрался за собой", author: "human" });
-	assert.match(found, /^#11 · 2026-11-01 14:01 · Алекс\(human\) · нить 3 · = · почему на сервере/m);
-	assert.match(found, /покрытие: индекс до #35, хвост покрыт/);
+	assert.match(found, /^#11 · 2026-11-01 14:01 · Алекс\(human\) · thread 3 · = · почему на сервере/m);
+	assert.match(found, /index: up to #35, complete/);
 	assert.equal(fx.index, join(fx.dir, INDEX_FILE));
-	assert.match(await run(openTool, { id: 11, after: 1 }), /после:\n#13/);
-	assert.match(await run(searchTool, { query: "x", since: "1-2-3" }), /ошибка: .*YYYY-MM-DD/);
+	assert.match(await run(openTool, { id: 11, after: 1 }), /after:\n#13/);
+	assert.match(await run(searchTool, { query: "x", since: "1-2-3" }), /error: .*YYYY-MM-DD/);
 });
 
 test("H-exam: scores hit@k, origin, none and a lagging index after one catch-up", () => {

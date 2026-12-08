@@ -121,7 +121,7 @@ test("H-variant-level: ~ rows sit below exact ones, are read on their own and me
 	assert.ok(only.hits.every((h) => h.match === "~"));
 	assert.match(
 		render(ix, { query: "закрыла сессией вчера" }, only),
-		/точных совпадений нет; другие формы слов или написания имён \(~\):\n#5[03] .* ~ /,
+		/no exact match; other word forms or spellings of names \(~\):\n#5[03] .* ~ /,
 	);
 	const off = search(ix, { query: "закрыла сессией вчера" }, { ...DEFAULT_SETTINGS, partial: false, variants: false });
 	assert.equal(off.status, "none", "--settings variants:false is the level before");
@@ -280,7 +280,7 @@ test("H-partial-slots: ≈ counts a name by any spelling, a word only as itself;
 		[[50, "≈", 5, 6]],
 		"the name counts as found in its other spelling; rows without it stay under minIdf",
 	);
-	assert.match(render(ix, { query: q }, r), /точных совпадений нет; по части слов \(5 из 6\):\n#50 .* ≈ /);
+	assert.match(render(ix, { query: q }, r), /no exact match; some of the words \(5 of 6\):\n#50 .* ≈ /);
 	const off = search(ix, { query: q }, { ...DEFAULT_SETTINGS, thesaurus: false }, thesaurus);
 	assert.equal(off.status, "none", "without the thesaurus the row is under minIdf, as before");
 	assert.equal(

@@ -191,7 +191,7 @@ test("H-rich-pasted-search: talk and all see the pasted text, labelled; author h
 			[[54, "quote", "pasted"]],
 			mode,
 		);
-		assert.match(render(ix, { query, mode }, found), /#54 · .* · вставка\(pasted\) · .* · = · Итог: миграция складов/);
+		assert.match(render(ix, { query, mode }, found), /#54 · .* · pasted\(pasted\) · .* · = · Итог: миграция складов/);
 	}
 	for (const args of [{ author: "human" as const }, { author: "pi" as const }, { mode: "work" as const }])
 		assert.equal(search(ix, { query, ...args }).hits.length, 0, JSON.stringify(args));
@@ -199,12 +199,12 @@ test("H-rich-pasted-search: talk and all see the pasted text, labelled; author h
 	assert.deepEqual([human.status, human.pastedDropped, human.unknownDropped], ["none", 1, 0]);
 	assert.match(
 		render(ix, { query, author: "human" }, human),
-		/\nотброшено вставок \(прислал Алекс, чьи слова — не определено\): 1 — author any покажет\n/,
+		/\npasted rows left out \(sent by Алекс, whose words is unknown\): 1; author any shows them\n/,
 	);
 	for (const args of [{}, { author: "pi" as const }]) {
 		const other = search(ix, { query, ...args });
 		assert.equal(other.pastedDropped, 0, "counted only under author human");
-		assert.doesNotMatch(render(ix, { query, ...args }, other), /отброшено вставок/);
+		assert.doesNotMatch(render(ix, { query, ...args }, other), /pasted rows left out/);
 	}
 	assert.deepEqual(
 		search(ix, { query: "прислал исполнитель", author: "human" }).hits.map((h) => [h.entryId, h.part]),
@@ -398,7 +398,7 @@ test("H-origin-search: forwards, rich messages and machine inputs never answer a
 		"43:guard",
 		"44:unknown",
 	]);
-	assert.match(render(ix, { query: "закупка слонов" }, any), /вход\(forwarded\)/);
+	assert.match(render(ix, { query: "закупка слонов" }, any), /input\(forwarded\)/);
 });
 
 // Fake values in each secret's shape; built from pieces so the file holds no real-looking literal.
@@ -486,7 +486,7 @@ test("H-partial-threshold: a few of the words are no answer; most of them are a 
 	]);
 	const none = search(ix, { query: "мост слоны антарктида" });
 	assert.equal(none.status, "none", "one word of three: below half");
-	assert.match(render(ix, { query: "мост слоны антарктида" }, none), /совпадений нет/);
+	assert.match(render(ix, { query: "мост слоны антарктида" }, none), /no matches/);
 	const weak = search(ix, { query: "мост через реку антарктида" });
 	assert.equal(weak.status, "weak");
 	assert.deepEqual(
@@ -495,7 +495,7 @@ test("H-partial-threshold: a few of the words are no answer; most of them are a 
 	);
 	assert.match(
 		render(ix, { query: "мост через реку антарктида" }, weak),
-		/точных совпадений нет; по части слов \(3 из 4\):\n#47 .* ≈ /,
+		/no exact match; some of the words \(3 of 4\):\n#47 .* ≈ /,
 	);
 	const exact = search(ix, { query: "мост через реку" });
 	assert.equal(exact.status, "hits");

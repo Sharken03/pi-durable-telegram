@@ -87,18 +87,18 @@ test("H-search-states: hits, no matches, index behind, error are told apart", ()
 	const hit = search(ix, { query: "прибрался за собой" });
 	assert.equal(hit.status, "hits");
 	assert.equal(hit.hits[0]?.entryId, 11);
-	assert.match(render(ix, { query: "x" }, hit), /покрытие: индекс до #16, хвост покрыт/);
+	assert.match(render(ix, { query: "x" }, hit), /index: up to #16, complete/);
 	const none = search(ix, { query: "зюзюбрик" });
 	assert.equal(none.status, "none");
-	assert.match(render(ix, { query: "зюзюбрик" }, none), /совпадений нет/);
+	assert.match(render(ix, { query: "зюзюбрик" }, none), /no matches/);
 	append(fx.db, 5, ENTRIES.length);
 	const behind = search(ix, { query: "зюзюбрик" });
 	assert.equal(behind.status, "partial");
-	assert.match(render(ix, { query: "зюзюбрик" }, behind), /хвост не покрыт: \d+ записей/);
+	assert.match(render(ix, { query: "зюзюбрик" }, behind), /\d+ newer entries not indexed yet/);
 	ix.db.exec("drop table docs_fts");
 	const broken = search(ix, { query: "диск" });
 	assert.equal(broken.status, "error");
-	assert.match(render(ix, { query: "диск" }, broken), /^ошибка: /m);
+	assert.match(render(ix, { query: "диск" }, broken), /^error: /m);
 });
 
 test("H-search-ranking: exact ids, ё→е, modes, authors and dedup", () => {
@@ -137,7 +137,7 @@ test("H-search-dedup: one text in several rows is one line with a count", () => 
 		result.hits[0]?.same.toSorted(),
 		[40, 41, 42].filter((id) => id !== result.hits[0]?.entryId),
 	);
-	assert.match(render(ix, { query: "цитата" }, result), /та же строка ещё ×2/);
+	assert.match(render(ix, { query: "цитата" }, result), /same text also ×2/);
 	const raw = search(ix, { query: "цитата про мост" }, { ...DEFAULT_SETTINGS, dedup: false });
 	assert.equal(raw.hits.length, 3);
 });

@@ -117,7 +117,7 @@ export function createHistoryExtension(
 				return text(render(ix, args as SearchArgs, found));
 			} catch (error) {
 				const coverage = index === undefined ? "" : `\n${coverageLine(index.coverage())}`;
-				return text(`ошибка: ${errorSummary(error)}${coverage}`);
+				return text(`error: ${errorSummary(error)}${coverage}`);
 			}
 		},
 	};
@@ -131,7 +131,7 @@ export function createHistoryExtension(
 			try {
 				return text(openEntry(opened(), args as OpenArgs));
 			} catch (error) {
-				return text(`ошибка: ${errorSummary(error)}`);
+				return text(`error: ${errorSummary(error)}`);
 			}
 		},
 	};
