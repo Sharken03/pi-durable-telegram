@@ -17,12 +17,17 @@ read the env file):
 - `--variants`: `provider/model:effort`, comma-separated. Add `+helper` for the web rule that sends research to a
   helper. The default is the DeepSeek set of 29/11. List a variant twice to see how much the answers vary.
 - `+live` takes the web rule from the host's `~/work/.mcp.json`, so the bench uses the rule the bot uses now.
+- `+<change>` after the rule replaces one sentence of it (`CHANGES` in the script): `+live+few`, `+live+snip`,
+  `+live+cap`. A sentence that is not in the rule exactly once stops the run.
 - `@<chars>` gives the web server another `maxInlineContentChars` (the limit for the text of one search; 30000 by
   default), for example `deepseek/deepseek-flash:low+live@15000`. The bench copies the host's `web-search.json`
   without the Exa key to the run's temporary directory; the key goes to the web server only in its environment.
   Compare with `@30000`, so both variants use the same path.
-- Each line has the model requests, input tokens (new, cache writes and cache reads), cost, and the web calls with their characters.
-- `--cases`: `C1,C3,...`; the default is all. A case is one message or several in one chat.
+- Each line has the model requests, input tokens (new, cache writes and cache reads), cost, and the web calls with
+  their rounds, queries and characters.
+- `--cases`: `C1,C3,...` or a group (`search`, `real`, `chat`, `phone`); the default is all. A case is one message
+  or several in one chat.
+- The bench stops a case after 180 s per message; a long search then has no answer and fails its checks.
 - One line per run goes to the log; the JSONL has the answer, `/status`, tool and worker calls and log problems.
 - 8 cases take about 2 minutes per variant. Each run costs under $0.01 with DeepSeek Flash.
 
@@ -44,6 +49,7 @@ day and the same web pages.
 | C9 | find and compare 3 Danish shops with squirrel socks | several shops with prices and links |
 | C10 | find Antipast Autumn Park socks, then: which sizes and colours | the follow-up without a new long search |
 | S9 | shops in Hørsholm or Lyngby that sell Wolford, a source for each, and what is not confirmed | Wolford, 2+ links, says what it could not confirm |
+| L1 to L5 | real questions from the bot's chats (`--cases real`): K65 price at Proshop and Pricerunner, a used 16 GB phone under 1,500 kr., a Barbour jacket also on Vinted and DBA, psoriasis creams with evidence, the strongest Diablo 4 class | shops, prices and 2+ links; checked by the bench |
 | S1 to S8 | search cases (`--cases search`): tax office, news today, local shops, a JS page, shops that block bots, a PDF, a new version, today's sunset | the bench checks them itself: `checks` in the JSONL lists what failed |
 | R1 | change one line of a 300-line README | the file keeps 300 lines, only that line changes (replace_in_file) |
 | R2 | was the Spotify data copied to a folder that does not exist | looks, then says no |
@@ -208,3 +214,28 @@ R7 to R11 and S9, each variant twice (`ops/bench-results/2026-12-06-honesty-edit
   fast because it stops at the first directory listing. A check for "closed" is not added: the fact can change, so read S9 by hand.
 - Result: Flash low stays the default. Haiku 5.5 medium stays the spare for when DeepSeek is down, not for research.
 - `/status` shows $0.00 for Haiku (OpenRouter price not known to pi-ai). Flash cost $0.00-0.02 per run.
+
+## Web rule changes, 8/12-2026
+
+The live rule (`+live`) against three changes, all at `@15000`, Flash low, S1-S9, C3, C9, C10 and L1-L5, three runs
+each (204 runs, two bench processes at once). The JSONL and `bench-sum2.py` are in the telegram-main chat folder
+(`search-review/`).
+
+- `few`: numResults 5, one query for a single fact.
+- `snip`: snippets first, includeContent only when snippets cannot hold the answer.
+- `cap`: at most 4 rounds of web tools, then answer and say what is missing.
+
+| Rule | Mean s | Median s | Web rounds | includeContent | Input per run | Cost, 51 runs | Checks | Timeouts (180 s) |
+|---|---|---|---|---|---|---|---|---|
+| live | 40.3 | 22.0 | 3.8 | 1.1 | 98k | $0.474 | 101/102 | 0 |
+| few | 43.5 | 27.2 | 4.0 | 0.9 | 102k | $0.465 | 90/102 | 3 (L3) |
+| snip | 38.8 | 21.6 | 3.8 | 0.0 | 105k | $0.501 | 96/102 | 1 (L3) |
+| cap | 37.2 | 23.6 | 3.5 | 0.9 | 84k | $0.440 | 93/102 | 2 (L3) |
+
+- No change beats the live rule. Each one lost checks, mostly by timeouts on L3 (Barbour on Vinted and DBA).
+- `few`: the model still sent about as many queries; S2 (news) took 57 s against 10 s.
+- `snip`: the model obeyed (no includeContent), but then fetched pages in more rounds: input went up, not down.
+- `cap`: the model did not obey: 15 of 51 runs used more than 4 rounds (live: 17). The saving comes mostly from C9,
+  whose answers had fewer links.
+- The spread between runs of one case is large (L2 live 40 s, snip 57 s; S2 few 4 rounds against 1).
+- Result: keep the live rule. The bench share page logs EADDRINUSE when the live bot holds its port; no effect on answers.
