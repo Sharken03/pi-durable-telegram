@@ -5,6 +5,8 @@ import type { Cursor, EntryRecord } from "@earendil-works/pi-durable";
 import { MEMORY_GUIDE, type MemoryDoc } from "../../src/channel/memory.ts";
 import {
 	buildSeed,
+	FILE_CHARS_PER_TOKEN,
+	INLINE_CHARS_PER_TOKEN,
 	newestTurns,
 	SEED_TALK_CHARS,
 	START_TOKENS,
@@ -80,7 +82,9 @@ test("buildSeed: memory inline when it fits, else at the top of the file; tokens
 	assert.ok(seed?.file.startsWith("# The topic's last 1 turns, word for word, oldest first\n"));
 	assert.equal(seed?.turns, 1);
 	assert.equal(seed?.from, DAY);
-	assert.equal(seed?.tokens, START_TOKENS + Math.round(((seed?.file.length ?? 0) + (seed?.inline?.length ?? 0)) / 2));
+	const fileTokens = (seed?.file.length ?? 0) / FILE_CHARS_PER_TOKEN;
+	const inlineTokens = (seed?.inline?.length ?? 0) / INLINE_CHARS_PER_TOKEN;
+	assert.equal(seed?.tokens, START_TOKENS + Math.round(fileTokens + inlineTokens));
 	const tight = buildSeed({ doc }, turns, 50);
 	assert.equal(tight?.inline, undefined, "no room in front of a long message");
 	assert.ok(tight?.file.startsWith(`Memory:\n${MEMORY_GUIDE}\n\nRules (the user's words):`));

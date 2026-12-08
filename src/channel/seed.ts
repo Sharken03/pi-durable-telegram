@@ -18,7 +18,7 @@ export const SEED_END = "[End of the seed. The user's message:]";
 export const PROJECT_RULES =
 	"Before you run a project's commands or change its files on the phone, read that project's AGENTS.md and " +
 	"CLAUDE.md and follow them.";
-/** About 20k tokens of the newest turns, word for word (Danish markdown is about 2 characters per token). */
+/** About 22k tokens of the newest turns, word for word, at FILE_CHARS_PER_TOKEN. */
 export const SEED_TALK_CHARS = 40_000;
 /** Claude Code's Read takes at most 2,000 lines at once. */
 const SEED_LINES = 1_800;
@@ -26,10 +26,15 @@ const SEED_LINES = 1_800;
 const TURN_CHARS = 8_000;
 /** The memory in front of the message when it fits; the phone's limit leaves the rest for the user's message. */
 const INLINE_CHARS = 14_000;
-/** Claude Code's own start in a direct session (system prompt, tools), measured 2/12: about 17k tokens. */
-export const START_TOKENS = 17_000;
-/** Measured 7/12 on the seed files as Read shows them (with line numbers): Danish markdown. */
-const CHARS_PER_TOKEN = 2;
+/**
+ * Claude Code's own start in a direct session (system prompt, tools, the folder's CLAUDE.md), measured 8/12 on 26 new
+ * sessions: 21k in a folder with a short CLAUDE.md, 25k with a long one.
+ */
+export const START_TOKENS = 23_000;
+/** The memory in front of the message: Danish markdown, measured 7/12. */
+export const INLINE_CHARS_PER_TOKEN = 2;
+/** The seed file as Read shows it: its line numbers make it cost more, measured 8/12 on 40 new sessions. */
+export const FILE_CHARS_PER_TOKEN = 1.85;
 const CHAPTERS = 3;
 /** The newest turns show each tool call; older turns show one line that counts them and names the changed files. */
 const FULL_TOOLS = 3;
@@ -230,13 +235,13 @@ export function buildSeed(
 					talk.join("\n\n"),
 				]),
 	].join("\n");
-	const chars = file.length + (inline?.length ?? 0);
 	return {
 		file,
 		...(inline === undefined ? {} : { inline }),
 		turns: turns.length,
 		...(turns[0] === undefined ? {} : { from: turns[0].turn.at }),
-		tokens: START_TOKENS + Math.round(chars / CHARS_PER_TOKEN),
+		tokens:
+			START_TOKENS + Math.round(file.length / FILE_CHARS_PER_TOKEN + (inline?.length ?? 0) / INLINE_CHARS_PER_TOKEN),
 	};
 }
 
