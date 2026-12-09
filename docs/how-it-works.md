@@ -56,7 +56,8 @@ edited about once per second) and is then sent as a rich message.
   tool result, such as an MCP tool's, are fitted before they are stored). A file that is too big or fails to download is still reported to the
   agent with its name, size and the reason. A location, contact, poll or any other message without text or a file
   arrives as its own fields. The agent sends files back with the `telegram_send_file` tool (up to 50 MB): images as
-  photos, animated GIFs as animations, other files as documents.
+  photos, animated GIFs as animations, MP4 videos as videos (with a player that can pause), other files as
+  documents.
 - **Voice.** Voice messages, audio and video notes are transcribed with [Deepgram](https://deepgram.com) (`nova-3`,
   automatic language detection) when `DEEPGRAM_API_KEY` is set. Without a key, or when transcription fails, the audio
   is saved like any other file and the agent is told why there is no transcript.

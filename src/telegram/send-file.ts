@@ -12,6 +12,7 @@ import { isAnimatedGif, probeImage } from "../agent/tools/image-probe.ts";
 import { outsideText, realInside } from "../agent/tools/path-guard.ts";
 import { ChatInfo } from "../channel/docs.ts";
 import { truncate } from "../format/escape.ts";
+import { heifBrand } from "../media/sniff.ts";
 import type { Logger } from "../runtime/log.ts";
 import { classifyTelegramError, telegramErrorSummary } from "./errors.ts";
 import type { ChatAction, TelegramPort } from "./port.ts";
@@ -103,9 +104,17 @@ async function locate(path: string, cwd: string | undefined, workdir: string): P
 
 export type SendKind = "photo" | "animation" | "video" | "document";
 
-/** An MP4 or QuickTime file: an ISO media `ftyp` box first. */
+/** Major brands of MP4 and QuickTime video. HEIC, AVIF and M4A audio share the `ftyp` box but not these brands. */
+const VIDEO_BRANDS: ReadonlySet<string> = new Set(["isom", "iso2", "iso4", "iso5", "iso6", "mp41", "mp42", "avc1", "M4V ", "qt  "]);
+
+/** An MP4 or QuickTime video: an ISO media `ftyp` box with a video major brand, and no HEIF brand. */
 function isMp4(bytes: Buffer): boolean {
-	return bytes.length >= 12 && bytes.toString("latin1", 4, 8) === "ftyp";
+	return (
+		bytes.length >= 16 &&
+		bytes.toString("latin1", 4, 8) === "ftyp" &&
+		VIDEO_BRANDS.has(bytes.toString("latin1", 8, 12)) &&
+		heifBrand(bytes) === undefined
+	);
 }
 
 /**
