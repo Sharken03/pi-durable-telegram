@@ -655,7 +655,8 @@ export function createWorkerTask(deps: {
 				AbortSignal.timeout(PLAN_WAIT_MS),
 				{ idempotent: true },
 			);
-			return quota[provider === "claude2" ? "claude_2" : "claude"];
+			const plan: unknown = quota?.[provider === "claude2" ? "claude_2" : "claude"];
+			return typeof plan === "object" && plan !== null ? (plan as PlanUse) : undefined;
 		} catch (error) {
 			deps.log.info("direct_plan_unread", { error: error instanceof Error ? error.message.slice(0, 120) : String(error) });
 			return undefined;

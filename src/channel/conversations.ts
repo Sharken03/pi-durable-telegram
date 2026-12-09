@@ -98,14 +98,15 @@ export class ConversationDirectory {
 
 	/**
 	 * What a new topic takes from the chat's own conversation (the one without a topic): the output, model and effort
-	 * choices, so a setting such as `/verbose off` holds in every new topic. The project is not taken: each topic picks
-	 * its own.
+	 * choices, so a setting such as `/verbose off` holds in every new topic. The project and the spend are not taken:
+	 * each topic has its own.
 	 */
 	async #rootChoices(chatId: number, context: Context): Promise<StoredSettings> {
 		const root = (await this.#harness.snapshot(ChatMap, context))?.chats[chatKey(chatId)];
 		if (root === undefined) return {};
 		const settings = await this.#harness.snapshot(ChatSettings, root as ConversationId, context);
-		const { project: _project, direct, pausedDirect: _paused, ...choices } = settings ?? {};
+		// The chat's spend is its own: a new topic starts at nothing.
+		const { project: _project, direct, pausedDirect: _paused, directCost: _cost, ...choices } = settings ?? {};
 		// A new topic talks to Claude Code like the chat, but in a session of its own: no worker, session, log or app.
 		if (direct === undefined) return choices;
 		const { model, effort, rc } = direct;
