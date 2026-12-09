@@ -76,12 +76,13 @@ function usd(amount: number): string {
 }
 
 /**
- * The footer's spend part, `$0,004/$0,31`: the turn's price, then the whole chat's. A pi turn's price is its own; a
+ * The footer's spend part, `$0,004 / $0,31`: the turn's price, then the whole chat's. A pi turn's price is its own; a
  * Claude turn's is what its tools paid per call (OpenRouter, DeepSeek), as Claude itself runs on the plan. A turn
  * that paid nothing, or whose price comes later, says `$0`, so the chat's spend is always in the footer.
  */
 export function directSpend(turn: number | undefined, chat: number): string {
-	return `${usd(turn ?? 0)}/${usd(chat)}`;
+	// Spaces around the slash: rich Markdown reads `$0/$` as LaTeX math and drops the dollar signs.
+	return `${usd(turn ?? 0)} / ${usd(chat)}`;
 }
 
 /**
@@ -114,7 +115,7 @@ export function footerHead(turn: DirectTurn): string {
 	return headParts(turn).join(" · ");
 }
 
-/** `opus · high · 34s · 45k · $0,04/$0,31 · tool`, with what is known; `tool` as in footerLine. */
+/** `opus · high · 34s · 45k · $0,04 / $0,31 · tool`, with what is known; `tool` as in footerLine. */
 export function directFooter(turn: DirectTurn, tool?: string): string | undefined {
 	const parts = [...headParts(turn), turn.spend, tool].filter((part): part is string => part !== undefined && part !== "");
 	return parts.length === 0 ? undefined : `_${parts.join(" · ")}_`;
