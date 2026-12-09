@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `PHONE_VAULT=on`: a direct topic's messages, captions and voice echo go through the phone's secret vault before the
+  bot stores or sends them, so a value becomes a `[$secret:name]` reference that Claude Code's hooks on the phone
+  resolve. `/secret` in a direct topic runs on the phone and deletes the message with the value. A message the vault
+  cannot check stays back, and the user is told.
 - Plugins can check each message before the agent gets it, outside `/direct` topics (`prepareInput`, also for
   `/compact` instructions and the voice transcript echo), and add
   their own bot commands (`commands`). A check that fails keeps the message from the agent and tells the user. A

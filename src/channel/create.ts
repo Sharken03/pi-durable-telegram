@@ -43,6 +43,8 @@ export type TelegramChannelOptions = {
 	readonly workdir: string;
 	/** The projects directory on the phone that `/project` resolves names against. */
 	readonly phoneProjects: string;
+	/** A direct topic's messages and /secret go through the phone's secret vault (`vault_prepare`, `vault_command`). */
+	readonly phoneVault?: boolean;
 	readonly model: ModelRef;
 	readonly thinkingLevel: ModelThinkingLevel;
 	/** The model panel's models and presets (`buildCatalog`); default: the configured model only. */
@@ -175,7 +177,7 @@ export function createTelegramChannel(options: TelegramChannelOptions): Telegram
 	};
 	const deliver = createDeliverTask(deps);
 	const compactReport = createCompactReportTask(deps);
-	const direct = createDirectTask({ port: () => port, log, phoneProjects: options.phoneProjects });
+	const direct = createDirectTask({ port: () => port, log, phoneProjects: options.phoneProjects, phoneVault: options.phoneVault === true });
 	const memory = createMemoryTask({ models: options.models, model: options.model, log });
 	const stopImport = new AbortController();
 	const extension = createTelegramExtension({
@@ -309,6 +311,7 @@ class Lifecycle {
 			allowed: new Set(options.allowedUserIds),
 			workdir: options.workdir,
 			phoneProjects: options.phoneProjects,
+			phoneVault: options.phoneVault === true,
 			stt: options.stt,
 			hooks: this.#d.hooks,
 			models: options.models,

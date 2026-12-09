@@ -1673,6 +1673,56 @@ test("direct off and on: the bot's model reads the last direct turns, and Claude
 	assert.match(task, /\nvidere$/);
 });
 
+test("direct off and on with PHONE_VAULT=on: the phone's vault cleans the talk carried to Claude Code, and a failed check holds it back", async () => {
+	const FAKE = "Zq7vRt2mXk9pLw4n";
+	let carryFails = false;
+	let starts = 0;
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: () => {
+				starts += 1;
+				return { id: `w${starts}`, cwd: "/c", model: "claude/opus", status: "running" };
+			},
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "claude/opus", session: "s1" }),
+			agent_result: () => "<worker_log>\nOpus siger 42\n</worker_log>",
+			stop_agent: (args) => ({ id: args.worker_id, status: "stopped" }),
+			vault_prepare: (args) => {
+				const text = String(args.text);
+				if (carryFails && text.startsWith("User:")) throw new Error("the vault daemon did not start");
+				return { text: text.replaceAll(FAKE, "[$secret:api]") };
+			},
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port, faux } = await directSetup(fake, 0, { PHONE_VAULT: "on" });
+	faux.setResponses([() => fauxAssistantMessage("Flash svarer 7")]);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "hvad er svaret?"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Opus siger 42")), { what: "Opus' answer" });
+	await waitFor(async () => (await t.agent.harness.inspect(BG)).tasks.every((task) => task.record.kind !== "tg.worker"), {
+		what: "the watch to end",
+	});
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/direct off"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("same Claude Code session")), { what: "off reply" });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, `brug ${FAKE} senere`));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Flash svarer 7")), { what: "Flash's answer" });
+
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 5, "/direct opus"));
+	carryFails = true;
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 6, "videre"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("could not check the earlier talk")), { what: "the refusal" });
+	assert.equal(fake.calls.filter((call) => call.name === "start_agent").length, 1, "unchecked talk never goes");
+
+	carryFails = false;
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 7, "videre"));
+	await waitFor(() => fake.calls.filter((call) => call.name === "start_agent").length === 2, { what: "the second start" });
+	const task = String(fake.calls.filter((call) => call.name === "start_agent")[1]?.args.task);
+	assert.match(task, /User: brug \[\$secret:api\] senere/);
+	assert.match(task, /\nvidere$/);
+	assert.ok(!task.includes(FAKE), task);
+});
+
 test("T-panel-direct: the panel says who answers, switches Bot and Claude Code, and keeps the bot model one tap away", async () => {
 	const fake = await fakeHomeAgent({ answers: {} });
 	cleanups.push(() => fake.close());
@@ -1789,4 +1839,47 @@ test("direct notes: a new session and a session that just compacted read the top
 	assert.match(String(tasks()[3]), /^\[The bot's notebook.*\nfjerde$/s, "after the compaction it reads the notebook once");
 	await say(6, "femte", 5);
 	assert.equal(tasks()[4], "femte");
+});
+
+test("direct with PHONE_VAULT=on: the phone's vault cleans each message and runs /secret; a failed check keeps the message back", async () => {
+	const FAKE = "Zq7vRt2mXk9pLw4n";
+	let vaultUp = true;
+	const fake = await fakeHomeAgent({
+		statuses: ["running", "idle"],
+		started: { model: "claude/opus" },
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "claude/opus", seconds: 3 }),
+			agent_result: () => '<worker_log id="w1" status="idle" exit="None" cwd="/x">\nsvar\n</worker_log>',
+			vault_prepare: (args) => {
+				if (!vaultUp) throw new Error("the vault daemon did not start");
+				return { text: String(args.text).replaceAll(FAKE, "[$secret:api]") };
+			},
+			vault_command: (args) => ({ text: `phone: ${String(args.args).split(" ")[0]}`, delete_message: String(args.args).startsWith("add") }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake, 0, { PHONE_VAULT: "on" });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Direct: claude/opus")));
+
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, `/secret add api ${FAKE}`));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("phone: add")), { what: "the /secret reply" });
+	assert.deepEqual(fake.calls.find((call) => call.name === "vault_command")?.args, {
+		args: `add api ${FAKE}`,
+		cwd: "/phone/projekter/chats/telegram-main",
+	});
+	assert.equal(port.count("deleteMessage"), 1, "the message with the value is deleted");
+	assert.ok(!fake.calls.some((call) => call.name === "start_agent"), "/secret never reaches Claude Code");
+
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, `brug ${FAKE} til login`));
+	await waitFor(() => fake.calls.some((call) => call.name === "start_agent"), { what: "the cleaned message" });
+	const task = String(fake.calls.find((call) => call.name === "start_agent")?.args.task);
+	assert.ok(task.startsWith("brug [$secret:api] til login"), task);
+	assert.ok(!JSON.stringify(fake.calls.filter((call) => call.name !== "vault_command" && call.name !== "vault_prepare")).includes(FAKE));
+
+	vaultUp = false;
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, `igen ${FAKE}`));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("could not check this message")), { what: "the refusal" });
+	assert.ok(!fake.calls.some((call) => call.name === "send_to_agent"), "a message the vault could not check never goes");
 });

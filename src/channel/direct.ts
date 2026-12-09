@@ -14,6 +14,7 @@ import { sendLag } from "../telegram/trace.ts";
 import { talkSince, withBack, withCarry, withNotes } from "./direct-carry.ts";
 import { type AlbumPart, ChatInfo, ChatSettings, DirectAlbums, type DirectMode, touchAlbum } from "./docs.ts";
 import { recordIn } from "./intake.ts";
+import { vaultPrepare } from "./phone-vault.ts";
 import { keepNotice } from "./notices.ts";
 import { Memory, memoryLines } from "./memory.ts";
 import { Notes, notesLines } from "./notes.ts";
@@ -181,7 +182,7 @@ function otherAccounts(account: string): string[] {
  * Send one message to the topic's Claude Code session: `send_to_agent` while a session exists (the phone steers it into
  * a running turn, or starts the next turn), else `start_agent`. A watcher then posts the answer into the topic.
  */
-export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; phoneProjects: string }) {
+export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; phoneProjects: string; phoneVault?: boolean }) {
 	/**
 	 * The last send of each topic: a topic sends one message at a time, so a message right after another (the second
 	 * photo of an album) sees the worker the first one started, and steers it, instead of starting a second session.
@@ -438,8 +439,16 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 								text = `[attachment] ${input.file.kind} saved on the phone at ${path}\n${text}`.trim();
 							}
 							// The first message after /direct again also tells what was said with the bot's model meanwhile.
-							if (direct.carryFrom !== undefined)
-								text = withCarry(await talkSince(runtime, direct.carryFrom, context), text);
+							if (direct.carryFrom !== undefined) {
+								let lines = await talkSince(runtime, direct.carryFrom, context);
+								// The talk was stored before the phone's vault saw it; a refusal keeps carryFrom for the next message.
+								if (deps.phoneVault === true && lines.length > 0) {
+									const clean = await vaultPrepare(client, lines.join("\n"), cwd).catch(() => undefined);
+									if (clean === undefined) throw new Error("the phone's secret vault could not check the earlier talk");
+									lines = clean.split("\n");
+								}
+								text = withCarry(lines, text);
+							}
 							const message = text;
 							const source: SeedSource = {
 								reader: runtime,

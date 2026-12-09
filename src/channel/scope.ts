@@ -27,6 +27,8 @@ export type ChannelRuntime = {
 	readonly workdir: string;
 	/** The phone's projects directory: a chat's `/project` is a path inside it. */
 	readonly phoneProjects: string;
+	/** A direct topic's messages and /secret go through the phone's secret vault. */
+	readonly phoneVault: boolean;
 	readonly stt: Stt | undefined;
 	/** The owner's channel hooks (`ctx.channel()` in plugins). */
 	readonly hooks: ChannelHookSet;

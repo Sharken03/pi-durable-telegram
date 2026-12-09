@@ -100,6 +100,7 @@ export async function openAgent(config: Config, deps: OpenAgentDeps = {}): Promi
 		workdir: config.workdir,
 		dataDir: config.dataDir,
 		phoneProjects: config.phoneProjects,
+		phoneVault: config.phoneVault === "on",
 		model: ref,
 		thinkingLevel: config.thinkingLevel,
 		catalog,

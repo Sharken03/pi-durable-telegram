@@ -16,6 +16,8 @@ export type Config = {
 	readonly workdir: string;
 	/** `PI_PHONE_PROJECTS`: the projects directory on the phone, which `/project` resolves names against. */
 	readonly phoneProjects: string;
+	/** `PHONE_VAULT`: `on` sends a direct topic's messages and /secret through the phone's secret vault. */
+	readonly phoneVault: "on" | "off";
 	readonly dataDir: string;
 	/** Credentials file: `PI_AUTH_FILE`, else pi's shared `auth.json` (see `resolveAuthFile`). */
 	readonly authFile: string;
@@ -107,6 +109,7 @@ export function parseConfig(env: Env, defaults: ConfigDefaults = { cwd: process.
 	const presets = parseList(env.PI_PRESETS);
 	const workdir = resolvePath(nonEmpty(env.PI_WORKDIR) ?? defaults.cwd, defaults.cwd);
 	const phoneProjects = nonEmpty(env.PI_PHONE_PROJECTS) ?? DEFAULT_PHONE_PROJECTS;
+	const phoneVault = parseEnum("PHONE_VAULT", env.PHONE_VAULT, ["on", "off"] as const, "off", out);
 	const dataDir = dataDirFromEnv(env, defaults);
 	const authFile = authFileFromEnv(env, defaults);
 	const instructionsPath = resolvePath(nonEmpty(env.PI_INSTRUCTIONS) ?? join(workdir, "AGENTS.md"), workdir);
@@ -145,6 +148,7 @@ export function parseConfig(env: Env, defaults: ConfigDefaults = { cwd: process.
 		presets,
 		workdir,
 		phoneProjects,
+		phoneVault,
 		dataDir,
 		authFile,
 		instructionsPath,

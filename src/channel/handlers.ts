@@ -30,6 +30,7 @@ import { runCost } from "./commands/cost.ts";
 import { runLogin } from "./commands/login.ts";
 import { runFiles, runGit } from "./commands/files.ts";
 import { pluginCommands, runPluginCommand } from "./commands/plugin.ts";
+import { phoneClean, phoneSecretCommand } from "./phone-vault.ts";
 import { runPlugins } from "./commands/plugins.ts";
 import { runProject } from "./commands/project.ts";
 import { runNotes } from "./commands/notes.ts";
@@ -195,6 +196,9 @@ async function runCommand(scope: MessageScope, typed: string, args: string): Pro
 		default: {
 			const preset = scope.rt.catalog.presets.find((each) => each.name === name);
 			if (preset !== undefined) return runPreset(scope, preset);
+			// A direct topic's secrets live on the phone, where Claude Code's hooks use them.
+			if (name === "secret" && scope.rt.phoneVault && (await isDirect(scope)))
+				return runPluginCommand(scope, phoneSecretCommand(scope), args);
 			const plugin = pluginCommands(scope.rt).find((each) => each.command === name);
 			if (plugin !== undefined) return runPluginCommand(scope, plugin, args);
 			// A plugin command that was skipped (bad menu text, say) may carry a secret, so the agent must not get it.
@@ -247,7 +251,10 @@ async function handbackOf(scope: MessageScope): Promise<string | undefined> {
 async function admitContent(scope: MessageScope, text: string): Promise<boolean> {
 	const marker = forwardMarker(scope.message);
 	const body = (marker === undefined ? text : `${marker}\n${text}`) + (await replyContext(scope));
-	if (await isDirect(scope)) return admitDirect(scope, { text: body });
+	if (await isDirect(scope)) {
+		const text = await directText(scope, body);
+		return text === undefined ? false : admitDirect(scope, { text });
+	}
 	const note = await choiceNote(scope.rt, scope.conversation);
 	const handback = await handbackOf(scope);
 	const stamped = withTimeStamp(handback === undefined ? body : `${handback}\n\n${body}`, new Date(scope.message.date * 1000), {
@@ -278,6 +285,20 @@ async function admitContent(scope: MessageScope, text: string): Promise<boolean>
 		scope.rt.log.info("message_admitted", { chat: scope.chatId, message: scope.messageId, ...sendLag(scope.message) });
 	else logDuplicate(scope, "admitted_concurrently");
 	return result === "admitted";
+}
+
+/**
+ * A direct topic's text before the bot stores it: with `PHONE_VAULT=on` the phone's vault turns values into references.
+ * Undefined: the phone could not check it, the user is told, and the text must not go.
+ */
+async function directText(scope: MessageScope, text: string): Promise<string | undefined> {
+	if (!scope.rt.phoneVault) return text;
+	const clean = await phoneClean(scope, text);
+	if (clean === undefined) {
+		scope.rt.log.warn("message_refused", { chat: scope.chatId, message: scope.messageId, reason: "phone_vault" });
+		await reply(scope, "The phone's secret vault could not check this message, so Claude Code did not get it.");
+	}
+	return clean;
 }
 
 /** The topic talks straight to Claude Code on the phone (`/direct`). */
@@ -330,9 +351,11 @@ async function handleAttachment(scope: MessageScope, note?: string): Promise<voi
 	const kind = attachment.kind;
 	if (direct) {
 		const marker = forwardMarker(scope.message);
-		const text = [marker, caption?.trim() ? `Caption: ${caption}` : undefined, note].filter(Boolean).join("\n");
+		const raw = [marker, caption?.trim() ? `Caption: ${caption}` : undefined, note].filter(Boolean).join("\n");
+		const text = await directText(scope, raw + (await replyContext(scope)));
+		if (text === undefined) return;
 		const file = { path, kind };
-		await admitDirect(scope, { text: text + (await replyContext(scope)), file, ...(album === undefined ? {} : { album }) });
+		await admitDirect(scope, { text, file, ...(album === undefined ? {} : { album }) });
 		return;
 	}
 	const sniffed = attachment.kind === "photo" ? "image" : await sniffFile(path);
@@ -416,7 +439,10 @@ async function handleVoice(scope: MessageScope): Promise<void> {
 	// Echo only once admitted: a redelivered voice message (shutdown or crash before admit) is not echoed twice.
 	if (await admitContent(scope, `[voice transcript${lang}] ${result.text}`)) {
 		// The echo is a new chat message, so plugins check it like the admitted text; a failed check sends no echo.
-		const heard = scope.rt.hooks.prepareInput(result.text);
+		const heard =
+			scope.rt.phoneVault && (await isDirect(scope))
+				? await phoneClean(scope, result.text)
+				: scope.rt.hooks.prepareInput(result.text);
 		if (heard !== undefined) await reply(scope, `🎙 ${truncate(heard, 4000)}`);
 	}
 }

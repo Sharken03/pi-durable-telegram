@@ -30,7 +30,7 @@ export default (ctx) => {
 | `checkAnswer(turn)` | once per final answer, before anything is sent | returns a request to rewrite, or `undefined`; the request goes to the agent as a follow-up and its new answer is sent instead (checked once more, never rewritten twice) |
 | `voiceFallback(voice)` | a voice message could not be transcribed (two download attempts or a speech service failure) | returns `{ text, language? }` from another source, or `undefined` |
 | `previewText: false` | while the agent works | the live preview shows progress and tool hints, never the partial answer text |
-| `prepareInput(text)` | each user message, `/compact` instructions and the voice transcript echo (not in `/direct` topics) | returns the new text; a throw or `undefined` keeps the message from the agent, and the user is told |
+| `prepareInput(text)` | each user message, `/compact` instructions and the voice transcript echo (not in `/direct` topics; there `PHONE_VAULT=on` uses the phone's vault instead) | returns the new text; a throw or `undefined` keeps the message from the agent, and the user is told |
 | `commands` | a message that starts with `/name` | `run({ args, chatId, threadId? })` returns `{ text, deleteMessage? }`; the text is the reply, and `deleteMessage: true` deletes the user's message first; `sensitive: true` also deletes it when `run` fails |
 
 `turn` is `{ text, conversationId, chatId, requestId, input, inputs, rewrite? }`: `input` is the text of the message
