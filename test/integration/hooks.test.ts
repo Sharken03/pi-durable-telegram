@@ -176,3 +176,95 @@ test("keepQuiet still applies after a check that did not ask for a rewrite; rule
 	assert.deepEqual(port.textsIn(CHAT), ["🟢 good"]);
 	assert.ok(t.logs.some((line) => line.includes("answer_check_rewrite") && line.includes("color")));
 });
+
+test("prepareInput: the agent gets the rewritten text", async () => {
+	const faux = newFaux();
+	const seen: string[] = [];
+	faux.setResponses([observe((messages) => seen.push(lastUserText(messages)), fauxAssistantMessage("ok"))]);
+	const { t } = await setup(faux, `{ prepareInput: (text) => text.replace("hunter2hunter2", "[$secret:pw]") }`);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "log in with hunter2hunter2"));
+	await delivered(t);
+	assert.equal(seen.length, 1);
+	assert.ok(seen[0]?.includes("log in with [$secret:pw]"), seen[0]);
+	assert.ok(!seen[0]?.includes("hunter2hunter2"));
+});
+
+test("prepareInput: a hook that throws keeps the message from the agent, and the user is told", async () => {
+	const faux = newFaux();
+	faux.setResponses([fauxAssistantMessage("must not run")]);
+	const { t, port } = await setup(faux, `{ prepareInput: (text) => { throw new Error("boom " + text); } }`);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "secret stuff hunter2hunter2"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("could not check this message")));
+	await sleep(20);
+	assert.equal(faux.state.callCount, 0);
+	assert.ok(t.logs.some((line) => line.includes("message_refused")));
+	assert.ok(!t.logs.some((line) => line.includes("hunter2hunter2")), "the error message, which quotes the text, is not logged");
+});
+
+test("prepareInput: the voice transcript echo shows the checked text", async () => {
+	const faux = newFaux();
+	faux.setResponses([fauxAssistantMessage("ok")]);
+	const stt: Stt = { transcribe: async () => ({ text: "the code is hunter2hunter2" }) };
+	const { t, port } = await setup(faux, `{ prepareInput: (text) => text.replaceAll("hunter2hunter2", "[$secret:pw]") }`, { stt });
+	port.files.set("v1", new Uint8Array([1, 2]));
+	await t.agent.channel.handleUpdate(voiceUpdate(CHAT, 7, "v1", 2));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("🎙")));
+	assert.ok(port.textsIn(CHAT).includes("🎙 the code is [$secret:pw]"), port.textsIn(CHAT).join("\n"));
+	assert.ok(!port.textsIn(CHAT).some((text) => text.includes("hunter2hunter2")));
+});
+
+test("prepareInput: a hook that returns no text refuses the message, and /compact instructions too", async () => {
+	const faux = newFaux();
+	faux.setResponses([fauxAssistantMessage("must not run")]);
+	const { t, port } = await setup(faux, `{ prepareInput: () => undefined }`);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "secret stuff"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("could not check this message")));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "/compact keep hunter2hunter2"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("could not check these instructions")));
+	await sleep(20);
+	assert.equal(faux.state.callCount, 0);
+	assert.ok(!port.textsIn(CHAT).includes("Compacting…"));
+});
+
+test("commands: /help lists a plugin command; a sensitive command that throws still deletes its message", async () => {
+	const faux = newFaux();
+	const { t, port } = await setup(
+		faux,
+		`{ commands: [{ command: "vault", description: "Plugin vault", sensitive: true, run: () => { throw new Error("VERYSECRETVALUE"); } }] }`,
+	);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/help"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("/vault")));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "/vault add db VERYSECRETVALUE"));
+	await waitFor(() => port.calls.some((call) => call.method === "deleteMessage" && (call as { messageId?: number }).messageId === 2));
+	await sleep(20);
+	assert.ok(!t.logs.some((line) => line.includes("VERYSECRETVALUE")), "the error message is not logged");
+	assert.ok(!port.textsIn(CHAT).some((text) => text.includes("VERYSECRETVALUE")));
+});
+
+test("commands: a plugin command runs without the agent, deletes its message on request, and is in the menu", async () => {
+	const faux = newFaux();
+	faux.setResponses([fauxAssistantMessage("must not run")]);
+	const { t, port } = await setup(
+		faux,
+		`{ commands: [
+			{ command: "vault", description: "Plugin vault", run: (call) => ({ text: "got " + call.args.split(" ")[0], deleteMessage: call.args.startsWith("add") }) },
+			{ command: "status", description: "taken by the core", run: () => ({ text: "never" }) },
+			{ command: "Bad-Name", description: "invalid", run: () => ({ text: "never" }) },
+			{ command: "short", description: "Go", run: () => ({ text: "never" }) },
+		] }`,
+	);
+	assert.ok(port.commands.some((each) => each.command === "vault"), "listed in the menu");
+	assert.ok(!port.commands.some((each) => each.description === "taken by the core"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 7, "/vault add db VERYSECRETVALUE"));
+	await waitFor(() => port.textsIn(CHAT).includes("got add"));
+	assert.ok(port.calls.some((call) => call.method === "deleteMessage" && (call as { messageId?: number }).messageId === 7));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 8, "/vault list"));
+	await waitFor(() => port.textsIn(CHAT).includes("got list"));
+	assert.equal(port.count("deleteMessage"), 1, "only the add was deleted");
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 9, "/short add db VERYSECRETVALUE"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("/short is not available")));
+	assert.ok(!port.commands.some((each) => each.command === "short"), "a skipped command is not in the menu");
+	await sleep(20);
+	assert.equal(faux.state.callCount, 0, "the agent never saw the commands");
+	assert.ok(t.logs.some((line) => line.includes("plugin_command_skipped")));
+});

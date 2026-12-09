@@ -29,6 +29,7 @@ import { runNew } from "./commands/new.ts";
 import { runCost } from "./commands/cost.ts";
 import { runLogin } from "./commands/login.ts";
 import { runFiles, runGit } from "./commands/files.ts";
+import { pluginCommands, runPluginCommand } from "./commands/plugin.ts";
 import { runPlugins } from "./commands/plugins.ts";
 import { runProject } from "./commands/project.ts";
 import { runNotes } from "./commands/notes.ts";
@@ -194,6 +195,13 @@ async function runCommand(scope: MessageScope, typed: string, args: string): Pro
 		default: {
 			const preset = scope.rt.catalog.presets.find((each) => each.name === name);
 			if (preset !== undefined) return runPreset(scope, preset);
+			const plugin = pluginCommands(scope.rt).find((each) => each.command === name);
+			if (plugin !== undefined) return runPluginCommand(scope, plugin, args);
+			// A plugin command that was skipped (bad menu text, say) may carry a secret, so the agent must not get it.
+			if (scope.rt.hooks.claims(name)) {
+				await reply(scope, `/${name} is not available: the plugin's command is not valid. The log has the reason.`);
+				return;
+			}
 			// Unknown commands go to the model as text: skills and prompts often use their own slash words.
 			await admitContent(scope, scope.message.text ?? `/${name}`);
 			return;
@@ -242,9 +250,16 @@ async function admitContent(scope: MessageScope, text: string): Promise<boolean>
 	if (await isDirect(scope)) return admitDirect(scope, { text: body });
 	const note = await choiceNote(scope.rt, scope.conversation);
 	const handback = await handbackOf(scope);
-	const content = withTimeStamp(handback === undefined ? body : `${handback}\n\n${body}`, new Date(scope.message.date * 1000), {
+	const stamped = withTimeStamp(handback === undefined ? body : `${handback}\n\n${body}`, new Date(scope.message.date * 1000), {
 		note,
 	});
+	// Plugins clean the text before the conversation stores it; a failed check keeps the message out.
+	const content = scope.rt.hooks.prepareInput(stamped);
+	if (content === undefined) {
+		scope.rt.log.warn("message_refused", { chat: scope.chatId, message: scope.messageId, reason: "prepareInput" });
+		await reply(scope, "A plugin could not check this message, so the agent did not get it.");
+		return false;
+	}
 	const input = {
 		chatId: scope.chatId,
 		messageId: scope.messageId,
@@ -399,8 +414,11 @@ async function handleVoice(scope: MessageScope): Promise<void> {
 	if (typeof result === "string") return handleAttachment(scope, `No transcript: ${result}`);
 	const lang = result.language === undefined ? "" : `, lang=${result.language}`;
 	// Echo only once admitted: a redelivered voice message (shutdown or crash before admit) is not echoed twice.
-	if (await admitContent(scope, `[voice transcript${lang}] ${result.text}`))
-		await reply(scope, `🎙 ${truncate(result.text, 4000)}`);
+	if (await admitContent(scope, `[voice transcript${lang}] ${result.text}`)) {
+		// The echo is a new chat message, so plugins check it like the admitted text; a failed check sends no echo.
+		const heard = scope.rt.hooks.prepareInput(result.text);
+		if (heard !== undefined) await reply(scope, `🎙 ${truncate(heard, 4000)}`);
+	}
 }
 
 /** What the speech service is asked for, per `/voice`: Danish (the default), Danish or English, or English. */

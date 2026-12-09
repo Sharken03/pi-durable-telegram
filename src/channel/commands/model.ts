@@ -45,6 +45,7 @@ import { type ChannelRuntime, type CommandScope, type MessageScope, reply } from
 import { phoneClient } from "../../plugins/workers/task.ts";
 import { chooseDirect, directOff } from "./settings.ts";
 import { commandsFor } from "./list.ts";
+import { pluginMenu } from "./plugin.ts";
 
 /** The chat's model and effort level now, and what the registry knows of the model. */
 type Active = { readonly choice: Choice; readonly model: ModelChoice };
@@ -336,7 +337,7 @@ export async function updateMenu(rt: ChannelRuntime, force = false): Promise<voi
 	if (!force && rt.menu.presets !== undefined && order.join("\n") === rt.menu.presets.join("\n")) return;
 	const presets = order.flatMap((name) => rt.catalog.presets.find((each) => each.name === name) ?? []);
 	try {
-		await rt.port.setMyCommands(commandsFor(presets));
+		await rt.port.setMyCommands(commandsFor(presets, pluginMenu(rt)));
 		rt.menu.presets = order;
 	} catch (error) {
 		rt.log.warn("set_commands_failed", telegramErrorSummary(error));

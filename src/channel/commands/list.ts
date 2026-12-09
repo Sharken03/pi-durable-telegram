@@ -42,9 +42,9 @@ export const RESERVED: ReadonlySet<string> = new Set([
 ]);
 
 /** The command menu: each preset after /think, in the given order. */
-export function commandsFor(presets: readonly Preset[]): BotCommandSpec[] {
+export function commandsFor(presets: readonly Preset[], plugins: readonly BotCommandSpec[] = []): BotCommandSpec[] {
 	const named = presets.map((preset) => ({ command: preset.name, description: presetDescription(preset) }));
-	return [...BEFORE_PRESETS, ...named, ...AFTER_PRESETS];
+	return [...BEFORE_PRESETS, ...named, ...AFTER_PRESETS, ...plugins];
 }
 
 export function presetDescription(preset: Preset): string {

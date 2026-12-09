@@ -2,13 +2,15 @@ import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { recordKey } from "../intake.ts";
 import { type MessageScope, reply } from "../scope.ts";
 import type { Preset } from "../../agent/choices.ts";
+import type { BotCommandSpec } from "../../telegram/port.ts";
 import { commandsFor } from "./list.ts";
+import { pluginMenu } from "./plugin.ts";
 
-export function helpText(voice: boolean, presets: readonly Preset[] = []): string {
+export function helpText(voice: boolean, presets: readonly Preset[] = [], plugins: readonly BotCommandSpec[] = []): string {
 	return [
 		"I am a personal coding agent running on your server. Write a task and I work on it in the working directory.",
 		"",
-		...commandsFor(presets).map((command) => `/${command.command} - ${command.description}`),
+		...commandsFor(presets, plugins).map((command) => `/${command.command} - ${command.description}`),
 		"",
 		"/m is short for /model and /t for /think. /model provider/model and /think <level> choose directly.",
 		"/model default: new chats and topics start with this topic's model (also Claude Code); /model default off.",
@@ -22,5 +24,5 @@ export function helpText(voice: boolean, presets: readonly Preset[] = []): strin
 /** /start and /help: record the key, then reply once. */
 export async function runHelp(scope: MessageScope): Promise<void> {
 	if (!(await recordKey(scope.conversation, scope.key, BG, scope.updateId))) return;
-	await reply(scope, helpText(scope.rt.stt !== undefined, scope.rt.catalog.presets));
+	await reply(scope, helpText(scope.rt.stt !== undefined, scope.rt.catalog.presets, pluginMenu(scope.rt)));
 }

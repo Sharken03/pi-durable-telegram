@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Plugins can check each message before the agent gets it, outside `/direct` topics (`prepareInput`, also for
+  `/compact` instructions and the voice transcript echo), and add
+  their own bot commands (`commands`). A check that fails keeps the message from the agent and tells the user. A
+  command runs without the agent, can delete the user's message (for a pasted value), and shows in the menu and `/help`.
 - A stand-in that cannot run the turn at all — its own quota, a rate limit, no capacity — hands the turn on, once,
   to the model after it in the phone's order, with the model that just died left out (`avoid_models`), and one silent
   line names the model that answers instead. A worker the phone calls failed counts, and so does a result envelope
