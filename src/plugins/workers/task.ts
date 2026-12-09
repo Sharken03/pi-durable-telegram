@@ -25,7 +25,7 @@ import type { TelegramPort } from "../../telegram/port.ts";
 import { topicNotModified } from "../../telegram/rename-topic.ts";
 import { postAnswer, takeRename, trouble, unframe } from "./direct-answer.ts";
 import { sendPhoneFiles, takeFiles } from "./direct-files.ts";
-import { directFinal, directSpend, type PlanUse } from "./direct-view.ts";
+import { directFinal, directSpend } from "./direct-view.ts";
 import { formatProgress, PROGRESS_LINES, turnActive, type WorkerView, withAnswerSoFar } from "./progress.ts";
 import type { WorkerClient } from "./rpc.ts";
 
@@ -130,9 +130,6 @@ let pollMs = DEFAULT_POLL_MS;
 export function setWorkerPollMs(ms: number): void {
 	pollMs = ms;
 }
-
-/** The longest wait for the Claude plan reading in a direct answer's footer: a cold reading is one HTTP call. */
-const PLAN_WAIT_MS = 3000;
 
 /** The phone's Claude accounts: account 1 and account 2. */
 export const CLAUDE_ACCOUNTS = new Set(["claude", "claude2"]);
@@ -609,9 +606,7 @@ export function createWorkerTask(deps: {
 		const { answer, files } = takeFiles(renamed.answer);
 		const name = renamed.name;
 		const model = status?.model ?? entry.model;
-		const provider = model.split("/", 1)[0] ?? "";
-		const cost = typeof status?.turn_cost === "number" && status.turn_cost >= 0 ? status.turn_cost : undefined;
-		const plan = CLAUDE_ACCOUNTS.has(provider) ? await planOf(provider) : undefined;
+		const cost = typeof status?.turn_cost === "number" && status.turn_cost > 0 ? status.turn_cost : undefined;
 		const { markdown } = directFinal(
 			{
 				answer,
@@ -626,7 +621,7 @@ export function createWorkerTask(deps: {
 				effort: status?.effort,
 				ms: runtime.now() - entry.started,
 				context: status?.usage?.used,
-				spend: directSpend(plan, cost, cost === undefined ? undefined : chatCost + cost),
+				spend: directSpend(cost, cost === undefined ? undefined : chatCost + cost),
 			},
 			view,
 			rich,
@@ -640,27 +635,6 @@ export function createWorkerTask(deps: {
 		await sendPhoneFiles(files, { client: phone, port: deps.port(), log: deps.log }, state.chat);
 		if (name !== undefined) await renameDirectTopic(runtime, state.chat, name);
 		return { answer, lines: turn.lines, sent, ...(cost === undefined ? {} : { cost }) };
-	}
-
-	/**
-	 * A Claude account's plan now, for the footer: the phone's cached reading, so it answers at once; at most
-	 * PLAN_WAIT_MS when the cache is cold. Undefined when the phone cannot tell; never throws.
-	 */
-	async function planOf(provider: string): Promise<PlanUse | undefined> {
-		if (client === undefined) return undefined;
-		try {
-			const quota = await client.json<Record<string, PlanUse>>(
-				"get_claude_quota",
-				{},
-				AbortSignal.timeout(PLAN_WAIT_MS),
-				{ idempotent: true },
-			);
-			const plan: unknown = quota?.[provider === "claude2" ? "claude_2" : "claude"];
-			return typeof plan === "object" && plan !== null ? (plan as PlanUse) : undefined;
-		} catch (error) {
-			deps.log.info("direct_plan_unread", { error: error instanceof Error ? error.message.slice(0, 120) : String(error) });
-			return undefined;
-		}
 	}
 
 	/**

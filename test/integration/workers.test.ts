@@ -943,6 +943,8 @@ test("direct in a rich chat with verbose full: a silent progress message with th
 				model: "claude/opus",
 				effort: "high",
 				usage: { used: 45_000 },
+				// The phone prices a Claude turn only after it ended: what its tools paid per call.
+				turn_cost: active ? null : 0.036,
 			}),
 			worker_progress: () => {
 				polls += 1;
@@ -956,7 +958,6 @@ test("direct in a rich chat with verbose full: a silent progress message with th
 			},
 			agent_result: (args) =>
 				args.last_only === true ? "<worker_log>\nSvaret er 42\n</worker_log>" : "<worker_log>\nJeg kigger i testen\nSvaret er 42\n</worker_log>",
-			get_claude_quota: () => ({ claude: { "5h": 34, "7d": 14.4 }, claude_2: { "5h": 90, "7d": 50 } }),
 		},
 	});
 	cleanups.push(() => fake.close());
@@ -986,7 +987,7 @@ test("direct in a rich chat with verbose full: a silent progress message with th
 	assert.match(answer, /^<details><summary>Reasoning<\/summary>[\s\S]*plan the check/);
 	assert.match(answer, /<\/details>\n\nSvaret er 42\n\n_claude\/opus[^\n]*_\n\n<details><summary>\d+ steps · read, bash<\/summary>/);
 	assert.match(answer, /Jeg kigger i testen[\s\S]*<\/details>/, "the text between calls is in the steps fold");
-	assert.match(answer, /_claude\/opus · high · \d+s · 45k · 5t 34% · uge 14%_\n\n<details>/, "the steps fold comes last");
+	assert.match(answer, /_claude\/opus · high · \d+s · 45k · \$0,04 \/ \$0,04_\n\n<details>/, "the steps fold comes last");
 	assert.equal(fake.calls.find((call) => call.name === "agent_result")?.args.last_only, true);
 });
 

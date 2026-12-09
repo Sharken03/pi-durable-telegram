@@ -64,12 +64,9 @@ export type DirectTurn = {
 	ms?: number | undefined;
 	/** Context in use after the turn, in tokens. */
 	context?: number | undefined;
-	/** What the turn used, as directSpend wrote it: the Claude plan now, or the turn's and the chat's price. */
+	/** What the turn paid, as directSpend wrote it: the turn's and the chat's price. */
 	spend?: string | undefined;
 };
-
-/** One Claude account's plan now, in percent of its 5-hour and 7-day windows. */
-export type PlanUse = { "5h"?: number | null; "7d"?: number | null };
 
 /** `$0,21`: two decimals, three below a cent, with a decimal comma as the user reads it. */
 function usd(amount: number): string {
@@ -78,25 +75,16 @@ function usd(amount: number): string {
 }
 
 /**
- * The footer's spend part: `5t 34% · uge 14%` for a Claude turn (the plan now: the plan's numbers are shared by all
- * chats, so the turn's own share cannot be told), `$0,004 / $0,31` for a priced turn (the turn, then the whole chat).
+ * The footer's spend part, `$0,004 / $0,31`: the turn's price, then the whole chat's. A pi turn's price is its own; a
+ * Claude turn's is what its tools paid per call (OpenRouter, DeepSeek), as Claude itself runs on the plan. A turn
+ * that paid nothing says nothing.
  */
-export function directSpend(
-	plan: PlanUse | undefined,
-	turn: number | undefined,
-	chat: number | undefined,
-): string | undefined {
-	if (plan !== undefined) {
-		const part = (label: string, value: number | null | undefined) =>
-			typeof value === "number" ? `${label} ${Math.round(value)}%` : undefined;
-		const parts = [part("5t", plan["5h"]), part("uge", plan["7d"])].filter((p): p is string => p !== undefined);
-		return parts.length === 0 ? undefined : parts.join(" · ");
-	}
+export function directSpend(turn: number | undefined, chat: number | undefined): string | undefined {
 	if (turn === undefined) return undefined;
 	return `${usd(turn)} / ${usd(chat ?? turn)}`;
 }
 
-/** `claude/opus · high · 34s · 45k · 5t 34% · uge 14% · tool`, with what is known; `tool` as in footerLine. */
+/** `claude/opus · high · 34s · 45k · $0,04 / $0,31 · tool`, with what is known; `tool` as in footerLine. */
 export function directFooter(turn: DirectTurn, tool?: string): string | undefined {
 	const seconds = turn.ms === undefined ? undefined : Math.round(turn.ms / 1000);
 	const time = seconds === undefined ? undefined : seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;

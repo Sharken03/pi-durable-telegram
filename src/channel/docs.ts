@@ -275,7 +275,7 @@ export type StoredSettings = {
 	direct?: DirectMode;
 	/** Direct mode that `/direct off` paused; `/new` drops it. */
 	pausedDirect?: PausedDirect;
-	/** USD of all priced direct turns in this chat (pi models standing in); Claude's plan shows as quota instead. */
+	/** USD of all priced direct turns in this chat: pi turns, and the paid calls of Claude turns' tools. */
 	directCost?: number;
 };
 

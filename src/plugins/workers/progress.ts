@@ -20,7 +20,10 @@ export type WorkerView = {
 	switched?: string | null;
 	switched_at?: number | null;
 	usage?: { used?: number; size?: number | null } | null;
-	/** The current or last turn's price in USD with its tools' model calls; pi only, so null for Claude and agy. */
+	/**
+	 * The ended turn's price in USD: pi's own with its tools' model calls, or what a Claude turn's tools paid
+	 * OpenRouter and DeepSeek (Claude itself is on the plan). Null while the turn runs or when nothing was paid.
+	 */
 	turn_cost?: number | null;
 };
 
