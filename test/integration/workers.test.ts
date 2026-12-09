@@ -965,7 +965,7 @@ test("direct in a rich chat with verbose full: a silent progress message with th
 	});
 	cleanups.push(() => fake.close());
 	setPriceTiming(300, 100);
-	cleanups.push(() => setPriceTiming(95_000, 5_000));
+	cleanups.push(async () => setPriceTiming(95_000, 5_000));
 	const { t, port } = await directSetup(fake, 0, { TELEGRAM_RICH: "auto" });
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/reasoning show"));
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 5, "/verbose full"));
