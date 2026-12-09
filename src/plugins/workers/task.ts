@@ -556,7 +556,7 @@ export function createWorkerTask(deps: {
 		/** The turn's price in USD, when the phone priced it. */
 		cost?: number;
 		/** A Claude turn whose price the phone reads later: the last message and its footer's head, for DirectPriceTask. */
-		late?: { last: LastSent; head: string };
+		late?: { last: LastSent; head: string; turns: number };
 	}> {
 		if (state.chat === undefined || state.chat.chatId === 0 || client === undefined) return {};
 		// The answer is written to the worker's log before the turn ends, so the live text is the answer when the
