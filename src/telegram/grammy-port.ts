@@ -102,6 +102,19 @@ export function createGrammyPort(options: GrammyPortOptions): TelegramPort {
 				async () =>
 					(await api.sendDocument(chatId, new InputFile(path), captionExtra(caption, threadId), gs(signal))).message_id,
 			),
+		sendVideo: (chatId, path, caption, signal, threadId) =>
+			guard(
+				"sendVideo",
+				async () =>
+					(
+						await api.sendVideo(
+							chatId,
+							new InputFile(path),
+							{ ...captionExtra(caption, threadId), supports_streaming: true },
+							gs(signal),
+						)
+					).message_id,
+			),
 		sendAnimation: (chatId, path, caption, signal, threadId) =>
 			guard(
 				"sendAnimation",

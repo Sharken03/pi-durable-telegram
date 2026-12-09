@@ -43,8 +43,8 @@ export function takeFiles(answer: string): { answer: string; files: FileAsk[] } 
 type PhoneFile = { name: string; bytes: number; content_base64: string };
 
 /**
- * Fetch each file from the phone (home-agent's `get_project_file`) and send it to the chat as a photo, an animation
- * or a document, as `telegram_send_file` does. A file that fails gets a short note in the chat. Never throws.
+ * Fetch each file from the phone (home-agent's `get_project_file`) and send it to the chat as a photo, an animation,
+ * a video or a document, as `telegram_send_file` does. A file that fails gets a short note in the chat. Never throws.
  */
 export async function sendPhoneFiles(
 	files: readonly FileAsk[],

@@ -17,7 +17,7 @@ export type FakeMessage = {
 	html: boolean;
 	rich?: boolean;
 	replyTo?: number;
-	kind: "text" | "photo" | "document" | "animation";
+	kind: "text" | "photo" | "document" | "animation" | "video";
 	path?: string;
 	caption?: string;
 	/** A document sent from memory: its file name and text. */
@@ -223,6 +223,28 @@ export class FakeTelegram implements TelegramPort {
 			kind: "document",
 			path,
 			...threadExtra(threadId),
+		});
+		return id;
+	}
+
+	async sendVideo(
+		chatId: number,
+		path: string,
+		caption: string | undefined,
+		signal?: AbortSignal,
+		threadId?: number,
+	): Promise<number> {
+		await this.#enter({ method: "sendVideo", chatId, text: path, ...threadExtra(threadId) }, signal);
+		const id = this.#nextId++;
+		this.messages.set(id, {
+			id,
+			chatId,
+			...threadExtra(threadId),
+			text: caption ?? "",
+			html: false,
+			kind: "video",
+			path,
+			...(caption === undefined ? {} : { caption }),
 		});
 		return id;
 	}

@@ -14,7 +14,7 @@ import { ChatInfo } from "../channel/docs.ts";
 import { truncate } from "../format/escape.ts";
 import type { Logger } from "../runtime/log.ts";
 import { classifyTelegramError, telegramErrorSummary } from "./errors.ts";
-import type { TelegramPort } from "./port.ts";
+import type { ChatAction, TelegramPort } from "./port.ts";
 
 export const UPLOAD_LIMIT_BYTES = 50 * 1024 * 1024;
 const PHOTO_LIMIT_BYTES = 10 * 1024 * 1024;
@@ -41,14 +41,14 @@ const parameters = obj(
 export const SEND_FILE_TOOL = "telegram_send_file";
 
 /**
- * `telegram_send_file`: send a workspace file to the conversation's Telegram chat, as a photo or an animation when it
- * is one.
+ * `telegram_send_file`: send a workspace file to the conversation's Telegram chat, as a photo, an animation or a
+ * video when it is one.
  */
 export function createSendFileTool(deps: SendFileDeps): ToolRegistration {
 	const tool = defineTool({
 		name: SEND_FILE_TOOL,
 		description:
-			"Send a file from the workspace to the user in Telegram. Images are sent as photos, animated GIFs as animations, everything else as documents. Limit 50 MB.",
+			"Send a file from the workspace to the user in Telegram. Images are sent as photos, animated GIFs as animations, MP4 files as videos, everything else as documents. Limit 50 MB.",
 		parameters,
 		replay: "unsafe",
 		execute: (args, api, context) => sendFile(args, api, context, deps),
@@ -101,11 +101,17 @@ async function locate(path: string, cwd: string | undefined, workdir: string): P
 	}
 }
 
-export type SendKind = "photo" | "animation" | "document";
+export type SendKind = "photo" | "animation" | "video" | "document";
+
+/** An MP4 or QuickTime file: an ISO media `ftyp` box first. */
+function isMp4(bytes: Buffer): boolean {
+	return bytes.length >= 12 && bytes.toString("latin1", 4, 8) === "ftyp";
+}
 
 /**
  * How Telegram shows the file: a photo (not GIF, at most 10 MB, sides at most 10000 px together), an animation (a
- * GIF with more than one frame), else a document. A still GIF stays a document, as before.
+ * GIF with more than one frame), a video (MP4, with a player that can pause), else a document. A still GIF stays a
+ * document, as before.
  */
 export async function sendKind(path: string, size: number): Promise<SendKind> {
 	const handle = await open(path, "r");
@@ -113,6 +119,7 @@ export async function sendKind(path: string, size: number): Promise<SendKind> {
 		const header = Buffer.alloc(GIF_SCAN_BYTES);
 		const { bytesRead } = await handle.read(header, 0, header.length, 0);
 		const bytes = header.subarray(0, bytesRead);
+		if (isMp4(bytes)) return "video";
 		const probe = probeImage(bytes);
 		if (probe === undefined) return "document";
 		if (probe.mime === "image/gif") return isAnimatedGif(bytes) ? "animation" : "document";
@@ -133,11 +140,15 @@ export type Upload = {
 	as: SendKind;
 };
 
+function chatAction(as: SendKind): ChatAction {
+	return as === "photo" ? "upload_photo" : as === "video" ? "upload_video" : "upload_document";
+}
+
 async function upload(job: Upload, deps: SendFileDeps, context: Context): Promise<ToolExecutionResult> {
 	const port = deps.port();
 	const signal = context.abortSignal;
 	await port
-		.sendChatAction(job.chatId, job.as === "photo" ? "upload_photo" : "upload_document", signal, job.threadId)
+		.sendChatAction(job.chatId, chatAction(job.as), signal, job.threadId)
 		.catch(() => undefined);
 	try {
 		const kind = await sendOnce(port, job, signal);
@@ -156,10 +167,11 @@ export async function sendOnce(
 	if (job.as !== "document") {
 		try {
 			if (job.as === "photo") await port.sendPhoto(job.chatId, job.path, job.caption, signal, job.threadId);
+			else if (job.as === "video") await port.sendVideo(job.chatId, job.path, job.caption, signal, job.threadId);
 			else await port.sendAnimation(job.chatId, job.path, job.caption, signal, job.threadId);
 			return job.as;
 		} catch (error) {
-			// Telegram rejects some valid images as photos or animations (dimensions, format); a document always works.
+			// Telegram rejects some valid images and videos (dimensions, format); a document always works.
 			if (classifyTelegramError(error).kind !== "rejected") throw error;
 		}
 	}

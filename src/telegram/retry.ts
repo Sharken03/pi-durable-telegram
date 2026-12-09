@@ -8,6 +8,7 @@ const NON_IDEMPOTENT = new Set([
 	"sendPhoto",
 	"sendDocument",
 	"sendAnimation",
+	"sendVideo",
 	"sendMediaGroup",
 	"copyMessage",
 	"forwardMessage",

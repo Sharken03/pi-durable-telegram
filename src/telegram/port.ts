@@ -1,4 +1,4 @@
-export type ChatAction = "typing" | "upload_photo" | "upload_document";
+export type ChatAction = "typing" | "upload_photo" | "upload_video" | "upload_document";
 
 /** An inline keyboard button whose tap sends `data` (1-64 bytes) back as a callback query. */
 export type InlineButton = { readonly text: string; readonly data: string };
@@ -71,6 +71,14 @@ export interface TelegramPort {
 		threadId?: number,
 	): Promise<number>;
 	sendDocument(
+		chatId: number,
+		path: string,
+		caption: string | undefined,
+		signal?: AbortSignal,
+		threadId?: number,
+	): Promise<number>;
+	/** An MP4 video, which Telegram plays in the chat with a player that can pause and seek. */
+	sendVideo(
 		chatId: number,
 		path: string,
 		caption: string | undefined,
