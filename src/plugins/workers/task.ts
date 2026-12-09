@@ -213,7 +213,7 @@ export function switchNote(status: WorkerView | undefined, entry: Watched): stri
 }
 
 /** Every turn of a worker: the ones a message started and the ones it started itself. */
-function turnsOf(status: WorkerView | undefined): number {
+export function turnsOf(status: WorkerView | undefined): number {
 	return (status?.turns ?? 0) + (status?.wakes ?? 0);
 }
 
@@ -637,7 +637,7 @@ export function createWorkerTask(deps: {
 		if (name !== undefined) await renameDirectTopic(runtime, state.chat, name);
 		// The phone reads a Claude turn's price after the answer (OpenRouter counts late): DirectPriceTask adds it then.
 		const late = cost === undefined && status?.turn_cost_pending === true && last.sent !== undefined
-			? { last: last.sent, head: footerHead(turnView) }
+			? { last: last.sent, head: footerHead(turnView), turns: turnsOf(status) }
 			: undefined;
 		return { answer, lines: turn.lines, sent, ...(cost === undefined ? {} : { cost }), ...(late === undefined ? {} : { late }) };
 	}

@@ -6,7 +6,7 @@ import type { TelegramPort } from "../../telegram/port.ts";
 import type { LastSent } from "./direct-answer.ts";
 import { directSpend } from "./direct-view.ts";
 import type { WorkerView } from "./progress.ts";
-import { phoneClient } from "./task.ts";
+import { phoneClient, turnsOf } from "./task.ts";
 
 /**
  * A Claude turn's price comes after its answer: OpenRouter counts a call 30-60 s late, so the phone reads the
@@ -38,6 +38,8 @@ type Input = {
 	/** The answer's last message as sent, and its footer up to the spend (footerHead). */
 	last: LastSent;
 	head: string;
+	/** The worker's turns when the answer was sent: the phone's price is for its last ended turn only. */
+	turns: number;
 	due: number;
 };
 type State = { phase: "wait"; due: number; tries: number } | { phase: "edit"; spend: string };
@@ -52,11 +54,14 @@ export function withSpend(text: string, head: string, spend: string): string | u
 }
 
 export function createDirectPriceTask(deps: { port: () => TelegramPort; log: Logger }) {
-	async function priceOf(worker: string): Promise<{ cost?: number; pending: boolean }> {
+	async function priceOf(worker: string, turns: number): Promise<{ cost?: number; pending: boolean }> {
+		// The workers plugin sets the client after a restart: ask again, as when the price is pending.
 		const client = phoneClient();
-		if (client === undefined) return { pending: false };
+		if (client === undefined) return { pending: true };
 		try {
 			const view = await client.json<WorkerView>("agent_status", { worker_id: worker }, undefined, { idempotent: true });
+			// A later turn began: its price carries this turn's spend on, and is its own answer's.
+			if (turnsOf(view) !== turns) return { pending: false };
 			const cost = typeof view.turn_cost === "number" && view.turn_cost > 0 ? view.turn_cost : undefined;
 			return { ...(cost === undefined ? {} : { cost }), pending: view.turn_cost_pending === true };
 		} catch {
@@ -79,9 +84,8 @@ export function createDirectPriceTask(deps: { port: () => TelegramPort; log: Log
 					await runtime.sleepUntil(state.due, state, context);
 					return;
 				}
-				const { cost, pending } = await priceOf(task.input.worker);
+				const { cost, pending } = await priceOf(task.input.worker, task.input.turns);
 				if (cost === undefined) {
-					// A new turn that began meanwhile carries this turn's spend on; then nothing is pending.
 					if (pending && state.tries + 1 < PRICE_TRIES) {
 						const next = { phase: "wait", due: runtime.now() + priceRetryMs, tries: state.tries + 1 } as const;
 						await runtime.sleepUntil(next.due, next, context);

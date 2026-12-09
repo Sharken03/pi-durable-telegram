@@ -1004,6 +1004,42 @@ test("direct in a rich chat with verbose full: a silent progress message with th
 	assert.equal((await t.agent.harness.snapshot(ChatSettings, id as never, BG))?.directCost, 0.036);
 });
 
+test("direct: a price that comes after a later turn began is not the answered turn's", async () => {
+	let answered = false;
+	const fake = await fakeHomeAgent({
+		statuses: ["running", "idle"],
+		started: { model: "claude/opus" },
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			// When the price task asks, a later turn has ended and its price is there.
+			agent_status: (args) => ({
+				id: args.worker_id,
+				status: "idle",
+				model: "claude/opus",
+				turns: answered ? 2 : 1,
+				turn_cost: answered ? 0.5 : null,
+				turn_cost_pending: !answered,
+			}),
+			agent_result: () => {
+				answered = true;
+				return "<worker_log>\nFørste svar\n</worker_log>";
+			},
+		},
+	});
+	cleanups.push(() => fake.close());
+	setPriceTiming(200, 50);
+	cleanups.push(async () => setPriceTiming(95_000, 5_000));
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "spørg"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Første svar")), { what: "the answer" });
+	await new Promise((resolve) => setTimeout(resolve, 1500));
+	const edited = port.calls.filter((call) => call.method === "editMessageText" && String(call.text).includes("Første svar"));
+	assert.equal(edited.length, 0, "the later turn's price does not go into this answer");
+	const id = (await t.agent.harness.snapshot(ChatMap, BG))?.chats[String(CHAT)];
+	assert.equal((await t.agent.harness.snapshot(ChatSettings, id as never, BG))?.directCost, undefined, "nor into the chat's spend");
+});
+
 test("direct: two messages close together (an album) start one session; the second goes into its turn", async () => {
 	const fake = await fakeHomeAgent({
 		statuses: ["running", "idle"],
