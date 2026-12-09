@@ -246,6 +246,23 @@ async function statusOf(worker: string): Promise<WorkerView> {
 	return client.json<WorkerView>("agent_status", { worker_id: worker }, undefined, { idempotent: true });
 }
 
+/** How long a direct answer waits for its turn's price: the phone reads two providers after the turn, 5 s each at most. */
+const SPEND_WAIT_MS = 8000;
+const SPEND_POLL_MS = 500;
+
+/**
+ * The status with the ended turn's price: while the phone still reads it (`turn_cost_pending`), ask again for up to
+ * SPEND_WAIT_MS. The phone reads in a thread, so asking costs nothing; the answer then has no price. Never throws.
+ */
+async function pricedStatus(worker: string, status: WorkerView | undefined): Promise<WorkerView | undefined> {
+	let current = status;
+	for (let waited = 0; current?.turn_cost_pending === true && waited < SPEND_WAIT_MS; waited += SPEND_POLL_MS) {
+		await new Promise((resolve) => setTimeout(resolve, SPEND_POLL_MS));
+		current = (await statusOf(worker).catch(() => undefined)) ?? current;
+	}
+	return current;
+}
+
 /** A turn runs: the phone says running (print path) or reports an active turn (live process). */
 function isActive(view: WorkerView | undefined): boolean {
 	return turnActive(view);
@@ -606,7 +623,8 @@ export function createWorkerTask(deps: {
 		const { answer, files } = takeFiles(renamed.answer);
 		const name = renamed.name;
 		const model = status?.model ?? entry.model;
-		const cost = typeof status?.turn_cost === "number" && status.turn_cost > 0 ? status.turn_cost : undefined;
+		const priced = await pricedStatus(worker, status);
+		const cost = typeof priced?.turn_cost === "number" && priced.turn_cost > 0 ? priced.turn_cost : undefined;
 		const { markdown } = directFinal(
 			{
 				answer,

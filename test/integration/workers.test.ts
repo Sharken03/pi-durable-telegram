@@ -932,6 +932,7 @@ test("direct: /stop interrupts the turn and keeps the session; /new ends it and 
 test("direct in a rich chat with verbose full: a silent progress message with this turn's steps, then the answer", async () => {
 	let active = true;
 	let polls = 0;
+	let endReads = 0;
 	const fake = await fakeHomeAgent({
 		answers: {
 			make_project_dir: (args) => ({ path: args.path }),
@@ -943,8 +944,9 @@ test("direct in a rich chat with verbose full: a silent progress message with th
 				model: "claude/opus",
 				effort: "high",
 				usage: { used: 45_000 },
-				// The phone prices a Claude turn only after it ended: what its tools paid per call.
-				turn_cost: active ? null : 0.036,
+				// The phone prices a Claude turn after it ended (what its tools paid per call), first saying it reads it.
+				turn_cost: active || endReads++ === 0 ? null : 0.036,
+				turn_cost_pending: !active && endReads === 1,
 			}),
 			worker_progress: () => {
 				polls += 1;

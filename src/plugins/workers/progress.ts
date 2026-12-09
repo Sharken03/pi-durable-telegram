@@ -25,6 +25,8 @@ export type WorkerView = {
 	 * OpenRouter and DeepSeek (Claude itself is on the plan). Null while the turn runs or when nothing was paid.
 	 */
 	turn_cost?: number | null;
+	/** True while the phone still reads the ended turn's price: ask again in a moment. */
+	turn_cost_pending?: boolean;
 };
 
 /** The longest progress message; Telegram allows 4096, and the phone caps each line at 80 characters. */
