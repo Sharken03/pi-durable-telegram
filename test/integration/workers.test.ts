@@ -992,7 +992,7 @@ test("direct in a rich chat with verbose full: a silent progress message with th
 	assert.match(answer, /^<details><summary>Reasoning<\/summary>[\s\S]*plan the check/);
 	assert.match(answer, /<\/details>\n\nSvaret er 42\n\n_opus[^\n]*_\n\n<details><summary>\d+ steps · read, bash<\/summary>/);
 	assert.match(answer, /Jeg kigger i testen[\s\S]*<\/details>/, "the text between calls is in the steps fold");
-	assert.match(answer, /_opus · high · \d+s · 45k_\n\n<details>/, "the steps fold comes last; no price yet");
+	assert.match(answer, /_opus · high · \d+s · 45k · \$0\/\$0_\n\n<details>/, "the steps fold comes last; no price yet");
 	assert.equal(fake.calls.find((call) => call.name === "agent_result")?.args.last_only, true);
 	// The price comes later: the answer's footer is edited to show it, and the chat's spend counts it.
 	const priced = await waitFor(

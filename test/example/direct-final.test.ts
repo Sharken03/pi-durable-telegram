@@ -21,8 +21,9 @@ test("direct final with verbose full: the steps fold shows the calls", () => {
 test("direct spend: the turn's price, then the chat's", () => {
 	assert.equal(directSpend(0.0042, 0.31), "$0,004/$0,31");
 	assert.equal(directSpend(0.21, 48.7), "$0,21/$48,70");
-	assert.equal(directSpend(0.05, undefined), "$0,05/$0,05");
-	assert.equal(directSpend(undefined, 3), undefined, "a turn that paid nothing says nothing");
+	assert.equal(directSpend(0.05, 0.05), "$0,05/$0,05");
+	assert.equal(directSpend(undefined, 0.13), "$0/$0,13", "a turn that paid nothing still shows the chat's spend");
+	assert.equal(directSpend(undefined, 0), "$0/$0");
 });
 
 test("direct final: the footer has the context without the word, then the spend", () => {
@@ -38,6 +39,11 @@ test("a price that comes after the answer goes into the sent footer, right after
 	assert.equal(withSpend(sent, head, "$0,04/$0,31"), "Svar\n\n_opus2 · high · 3m21s · 66k · $0,04/$0,31_");
 	assert.equal(withSpend("<i>opus2 · high · 3m21s · 66k</i>", head, "$0,04"), "<i>opus2 · high · 3m21s · 66k · $0,04</i>");
 	assert.equal(withSpend("no footer", head, "$0,04"), undefined, "a text without the footer is left as it is");
+	assert.equal(
+		withSpend("Svar\n\n_opus2 · high · 3m21s · 66k · $0/$0,27_", head, "$0,04/$0,31", "$0/$0,27"),
+		"Svar\n\n_opus2 · high · 3m21s · 66k · $0,04/$0,31_",
+		"the late price takes the place of the spend the answer was sent with",
+	);
 });
 
 test("footer model: a Claude model drops the provider and keeps the account's number", () => {

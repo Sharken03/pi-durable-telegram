@@ -35,9 +35,10 @@ type Input = {
 	id: string;
 	worker: string;
 	chatId: number;
-	/** The answer's last message as sent, and its footer up to the spend (footerHead). */
+	/** The answer's last message as sent, its footer up to the spend (footerHead), and the spend it was sent with. */
 	last: LastSent;
 	head: string;
+	spend?: string;
 	/** The worker's turns when the answer was sent: the phone's price is for its last ended turn only. */
 	turns: number;
 	due: number;
@@ -45,12 +46,18 @@ type Input = {
 type State = { phase: "wait"; due: number; tries: number } | { phase: "edit"; spend: string };
 type Runtime = TaskRuntime<Input, State, null, object>;
 
-/** The sent text with the spend right after the footer's head; undefined when the head is not in it. */
-export function withSpend(text: string, head: string, spend: string): string | undefined {
+/**
+ * The sent text with the new spend right after the footer's head, in place of the spend it was sent with (`sent`);
+ * undefined when the head is not in it. A task from before the footer always had a spend has no `sent`: the spend
+ * goes in after the head.
+ */
+export function withSpend(text: string, head: string, spend: string, sent?: string): string | undefined {
 	const at = text.lastIndexOf(head);
 	if (head === "" || at < 0) return undefined;
 	const end = at + head.length;
-	return `${text.slice(0, end)} · ${spend}${text.slice(end)}`;
+	const old = sent === undefined ? "" : ` · ${sent}`;
+	const rest = old !== "" && text.startsWith(old, end) ? text.slice(end + old.length) : text.slice(end);
+	return `${text.slice(0, end)} · ${spend}${rest}`;
 }
 
 export function createDirectPriceTask(deps: { port: () => TelegramPort; log: Logger }) {
@@ -98,14 +105,14 @@ export function createDirectPriceTask(deps: { port: () => TelegramPort; log: Log
 					const settings = await tx.doc(ChatSettings, runtime.conversationId);
 					const chat = (settings.directCost ?? 0) + cost;
 					settings.directCost = chat;
-					return { status: "running", checkpoint: { phase: "edit", spend: directSpend(cost, chat) ?? "" } };
+					return { status: "running", checkpoint: { phase: "edit", spend: directSpend(cost, chat) } };
 				}, context);
 			},
 			edit: async (task, runtime: Runtime, context) => {
 				const state = task.state.checkpoint;
 				if (state.phase !== "edit") return;
 				const { chatId, last, head } = task.input;
-				const text = withSpend(last.text, head, state.spend);
+				const text = withSpend(last.text, head, state.spend, task.input.spend);
 				if (text === undefined) deps.log.warn("direct_price_no_footer", { chat: chatId });
 				else {
 					const options = last.rich === true ? { rich: true } : last.html === true ? { html: true } : {};

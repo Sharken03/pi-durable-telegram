@@ -68,8 +68,9 @@ export type DirectTurn = {
 	spend?: string | undefined;
 };
 
-/** `$0,21`: two decimals, three below a cent, with a decimal comma as the user reads it. */
+/** `$0,21`: two decimals, three below a cent, with a decimal comma as the user reads it; nothing is `$0`. */
 function usd(amount: number): string {
+	if (amount <= 0) return "$0";
 	const digits = amount > 0 && amount < 0.01 ? 3 : 2;
 	return `$${amount.toFixed(digits).replace(".", ",")}`;
 }
@@ -77,11 +78,10 @@ function usd(amount: number): string {
 /**
  * The footer's spend part, `$0,004/$0,31`: the turn's price, then the whole chat's. A pi turn's price is its own; a
  * Claude turn's is what its tools paid per call (OpenRouter, DeepSeek), as Claude itself runs on the plan. A turn
- * that paid nothing says nothing.
+ * that paid nothing, or whose price comes later, says `$0`, so the chat's spend is always in the footer.
  */
-export function directSpend(turn: number | undefined, chat: number | undefined): string | undefined {
-	if (turn === undefined) return undefined;
-	return `${usd(turn)}/${usd(chat ?? turn)}`;
+export function directSpend(turn: number | undefined, chat: number): string {
+	return `${usd(turn ?? 0)}/${usd(chat)}`;
 }
 
 /**

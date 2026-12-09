@@ -556,7 +556,7 @@ export function createWorkerTask(deps: {
 		/** The turn's price in USD, when the phone priced it. */
 		cost?: number;
 		/** A Claude turn whose price the phone reads later: the last message and its footer's head, for DirectPriceTask. */
-		late?: { last: LastSent; head: string; turns: number };
+		late?: { last: LastSent; head: string; spend: string; turns: number };
 	}> {
 		if (state.chat === undefined || state.chat.chatId === 0 || client === undefined) return {};
 		// The answer is written to the worker's log before the turn ends, so the live text is the answer when the
@@ -623,7 +623,7 @@ export function createWorkerTask(deps: {
 			effort: status?.effort,
 			ms: runtime.now() - entry.started,
 			context: status?.usage?.used,
-			spend: directSpend(cost, cost === undefined ? undefined : chatCost + cost),
+			spend: directSpend(cost, chatCost + (cost ?? 0)),
 		};
 		const { markdown } = directFinal(turnView, view, rich);
 		const sent: number[] = [];
@@ -637,7 +637,7 @@ export function createWorkerTask(deps: {
 		if (name !== undefined) await renameDirectTopic(runtime, state.chat, name);
 		// The phone reads a Claude turn's price after the answer (OpenRouter counts late): DirectPriceTask adds it then.
 		const late = cost === undefined && status?.turn_cost_pending === true && last.sent !== undefined
-			? { last: last.sent, head: footerHead(turnView), turns: turnsOf(status) }
+			? { last: last.sent, head: footerHead(turnView), spend: turnView.spend, turns: turnsOf(status) }
 			: undefined;
 		return { answer, lines: turn.lines, sent, ...(cost === undefined ? {} : { cost }), ...(late === undefined ? {} : { late }) };
 	}
