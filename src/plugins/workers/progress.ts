@@ -20,6 +20,8 @@ export type WorkerView = {
 	switched?: string | null;
 	switched_at?: number | null;
 	usage?: { used?: number; size?: number | null } | null;
+	/** The current or last turn's price in USD with its tools' model calls; pi only, so null for Claude and agy. */
+	turn_cost?: number | null;
 };
 
 /** The longest progress message; Telegram allows 4096, and the phone caps each line at 80 characters. */

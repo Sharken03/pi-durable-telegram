@@ -64,9 +64,39 @@ export type DirectTurn = {
 	ms?: number | undefined;
 	/** Context in use after the turn, in tokens. */
 	context?: number | undefined;
+	/** What the turn used, as directSpend wrote it: the Claude plan now, or the turn's and the chat's price. */
+	spend?: string | undefined;
 };
 
-/** `claude/opus · high · 34s · 45k context · tool`, with what is known; `tool` as in footerLine. */
+/** One Claude account's plan now, in percent of its 5-hour and 7-day windows. */
+export type PlanUse = { "5h"?: number | null; "7d"?: number | null };
+
+/** `$0,21`: two decimals, three below a cent, with a decimal comma as the user reads it. */
+function usd(amount: number): string {
+	const digits = amount > 0 && amount < 0.01 ? 3 : 2;
+	return `$${amount.toFixed(digits).replace(".", ",")}`;
+}
+
+/**
+ * The footer's spend part: `5t 34% · uge 14%` for a Claude turn (the plan now: the plan's numbers are shared by all
+ * chats, so the turn's own share cannot be told), `$0,004 / $0,31` for a priced turn (the turn, then the whole chat).
+ */
+export function directSpend(
+	plan: PlanUse | undefined,
+	turn: number | undefined,
+	chat: number | undefined,
+): string | undefined {
+	if (plan !== undefined) {
+		const part = (label: string, value: number | null | undefined) =>
+			typeof value === "number" ? `${label} ${Math.round(value)}%` : undefined;
+		const parts = [part("5t", plan["5h"]), part("uge", plan["7d"])].filter((p): p is string => p !== undefined);
+		return parts.length === 0 ? undefined : parts.join(" · ");
+	}
+	if (turn === undefined) return undefined;
+	return `${usd(turn)} / ${usd(chat ?? turn)}`;
+}
+
+/** `claude/opus · high · 34s · 45k · 5t 34% · uge 14% · tool`, with what is known; `tool` as in footerLine. */
 export function directFooter(turn: DirectTurn, tool?: string): string | undefined {
 	const seconds = turn.ms === undefined ? undefined : Math.round(turn.ms / 1000);
 	const time = seconds === undefined ? undefined : seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
@@ -75,7 +105,8 @@ export function directFooter(turn: DirectTurn, tool?: string): string | undefine
 		turn.effort ?? undefined,
 		time,
 		// The phone gives 0 while it has no reading yet: then nothing is said.
-		turn.context === undefined || turn.context <= 0 ? undefined : `${Math.max(1, Math.round(turn.context / 1000))}k context`,
+		turn.context === undefined || turn.context <= 0 ? undefined : `${Math.max(1, Math.round(turn.context / 1000))}k`,
+		turn.spend,
 		tool,
 	].filter((part): part is string => part !== undefined && part !== "");
 	return parts.length === 0 ? undefined : `_${parts.join(" · ")}_`;
