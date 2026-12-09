@@ -84,19 +84,30 @@ export function directSpend(turn: number | undefined, chat: number | undefined):
 	return `${usd(turn)} / ${usd(chat ?? turn)}`;
 }
 
-/** `claude/opus · high · 34s · 45k · $0,04 / $0,31 · tool`, with what is known; `tool` as in footerLine. */
-export function directFooter(turn: DirectTurn, tool?: string): string | undefined {
+/** The footer's parts before the spend: `claude/opus`, `high`, `34s`, `45k`, with what is known. */
+function headParts(turn: DirectTurn): string[] {
 	const seconds = turn.ms === undefined ? undefined : Math.round(turn.ms / 1000);
 	const time = seconds === undefined ? undefined : seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-	const parts = [
+	return [
 		turn.model,
 		turn.effort ?? undefined,
 		time,
 		// The phone gives 0 while it has no reading yet: then nothing is said.
 		turn.context === undefined || turn.context <= 0 ? undefined : `${Math.max(1, Math.round(turn.context / 1000))}k`,
-		turn.spend,
-		tool,
 	].filter((part): part is string => part !== undefined && part !== "");
+}
+
+/**
+ * `claude/opus · high · 34s · 45k`: the footer up to the spend, as the sent message has it. A price that comes after
+ * the answer goes in right after it.
+ */
+export function footerHead(turn: DirectTurn): string {
+	return headParts(turn).join(" · ");
+}
+
+/** `claude/opus · high · 34s · 45k · $0,04 / $0,31 · tool`, with what is known; `tool` as in footerLine. */
+export function directFooter(turn: DirectTurn, tool?: string): string | undefined {
+	const parts = [...headParts(turn), turn.spend, tool].filter((part): part is string => part !== undefined && part !== "");
 	return parts.length === 0 ? undefined : `_${parts.join(" · ")}_`;
 }
 

@@ -46,10 +46,14 @@ export function trouble(status: string | undefined): string | undefined {
 	}
 }
 
+/** The answer's last Telegram message as sent: a price that comes later is put into its footer. */
+export type LastSent = { id: number; text: string; rich?: true; html?: true };
+
 /**
  * Send Markdown to the chat as the bot's answers are sent: rich messages when the chat uses them, else Telegram HTML;
  * a chunk Telegram refuses goes again as plain text. The ids of the sent messages go into `sent`, which is also
- * returned: a caller that catches a failed send still has the ids of the messages before it.
+ * returned: a caller that catches a failed send still has the ids of the messages before it. `last.sent` gets the
+ * last message as sent.
  */
 export async function postAnswer(
 	port: TelegramPort,
@@ -57,17 +61,19 @@ export async function postAnswer(
 	chat: { chatId: number; threadId?: number },
 	markdown: string,
 	sent: number[] = [],
+	last: { sent?: LastSent } = {},
 ): Promise<number[]> {
 	const where = chat.threadId === undefined ? {} : { threadId: chat.threadId };
 	if (rich) {
 		for (const part of splitRich(markdown)) {
 			try {
 				sent.push(await port.sendMessage(chat.chatId, part, { rich: true, ...where }));
+				last.sent = { id: sent.at(-1) ?? 0, text: part, rich: true };
 			} catch {
-				await sendHtml(port, chat.chatId, flattenFolds(part), where, sent);
+				await sendHtml(port, chat.chatId, flattenFolds(part), where, sent, last);
 			}
 		}
-	} else await sendHtml(port, chat.chatId, markdown, where, sent);
+	} else await sendHtml(port, chat.chatId, markdown, where, sent, last);
 	return sent;
 }
 
@@ -77,12 +83,15 @@ async function sendHtml(
 	markdown: string,
 	where: { threadId?: number },
 	sent: number[],
+	last: { sent?: LastSent },
 ): Promise<void> {
 	for (const chunk of splitForTelegram(markdown)) {
 		try {
 			sent.push(await port.sendMessage(chatId, chunk.html, { html: true, ...where }));
+			last.sent = { id: sent.at(-1) ?? 0, text: chunk.html, html: true };
 		} catch {
 			sent.push(await port.sendMessage(chatId, chunk.plain, where));
+			last.sent = { id: sent.at(-1) ?? 0, text: chunk.plain };
 		}
 	}
 }

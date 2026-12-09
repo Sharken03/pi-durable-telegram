@@ -8,6 +8,7 @@ import { fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-work
 import { AnswerMessages, ChatMap, ChatSettings, chatKey, TopicNames } from "../../src/channel/docs.ts";
 import { Notes } from "../../src/channel/notes.ts";
 import { PROJECT_RULES } from "../../src/channel/seed.ts";
+import { setPriceTiming } from "../../src/plugins/workers/direct-price.ts";
 import { Memory } from "../../src/channel/memory.ts";
 import { type TurnData, TurnEntry } from "../../src/channel/turns.ts";
 import { CHAT, newFaux, startTestAgent, type TestAgent, tempDir } from "../helpers/agent.ts";
@@ -944,9 +945,9 @@ test("direct in a rich chat with verbose full: a silent progress message with th
 				model: "claude/opus",
 				effort: "high",
 				usage: { used: 45_000 },
-				// The phone prices a Claude turn after it ended (what its tools paid per call), first saying it reads it.
-				turn_cost: active || endReads++ === 0 ? null : 0.036,
-				turn_cost_pending: !active && endReads === 1,
+				// The phone prices a Claude turn some time after it ended (OpenRouter counts late): the answer goes first.
+				turn_cost: active || endReads++ < 2 ? null : 0.036,
+				turn_cost_pending: !active && endReads <= 2,
 			}),
 			worker_progress: () => {
 				polls += 1;
@@ -963,6 +964,8 @@ test("direct in a rich chat with verbose full: a silent progress message with th
 		},
 	});
 	cleanups.push(() => fake.close());
+	setPriceTiming(300, 100);
+	cleanups.push(() => setPriceTiming(95_000, 5_000));
 	const { t, port } = await directSetup(fake, 0, { TELEGRAM_RICH: "auto" });
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/reasoning show"));
 	await t.agent.channel.handleUpdate(textUpdate(CHAT, 5, "/verbose full"));
@@ -989,8 +992,16 @@ test("direct in a rich chat with verbose full: a silent progress message with th
 	assert.match(answer, /^<details><summary>Reasoning<\/summary>[\s\S]*plan the check/);
 	assert.match(answer, /<\/details>\n\nSvaret er 42\n\n_claude\/opus[^\n]*_\n\n<details><summary>\d+ steps · read, bash<\/summary>/);
 	assert.match(answer, /Jeg kigger i testen[\s\S]*<\/details>/, "the text between calls is in the steps fold");
-	assert.match(answer, /_claude\/opus · high · \d+s · 45k · \$0,04 \/ \$0,04_\n\n<details>/, "the steps fold comes last");
+	assert.match(answer, /_claude\/opus · high · \d+s · 45k_\n\n<details>/, "the steps fold comes last; no price yet");
 	assert.equal(fake.calls.find((call) => call.name === "agent_result")?.args.last_only, true);
+	// The price comes later: the answer's footer is edited to show it, and the chat's spend counts it.
+	const priced = await waitFor(
+		() => port.calls.find((call) => call.method === "editMessageText" && String(call.text).includes("Svaret er 42")),
+		{ what: "the footer edited with the price" },
+	);
+	assert.match(String(priced.text), /_claude\/opus · high · \d+s · 45k · \$0,04 \/ \$0,04_\n\n<details>/);
+	const id = (await t.agent.harness.snapshot(ChatMap, BG))?.chats[String(CHAT)];
+	assert.equal((await t.agent.harness.snapshot(ChatSettings, id as never, BG))?.directCost, 0.036);
 });
 
 test("direct: two messages close together (an album) start one session; the second goes into its turn", async () => {

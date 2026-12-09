@@ -23,9 +23,10 @@ import type { Logger } from "../../runtime/log.ts";
 import { classifyTelegramError, telegramErrorSummary } from "../../telegram/errors.ts";
 import type { TelegramPort } from "../../telegram/port.ts";
 import { topicNotModified } from "../../telegram/rename-topic.ts";
-import { postAnswer, takeRename, trouble, unframe } from "./direct-answer.ts";
+import { type LastSent, postAnswer, takeRename, trouble, unframe } from "./direct-answer.ts";
 import { sendPhoneFiles, takeFiles } from "./direct-files.ts";
-import { directFinal, directSpend } from "./direct-view.ts";
+import { DIRECT_PRICE_TASK, type DirectPriceTask, priceDue } from "./direct-price.ts";
+import { directFinal, directSpend, footerHead } from "./direct-view.ts";
 import { formatProgress, PROGRESS_LINES, turnActive, type WorkerView, withAnswerSoFar } from "./progress.ts";
 import type { WorkerClient } from "./rpc.ts";
 
@@ -244,23 +245,6 @@ const STALLED_HINT =
 async function statusOf(worker: string): Promise<WorkerView> {
 	if (client === undefined) throw new Error("the workers plugin is off");
 	return client.json<WorkerView>("agent_status", { worker_id: worker }, undefined, { idempotent: true });
-}
-
-/** How long a direct answer waits for its turn's price: the phone reads two providers after the turn, 5 s each at most. */
-const SPEND_WAIT_MS = 8000;
-const SPEND_POLL_MS = 500;
-
-/**
- * The status with the ended turn's price: while the phone still reads it (`turn_cost_pending`), ask again for up to
- * SPEND_WAIT_MS. The phone reads in a thread, so asking costs nothing; the answer then has no price. Never throws.
- */
-async function pricedStatus(worker: string, status: WorkerView | undefined): Promise<WorkerView | undefined> {
-	let current = status;
-	for (let waited = 0; current?.turn_cost_pending === true && waited < SPEND_WAIT_MS; waited += SPEND_POLL_MS) {
-		await new Promise((resolve) => setTimeout(resolve, SPEND_POLL_MS));
-		current = (await statusOf(worker).catch(() => undefined)) ?? current;
-	}
-	return current;
 }
 
 /** A turn runs: the phone says running (print path) or reports an active turn (live process). */
@@ -571,6 +555,8 @@ export function createWorkerTask(deps: {
 		sent?: number[];
 		/** The turn's price in USD, when the phone priced it. */
 		cost?: number;
+		/** A Claude turn whose price the phone reads later: the last message and its footer's head, for DirectPriceTask. */
+		late?: { last: LastSent; head: string };
 	}> {
 		if (state.chat === undefined || state.chat.chatId === 0 || client === undefined) return {};
 		// The answer is written to the worker's log before the turn ends, so the live text is the answer when the
@@ -623,36 +609,37 @@ export function createWorkerTask(deps: {
 		const { answer, files } = takeFiles(renamed.answer);
 		const name = renamed.name;
 		const model = status?.model ?? entry.model;
-		const priced = await pricedStatus(worker, status);
-		const cost = typeof priced?.turn_cost === "number" && priced.turn_cost > 0 ? priced.turn_cost : undefined;
-		const { markdown } = directFinal(
-			{
-				answer,
-				lines: turn.lines,
-				problem: notes(
-					moved !== undefined && "failed" in moved
-						? `⚠️ No other account could take over: ${moved.failed.slice(0, 200)}`
-						: (trouble(status?.status) ?? switchNote(status, entry)),
-					lost,
-				),
-				model,
-				effort: status?.effort,
-				ms: runtime.now() - entry.started,
-				context: status?.usage?.used,
-				spend: directSpend(cost, cost === undefined ? undefined : chatCost + cost),
-			},
-			view,
-			rich,
-		);
+		const cost = typeof status?.turn_cost === "number" && status.turn_cost > 0 ? status.turn_cost : undefined;
+		const turnView = {
+			answer,
+			lines: turn.lines,
+			problem: notes(
+				moved !== undefined && "failed" in moved
+					? `⚠️ No other account could take over: ${moved.failed.slice(0, 200)}`
+					: (trouble(status?.status) ?? switchNote(status, entry)),
+				lost,
+			),
+			model,
+			effort: status?.effort,
+			ms: runtime.now() - entry.started,
+			context: status?.usage?.used,
+			spend: directSpend(cost, cost === undefined ? undefined : chatCost + cost),
+		};
+		const { markdown } = directFinal(turnView, view, rich);
 		const sent: number[] = [];
+		const last: { sent?: LastSent } = {};
 		try {
-			await postAnswer(deps.port(), rich, state.chat, markdown, sent);
+			await postAnswer(deps.port(), rich, state.chat, markdown, sent, last);
 		} catch (error) {
 			deps.log.warn("direct_answer_failed", { worker, ...telegramErrorSummary(error) });
 		}
 		await sendPhoneFiles(files, { client: phone, port: deps.port(), log: deps.log }, state.chat);
 		if (name !== undefined) await renameDirectTopic(runtime, state.chat, name);
-		return { answer, lines: turn.lines, sent, ...(cost === undefined ? {} : { cost }) };
+		// The phone reads a Claude turn's price after the answer (OpenRouter counts late): DirectPriceTask adds it then.
+		const late = cost === undefined && status?.turn_cost_pending === true && last.sent !== undefined
+			? { last: last.sent, head: footerHead(turnView) }
+			: undefined;
+		return { answer, lines: turn.lines, sent, ...(cost === undefined ? {} : { cost }), ...(late === undefined ? {} : { late }) };
 	}
 
 	/**
@@ -776,7 +763,7 @@ export function createWorkerTask(deps: {
 				if (entry?.direct === true) {
 					// A crash between the post and the commit posts the answer again on the rerun: twice, never lost.
 					const chatCost = chatSettings?.directCost ?? 0;
-					const { moved, answer, lines, sent, cost } = await postDirect(
+					const { moved, answer, lines, sent, cost, late } = await postDirect(
 						state,
 						runtime,
 						task.input.worker,
@@ -804,6 +791,18 @@ export function createWorkerTask(deps: {
 						const settings = await tx.doc(ChatSettings, runtime.conversationId);
 						// A priced turn was paid also when the topic has moved on since.
 						if (cost !== undefined && cost > 0) settings.directCost = (settings.directCost ?? 0) + cost;
+						if (late !== undefined && state.chat !== undefined)
+							await tx.createTask(
+								runtime.registry.task(DIRECT_PRICE_TASK) as unknown as DirectPriceTask,
+								{
+									id: `${task.input.worker}-${late.last.id}`,
+									worker: task.input.worker,
+									chatId: state.chat.chatId,
+									...late,
+									due: priceDue(runtime.now()),
+								},
+								{ ownership: { kind: "conversation" }, background: true, conversationId: runtime.conversationId },
+							);
 						// Every answered turn is kept whole, also when the topic has moved on since: it was said.
 						if (answer !== undefined && trouble(status?.status) === undefined) {
 							const model = status?.model ?? entry.model;

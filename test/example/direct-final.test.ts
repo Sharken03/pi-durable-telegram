@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DEFAULT_VIEW } from "../../src/channel/docs.ts";
-import { directFinal, directSpend } from "../../src/plugins/workers/direct-view.ts";
+import { withSpend } from "../../src/plugins/workers/direct-price.ts";
+import { directFinal, directSpend, footerHead } from "../../src/plugins/workers/direct-view.ts";
 
 const turn = { answer: "Done.", lines: ["Read: a.ts", "Bash: ls", "Edit: a.ts"], model: "claude/opus" };
 const one = { answer: "Done.", lines: ["Read: a.ts"], model: "claude/opus" };
@@ -27,4 +28,14 @@ test("direct spend: the turn's price, then the chat's", () => {
 test("direct final: the footer has the context without the word, then the spend", () => {
 	const priced = { ...one, model: "deepseek/flash", context: 18_000, spend: "$0,004 / $0,31" };
 	assert.equal(directFinal(priced, DEFAULT_VIEW, true).markdown, "Done.\n\n_deepseek/flash · 18k · $0,004 / $0,31_");
+});
+
+test("a price that comes after the answer goes into the sent footer, right after its head", () => {
+	const turn = { answer: "Svar", lines: [], model: "claude2/opus", effort: "high", ms: 201_000, context: 66_000 };
+	const head = footerHead(turn);
+	assert.equal(head, "claude2/opus · high · 3m 21s · 66k");
+	const sent = directFinal(turn, DEFAULT_VIEW, false).markdown;
+	assert.equal(withSpend(sent, head, "$0,04 / $0,31"), "Svar\n\n_claude2/opus · high · 3m 21s · 66k · $0,04 / $0,31_");
+	assert.equal(withSpend("<i>claude2/opus · high · 3m 21s · 66k</i>", head, "$0,04"), "<i>claude2/opus · high · 3m 21s · 66k · $0,04</i>");
+	assert.equal(withSpend("no footer", head, "$0,04"), undefined, "a text without the footer is left as it is");
 });

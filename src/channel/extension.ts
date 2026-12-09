@@ -4,6 +4,7 @@ import type { DeliverTask } from "../delivery/task.ts";
 import { createHelperTask } from "../plugins/helper-task.ts";
 import type { DirectTask } from "./direct.ts";
 import { createReminderTask } from "../plugins/reminders/task.ts";
+import { createDirectPriceTask } from "../plugins/workers/direct-price.ts";
 import { createWorkerTask } from "../plugins/workers/task.ts";
 import type { Logger } from "../runtime/log.ts";
 import type { TelegramPort } from "../telegram/port.ts";
@@ -68,6 +69,7 @@ export function createTelegramExtension(options: {
 				memory: options.memory,
 				phoneProjects: options.phoneProjects,
 			}),
+			createDirectPriceTask({ port: options.port, log: options.log }),
 			options.memory,
 			botTurn,
 		],
