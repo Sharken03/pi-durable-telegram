@@ -621,7 +621,7 @@ test("direct: messages go to one Claude Code session on the phone and its answer
 	});
 	const answer = port.textsIn(CHAT).find((text) => text.includes("fra Opus")) ?? "";
 	assert.match(answer, /<b>Hej<\/b> fra Opus/, "the answer is Markdown, sent as HTML");
-	assert.match(answer, /claude\/opus · \d+s/, "a footer names the model and the turn time");
+	assert.match(answer, /<i>opus · \d+s/, "a footer names the model and the turn time");
 	assert.doesNotMatch(answer, /worker_log/);
 	assert.doesNotMatch(answer, /live log/, "an answer that was read needs no note about where it came from");
 
@@ -990,16 +990,16 @@ test("direct in a rich chat with verbose full: a silent progress message with th
 	await waitFor(() => fake.calls.some((call) => call.name === "worker_interrupt"), { what: "/stop stops the turn" });
 	const answer = await waitFor(() => port.textsIn(CHAT).find((text) => text.includes("Svaret er 42")), { what: "the answer" });
 	assert.match(answer, /^<details><summary>Reasoning<\/summary>[\s\S]*plan the check/);
-	assert.match(answer, /<\/details>\n\nSvaret er 42\n\n_claude\/opus[^\n]*_\n\n<details><summary>\d+ steps · read, bash<\/summary>/);
+	assert.match(answer, /<\/details>\n\nSvaret er 42\n\n_opus[^\n]*_\n\n<details><summary>\d+ steps · read, bash<\/summary>/);
 	assert.match(answer, /Jeg kigger i testen[\s\S]*<\/details>/, "the text between calls is in the steps fold");
-	assert.match(answer, /_claude\/opus · high · \d+s · 45k_\n\n<details>/, "the steps fold comes last; no price yet");
+	assert.match(answer, /_opus · high · \d+s · 45k_\n\n<details>/, "the steps fold comes last; no price yet");
 	assert.equal(fake.calls.find((call) => call.name === "agent_result")?.args.last_only, true);
 	// The price comes later: the answer's footer is edited to show it, and the chat's spend counts it.
 	const priced = await waitFor(
 		() => port.calls.find((call) => call.method === "editMessageText" && String(call.text).includes("Svaret er 42")),
 		{ what: "the footer edited with the price" },
 	);
-	assert.match(String(priced.text), /_claude\/opus · high · \d+s · 45k · \$0,04 \/ \$0,04_\n\n<details>/);
+	assert.match(String(priced.text), /_opus · high · \d+s · 45k · \$0,04\/\$0,04_\n\n<details>/);
 	const id = (await t.agent.harness.snapshot(ChatMap, BG))?.chats[String(CHAT)];
 	assert.equal((await t.agent.harness.snapshot(ChatSettings, id as never, BG))?.directCost, 0.036);
 });

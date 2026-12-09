@@ -75,21 +75,30 @@ function usd(amount: number): string {
 }
 
 /**
- * The footer's spend part, `$0,004 / $0,31`: the turn's price, then the whole chat's. A pi turn's price is its own; a
+ * The footer's spend part, `$0,004/$0,31`: the turn's price, then the whole chat's. A pi turn's price is its own; a
  * Claude turn's is what its tools paid per call (OpenRouter, DeepSeek), as Claude itself runs on the plan. A turn
  * that paid nothing says nothing.
  */
 export function directSpend(turn: number | undefined, chat: number | undefined): string | undefined {
 	if (turn === undefined) return undefined;
-	return `${usd(turn)} / ${usd(chat ?? turn)}`;
+	return `${usd(turn)}/${usd(chat ?? turn)}`;
 }
 
-/** The footer's parts before the spend: `claude/opus`, `high`, `34s`, `45k`, with what is known. */
+/**
+ * The footer's model name: a Claude model without the provider, with the account's number after it (`claude/opus`
+ * as `opus`, `claude2/opus` as `opus2`), so the footer fits one line on a phone. Other models keep their provider.
+ */
+export function footerModel(model: string | undefined): string | undefined {
+	const claude = model === undefined ? null : /^claude(\d*)\/(.+)$/.exec(model);
+	return claude === null ? model : `${claude[2]}${claude[1]}`;
+}
+
+/** The footer's parts before the spend: `opus2`, `high`, `3m21s`, `45k`, with what is known. */
 function headParts(turn: DirectTurn): string[] {
 	const seconds = turn.ms === undefined ? undefined : Math.round(turn.ms / 1000);
-	const time = seconds === undefined ? undefined : seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+	const time = seconds === undefined ? undefined : seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m${seconds % 60}s`;
 	return [
-		turn.model,
+		footerModel(turn.model),
 		turn.effort ?? undefined,
 		time,
 		// The phone gives 0 while it has no reading yet: then nothing is said.
@@ -98,14 +107,14 @@ function headParts(turn: DirectTurn): string[] {
 }
 
 /**
- * `claude/opus · high · 34s · 45k`: the footer up to the spend, as the sent message has it. A price that comes after
+ * `opus · high · 34s · 45k`: the footer up to the spend, as the sent message has it. A price that comes after
  * the answer goes in right after it.
  */
 export function footerHead(turn: DirectTurn): string {
 	return headParts(turn).join(" · ");
 }
 
-/** `claude/opus · high · 34s · 45k · $0,04 / $0,31 · tool`, with what is known; `tool` as in footerLine. */
+/** `opus · high · 34s · 45k · $0,04/$0,31 · tool`, with what is known; `tool` as in footerLine. */
 export function directFooter(turn: DirectTurn, tool?: string): string | undefined {
 	const parts = [...headParts(turn), turn.spend, tool].filter((part): part is string => part !== undefined && part !== "");
 	return parts.length === 0 ? undefined : `_${parts.join(" · ")}_`;
