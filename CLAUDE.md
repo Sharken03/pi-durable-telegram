@@ -14,11 +14,12 @@ host with 1 GB RAM, as a systemd user service. The agent has read, write and edi
 - Node on the host must be the same version as in Termux (v24.18.0 on 2026-11-26).
 
 ## Tests
-Local test command (skips the packed-asset test, because it runs `npm pack` and so tsc):
+Local test command (skips the packed-asset test, because it runs `npm pack` and so tsc). Three files at a time
+take about 2 min on the phone; one at a time takes about 7 min:
 
-    node --test --test-skip-pattern="packed asset" "test/**/*.test.ts"
+    node --test --test-concurrency=3 --test-skip-pattern="packed asset" "test/**/*.test.ts"
 
-CI (`.github/workflows/typecheck.yml`) runs `npm ci`, `npm run typecheck` and the full `npm test`.
+CI (`.github/workflows/typecheck.yml`) runs `npm ci`, `npm run typecheck` and all tests in three shards, four files at a time.
 
 ## Ops
 - `ops/deploy-pi.sh [host]` copies the app to the host (`pi-ork` by default) and restarts the service.

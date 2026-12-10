@@ -108,8 +108,11 @@ async function cwdOf(harness: Harness, id: number): Promise<string | undefined> 
 
 const many = (step: FauxResponseFactory, n = 30) => Array.from({ length: n }, () => step);
 
-test("T-helper-background-60s: returns within 2 seconds and wakes conversation 3 after 60 seconds", {
-	timeout: 75_000,
+// The helper works for 5 s: longer than the 2 s acknowledgement and the parent's answer, short enough for CI.
+const HELPER_WORK_MS = 5_000;
+
+test("T-helper-background: returns within 2 seconds and wakes conversation 3 when the helper ends", {
+	timeout: 30_000,
 }, async (test) => {
 	const faux = newFaux();
 	const seen: Seen[] = [];
@@ -123,19 +126,19 @@ test("T-helper-background-60s: returns within 2 seconds and wakes conversation 3
 					const user = lastUserText(messages);
 					if (user.startsWith("[helper ")) return fauxAssistantMessage("Report received");
 					const result = results(messages).at(-1);
-					if (result === undefined) return helperCalls("Work for 60 seconds");
+					if (result === undefined) return helperCalls("Work for 5 seconds");
 					acknowledgement = textOf(result);
 					return fauxAssistantMessage("Continuing while helper works");
 				},
 				child: async (_context, options) => {
 					try {
-						await delay(60_000, undefined, { signal: options?.signal });
+						await delay(HELPER_WORK_MS, undefined, { signal: options?.signal });
 					} catch (error) {
 						if (!options?.signal?.aborted) throw error;
 						return fauxAssistantMessage("", { stopReason: "aborted" });
 					}
 					finished = true;
-					return fauxAssistantMessage("60-second result");
+					return fauxAssistantMessage("5-second result");
 				},
 			}),
 		),
@@ -153,7 +156,7 @@ test("T-helper-background-60s: returns within 2 seconds and wakes conversation 3
 	assert.equal(finished, false, "the helper is still working");
 	await waitFor(() => port.textsIn(CHAT).includes("Continuing while helper works"));
 	assert.equal(finished, false, "the parent turn already answered");
-	await waitFor(() => port.textsIn(CHAT).includes("Report received"), { timeoutMs: 65_000 });
+	await waitFor(() => port.textsIn(CHAT).includes("Report received"), { timeoutMs: HELPER_WORK_MS + 5_000 });
 	assert.equal(finished, true);
 	const match = ack.match(/h\d+/);
 	assert.ok(match);
@@ -164,7 +167,7 @@ test("T-helper-background-60s: returns within 2 seconds and wakes conversation 3
 	}, BG);
 	assert.equal(report?.type, "input");
 	assert.equal(report?.status, "done");
-	assert.ok(seen.some((s) => s.role === "parent" && s.user === `[helper ${match[0]} done] 60-second result`));
+	assert.ok(seen.some((s) => s.role === "parent" && s.user === `[helper ${match[0]} done] 5-second result`));
 	test.diagnostic(
 		`acknowledged in ${elapsed.toFixed(1)} ms; report reached conversation 3 after ${(performance.now() - started).toFixed(0)} ms`,
 	);

@@ -54,7 +54,7 @@
     "lint": "biome check .",
     "format": "biome format --write .",
     "format:check": "biome format .",
-    "test": "node --test --test-concurrency=1 \"test/**/*.test.ts\"",
+    "test": "node --test --test-concurrency=3 \"test/**/*.test.ts\"",
     "prepack": "npm run build",
     "postinstall": "node scripts/patch-pi-durable.mjs"
   },
