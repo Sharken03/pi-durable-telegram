@@ -45,13 +45,13 @@ test("commands are registered; /start and /help reply once with the command list
 	assert.deepEqual(
 		port.commands.map((c) => c.command),
 		[
+			"cost",
+			"status",
+			"login",
 			"new",
 			"stop",
 			"share",
 			"compact",
-			"status",
-			"cost",
-			"login",
 			"plugins",
 			"files",
 			"git",

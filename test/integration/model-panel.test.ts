@@ -86,13 +86,13 @@ test("T-panel: /model, /m, /think and /t show the same panel; the aliases are no
 	}
 	const menu = port.commands.map((c) => c.command);
 	const expectedMenu = [
+		"cost",
+		"status",
+		"login",
 		"new",
 		"stop",
 		"share",
 		"compact",
-		"status",
-		"cost",
-		"login",
 		"plugins",
 		"files",
 		"git",

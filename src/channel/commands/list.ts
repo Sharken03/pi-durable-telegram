@@ -1,14 +1,15 @@
 import type { Preset } from "../../agent/choices.ts";
 import type { BotCommandSpec } from "../../telegram/port.ts";
 
+// The commands the user uses most come first; Telegram shows the menu in this order.
 const BEFORE_PRESETS: readonly BotCommandSpec[] = [
+	{ command: "cost", description: "Quota left at the providers" },
+	{ command: "status", description: "Model, context, spend and queue" },
+	{ command: "login", description: "Renew a Claude login on the phone: /login 1 or /login 2" },
 	{ command: "new", description: "Start a fresh context (history is kept)" },
 	{ command: "stop", description: "Stop the current run; queued messages continue" },
 	{ command: "share", description: "Share the last answer as a link (or reply to an answer, or react ✍️)" },
 	{ command: "compact", description: "Compact the context, optionally with instructions" },
-	{ command: "status", description: "Model, context, spend and queue" },
-	{ command: "cost", description: "Quota left at the providers" },
-	{ command: "login", description: "Renew a Claude login on the phone: /login 1 or /login 2" },
 	{ command: "plugins", description: "Which plugins are on" },
 	{ command: "files", description: "Browse the project's files" },
 	{ command: "git", description: "Branch, changes and commits of the project" },
