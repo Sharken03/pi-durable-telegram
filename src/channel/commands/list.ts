@@ -7,6 +7,7 @@ const BEFORE_PRESETS: readonly BotCommandSpec[] = [
 	{ command: "status", description: "Model, context, spend and queue" },
 	{ command: "login", description: "Renew a Claude login on the phone: /login 1 or /login 2" },
 	{ command: "new", description: "Start a fresh context (history is kept)" },
+	{ command: "model", description: "Choose the model, a preset or the effort level" },
 	{ command: "stop", description: "Stop the current run; queued messages continue" },
 	{ command: "share", description: "Share the last answer as a link (or reply to an answer, or react ✍️)" },
 	{ command: "compact", description: "Compact the context, optionally with instructions" },
@@ -15,7 +16,6 @@ const BEFORE_PRESETS: readonly BotCommandSpec[] = [
 	{ command: "git", description: "Branch, changes and commits of the project" },
 	{ command: "reminders", description: "List reminders, and cancel one" },
 	{ command: "project", description: "The directory this chat works in" },
-	{ command: "model", description: "Choose the model, a preset or the effort level" },
 	{ command: "think", description: "Choose the effort level of the model" },
 ];
 
