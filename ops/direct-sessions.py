@@ -46,7 +46,7 @@ def states(doc_id):
 
 
 def both(kind):
-    # pi-durable 1.8.0 (schema v3) stores the kind as plain text; older files hold it as a JSON string literal.
+    # pi-durable 1.8.0 and later (schema v3) stores the kind as plain text; older files hold it as a JSON string literal.
     return kind, json.dumps(kind)
 
 

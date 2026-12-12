@@ -15,6 +15,10 @@
   cannot open it again, so stop the service and back up the data directory first. The INF-18 patch applies
   unchanged, because pi-durable 1.8.0 ships the same `generation.js`. `ops/seed-show.ts` and
   `ops/direct-sessions.py` read the kind in both forms.
+- Built on pi 1.10.0: every Earendil package moves from 1.8.0 to exactly 1.10.0. The database stays at schema v3.
+  pi-durable now sends only the prompt sections and tools that changed, so the prompt cache holds. Its
+  `generation.js` sets `from` beside the retry deadline, so the INF-18 patch keeps that line and has new checksums.
+  A plugin section without `tag: false` still needs a key such as `notes`; the error now says "Tagged section key".
 - `/reminders` lists the pending reminders of the topic, soonest first, with a Cancel button for each. A tap
   cancels that reminder and updates the list in the same message; a tap on a reminder that is already gone changes
   nothing.
