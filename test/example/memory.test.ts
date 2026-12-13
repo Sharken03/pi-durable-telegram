@@ -284,3 +284,27 @@ test("queueMemory: waits for a quiet period until ACTIVE_CHARS of turn text are 
 	await queueMemory(tx, task, conversation, DAY + 200);
 	assert.equal(doc.due, DAY + 100, "a later turn does not move it on");
 });
+
+test("memoryLines: a facts cap leaves out low-priority facts first, then the oldest, never high ones", () => {
+	const doc = empty();
+	const fact = (id: number, text: string, priority?: "high" | "low") =>
+		({ id, kind: "fact", text, date: "2026-12-13", ...(priority === undefined ? {} : { priority }) }) as const;
+	doc.items = [
+		fact(1, "a".repeat(100), "high"),
+		fact(2, "b".repeat(100)),
+		fact(3, "c".repeat(100)),
+		fact(4, "d".repeat(100), "low"),
+		{ id: 5, kind: "decision", text: "beslutning", date: "2026-12-13" },
+	];
+	const lines = memoryLines(doc, { facts: 200 }) ?? "";
+	assert.match(lines, /Decisions:\n- beslutning/);
+	assert.match(lines, /Facts:\n\(2 facts are left out here, the least important and the oldest; `pd search` finds them in the turns\.\)\n- a{100} .*\n- c{100} /);
+	assert.doesNotMatch(lines, /b{100}|d{100}/);
+	// The high fact stays even when it alone is over the cap; without a cap every fact shows.
+	assert.match(memoryLines(doc, { facts: 10 }) ?? "", /\(3 facts are left out.*\n- a{100}/);
+	assert.doesNotMatch(memoryLines(doc) ?? "", /left out/);
+	assert.match(memoryLines(doc, { facts: 1_000 }) ?? "", /b{100}[^]*c{100}[^]*d{100}/);
+	// With no fact left, the heading and the count still show.
+	doc.items = [fact(2, "b".repeat(100)), fact(3, "c".repeat(100))];
+	assert.equal(memoryLines(doc, { facts: 10 }), "Facts:\n(2 facts are left out here, the least important and the oldest; `pd search` finds them in the turns.)");
+});

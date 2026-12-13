@@ -17,7 +17,17 @@ import { recordIn } from "./intake.ts";
 import { keepNotice } from "./notices.ts";
 import { Memory, memoryLines } from "./memory.ts";
 import { Notes, notesLines } from "./notes.ts";
-import { PROJECT_RULES, STAND_IN, type Seed, type SeedSource, seeded, seedFor, withSeed, writeSeed } from "./seed.ts";
+import {
+	PROJECT_RULES,
+	SEED_FACT_CHARS,
+	STAND_IN,
+	type Seed,
+	type SeedSource,
+	seeded,
+	seedFor,
+	withSeed,
+	writeSeed,
+} from "./seed.ts";
 import { type ChannelRuntime, type CommandScope, type MessageScope, reply } from "./scope.ts";
 
 /** The folder of a direct topic without a project, inside the phone's projects directory. */
@@ -468,7 +478,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 							} else if (direct.notes === true) {
 								// The session just compacted: it reads the topic's memory once.
 								const { doc, fallback } = await source.memory();
-								const items = memoryLines(doc, { guide: true }) ?? fallback;
+								const items = memoryLines(doc, { guide: true, facts: SEED_FACT_CHARS }) ?? fallback;
 								if (items !== undefined) {
 									text = withNotes(items, message, source.topic);
 									deps.log.info("direct_notes_sent", { chat: input.chatId, chars: items.length });

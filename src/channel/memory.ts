@@ -568,16 +568,20 @@ export const MEMORY_GUIDE =
 
 /**
  * The items by kind, with dates, source turns and a decision's reason; undefined when there are none. `guide` puts
- * MEMORY_GUIDE first, for a model; /notes shows the items without it.
+ * MEMORY_GUIDE first, for a model; /notes shows the items without it. `facts` caps the facts' characters: the
+ * low-priority facts go first, then the oldest; high-priority facts always stay, and a line counts the facts left out.
  */
-export function memoryLines(doc: MemoryDoc | undefined, options: { guide?: boolean } = {}): string | undefined {
+export function memoryLines(doc: MemoryDoc | undefined, options: { guide?: boolean; facts?: number } = {}): string | undefined {
 	if (doc === undefined || doc.items.length === 0) return undefined;
+	const left = options.facts === undefined ? new Set<MemoryItem>() : factsLeftOut(doc.items, options.facts);
 	const lines: string[] = options.guide === true ? [MEMORY_GUIDE] : [];
 	for (const kind of KINDS) {
-		const items = doc.items.filter((item) => item.kind === kind);
-		if (items.length === 0) continue;
+		const items = doc.items.filter((item) => item.kind === kind && !left.has(item));
+		if (items.length === 0 && !(kind === "fact" && left.size > 0)) continue;
 		if (lines.length > 0) lines.push("");
 		lines.push(`${TITLES[kind]}:`);
+		if (kind === "fact" && left.size > 0)
+			lines.push(`(${left.size} facts are left out here, the least important and the oldest; \`pd search\` finds them in the turns.)`);
 		for (const item of items) {
 			const source = item.source !== undefined && item.source > 0 ? `, #${item.source}` : "";
 			const why = item.why === undefined ? "" : ` Why: ${item.why}`;
@@ -587,6 +591,21 @@ export function memoryLines(doc: MemoryDoc | undefined, options: { guide?: boole
 		}
 	}
 	return lines.join("\n");
+}
+
+/** The facts that do not fit in `max` characters: the low-priority ones first, then the normal ones, oldest first. */
+function factsLeftOut(items: readonly MemoryItem[], max: number): Set<MemoryItem> {
+	const facts = items.filter((item) => item.kind === "fact");
+	const left = new Set<MemoryItem>();
+	let size = used(facts);
+	for (const priority of ["low", undefined] as const)
+		for (const item of facts) {
+			if (size <= max) return left;
+			if (item.priority !== priority) continue;
+			left.add(item);
+			size -= item.text.length + (item.why?.length ?? 0);
+		}
+	return left;
 }
 
 /** The memory as /notes shows it, with its newest chapters; undefined while it has no items and no chapters. */

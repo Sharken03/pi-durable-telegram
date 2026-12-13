@@ -70,9 +70,13 @@ test("newestTurns: the newest turns that fit as the file shows them, sorted by t
 test("seedTurnText: the newest three answers whole, then the start and the end, then only the start", () => {
 	const turn = { at: DAY, q: "q", a: `${"a".repeat(2_000)}${"z".repeat(1_000)}`, model: "m" };
 	assert.match(seedTurnText(5, turn, 2), /\nAnswer:\na{2000}z{1000}$/);
-	assert.match(seedTurnText(5, turn, 3), /\nAnswer:\na{1200}\n… cut: 1500 characters; pd open 5\nz{300}$/);
-	assert.match(seedTurnText(5, turn, 8), /\nAnswer:\na{400}\n… cut: 2600 characters; pd open 5$/);
+	assert.match(seedTurnText(5, turn, 3), /\nAnswer:\na{800}\n… cut: 1900 characters; pd open 5\nz{300}$/);
+	assert.match(seedTurnText(5, turn, 6), /\nAnswer:\na{300}\n… cut: 2700 characters; pd open 5$/);
 	assert.match(seedTurnText(5, { ...turn, a: "kort" }, 8), /\nAnswer:\nkort$/);
+	// An older turn's message is cut too; a newer one keeps it whole.
+	const long = { ...turn, q: "q".repeat(1_000), a: "kort" };
+	assert.match(seedTurnText(5, long, 6), /\nUser:\nq{400}\n… cut: 600 characters; pd open 5\n\nAnswer:/);
+	assert.match(seedTurnText(5, long, 5), /\nUser:\nq{1000}\n\nAnswer:/);
 });
 
 test("buildSeed: the file stays below one Read and drops its oldest turns", () => {

@@ -21,8 +21,11 @@ export const PROJECT_RULES =
 	"CLAUDE.md and follow them.";
 /** At most about 22k tokens of the newest turns at FILE_CHARS_PER_TOKEN. */
 export const SEED_TALK_CHARS = 40_000;
-/** At most this many turns: older answers are cut short, so more would fit in SEED_TALK_CHARS than a session uses. */
-export const SEED_TURNS = 24;
+/**
+ * At most this many turns. Measured 13/12 on 111 new sessions: the first answer opened a turn older than the 16th in
+ * the file only when it searched the history anyway, and the chapters cover the older turns.
+ */
+export const SEED_TURNS = 16;
 /**
  * The file drops its oldest turns until it is below this, so one Read takes it in (Read stops near 25k tokens). The
  * newest turn and a memory that does not fit in front of the message always stay, so a rare file is larger.
@@ -30,19 +33,27 @@ export const SEED_TURNS = 24;
 export const SEED_FILE_CHARS = 40_000;
 /**
  * How much of an answer the file shows, by the turn's place from the newest (0 = the newest): the newest FULL_TOOLS
- * word for word, then the start and the end, then only the start. Measured 8/12 on 40 new sessions: most of what the
- * first answer used came from the 3 newest turns; older answers' later parts were seldom used, and `pd open` gets them.
+ * word for word, then the start and the end (where an answer asks its question), then only the start. Measured 8/12 on
+ * 40 new sessions: most of what the first answer used came from the 3 newest turns; older answers' later parts were
+ * seldom used, and `pd open` gets them. Answers start with their result, so the start is the part to keep.
  */
-const MIDDLE_TURNS = 8;
-const MIDDLE_HEAD = 1_200;
+const MIDDLE_TURNS = 6;
+const MIDDLE_HEAD = 800;
 const MIDDLE_TAIL = 300;
-const OLDER_HEAD = 400;
+const OLDER_HEAD = 300;
+/** An older turn's message: enough to recognise the question; `pd open` gets the rest. */
+const OLDER_QUESTION = 400;
 /** Claude Code's Read takes at most 2,000 lines at once. */
 const SEED_LINES = 1_800;
 /** One message or answer in the file; a longer one is cut and names its entry for `pd open`. */
 const TURN_CHARS = 8_000;
 /** The memory in front of the message when it fits; the phone's limit leaves the rest for the user's message. */
 const INLINE_CHARS = 16_000;
+/**
+ * The facts' characters in the seed: the newest and the important ones. Facts are most of a full memory (7-11k of
+ * 12k characters on 13/12), and the older ones are mostly history that `pd search` finds in the turns.
+ */
+export const SEED_FACT_CHARS = 4_000;
 /**
  * Claude Code's own start in a direct session (system prompt, tools, the folder's CLAUDE.md), measured 8/12 on 26 new
  * sessions: 21k in a folder with a short CLAUDE.md, 25k with a long one.
@@ -190,13 +201,14 @@ export function turnText(
 	turn: TurnData,
 	open = "pd open",
 	allTools = true,
-	answer?: { head: number; tail: number },
+	answer?: { head: number; tail: number; question?: number },
 ): string {
 	const head = `## #${id} · ${minuteOf(turn.at)} UTC · ${turn.model}`;
 	const lines = turn.tools ?? [];
 	const tools = lines.length === 0 ? [] : allTools ? ["Tools:", ...lines.map((line) => `- ${line}`)] : [toolSummary(lines)];
 	const said = answer === undefined ? cut(turn.a, id, open) : shorten(turn.a, id, open, answer.head, answer.tail);
-	return [head, "User:", cut(turn.q, id, open), "", "Answer:", said, ...tools].join("\n");
+	const asked = answer?.question === undefined ? cut(turn.q, id, open) : shorten(turn.q, id, open, answer.question, 0);
+	return [head, "User:", asked, "", "Answer:", said, ...tools].join("\n");
 }
 
 /** A turn as the seed file shows it, by its place from the newest turn (0 = the newest). */
@@ -206,7 +218,7 @@ export function seedTurnText(id: number, turn: TurnData, place: number): string 
 			? undefined
 			: place < MIDDLE_TURNS
 				? { head: MIDDLE_HEAD, tail: MIDDLE_TAIL }
-				: { head: OLDER_HEAD, tail: 0 };
+				: { head: OLDER_HEAD, tail: 0, question: OLDER_QUESTION };
 	return turnText(id, turn, "pd open", place < FULL_TOOLS, answer);
 }
 
@@ -246,7 +258,7 @@ export function buildSeed(
 	turns: readonly { id: number; turn: TurnData }[],
 	room = INLINE_CHARS,
 ): Seed | undefined {
-	const items = memoryLines(memory.doc, { guide: true }) ?? memory.fallback;
+	const items = memoryLines(memory.doc, { guide: true, facts: SEED_FACT_CHARS }) ?? memory.fallback;
 	// A chapter that starts after the oldest whole answer only retells turns the file has word for word; older chapters
 	// cover the turns whose answers the file cuts.
 	const whole = newestFirst(turns).slice(0, FULL_TOOLS);
