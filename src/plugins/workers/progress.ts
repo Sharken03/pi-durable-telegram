@@ -16,6 +16,8 @@ export type WorkerView = {
 	/** Background jobs the agent still runs, and the turns it started itself when one ended. */
 	background?: number;
 	wakes?: number;
+	/** Background jobs that ended with the worker's process (Android killed it, the phone's server restarted). */
+	background_lost?: number;
 	/** The last move to the other Claude account, "claude2/opus → claude/opus: <why>", and when (seconds). */
 	switched?: string | null;
 	switched_at?: number | null;

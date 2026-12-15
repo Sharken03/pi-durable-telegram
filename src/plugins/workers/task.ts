@@ -23,7 +23,7 @@ import type { Logger } from "../../runtime/log.ts";
 import { classifyTelegramError, telegramErrorSummary } from "../../telegram/errors.ts";
 import type { TelegramPort } from "../../telegram/port.ts";
 import { topicNotModified } from "../../telegram/rename-topic.ts";
-import { type LastSent, postAnswer, takeRename, trouble, unframe } from "./direct-answer.ts";
+import { type LastSent, lostJobs, postAnswer, takeRename, trouble, unframe } from "./direct-answer.ts";
 import { sendPhoneFiles, takeFiles } from "./direct-files.ts";
 import { DIRECT_PRICE_TASK, type DirectPriceTask, priceDue } from "./direct-price.ts";
 import { directFinal, directSpend, footerHead } from "./direct-view.ts";
@@ -191,6 +191,9 @@ export function errorEnvelope(answer: string): boolean {
 	}
 	return false;
 }
+
+/** A failed notice with one of these kinds is sent again at the next poll: twice at worst, never lost. */
+const LATER: ReadonlySet<string> = new Set(["retry_after", "unknown", "unavailable"]);
 
 /** The task a direct turn has when the worker started it itself, after a background job ended. */
 const BACKGROUND_TASK = "[A background job ended]";
@@ -729,7 +732,30 @@ export function createWorkerTask(deps: {
 				}
 				if (state.seen !== undefined && entry?.direct === true && status !== undefined && !isActive(status)) {
 					const settings = await runtime.snapshot(ChatSettings, runtime.conversationId, context);
-					const left = settings?.direct?.worker === task.input.worker && (status?.background ?? 0) > 0;
+					const mine = settings?.direct?.worker === task.input.worker;
+					const lost = mine ? (status.background_lost ?? 0) : 0;
+					if (lost > 0) {
+						// Before the turn count: a restarted phone counts the worker's own turns from zero again.
+						if (state.chat !== undefined) {
+							const { chatId, threadId } = state.chat;
+							try {
+								await deps.port().sendMessage(chatId, lostJobs(lost), threadId === undefined ? {} : { threadId });
+							} catch (error) {
+								deps.log.warn("direct_lost_jobs_failed", { chat: chatId, ...telegramErrorSummary(error) });
+								if (LATER.has(classifyTelegramError(error).kind)) {
+									await runtime.sleepUntil(runtime.now() + pollMs, state, context);
+									return;
+								}
+							}
+						}
+						deps.log.info("direct_lost_jobs", { worker: task.input.worker, jobs: lost });
+						await runtime.commit(async (tx) => {
+							delete (await tx.doc(WorkerWatch, runtime.conversationId)).items[task.input.worker];
+							return { status: "terminal", outcome: { status: "completed", result: null } };
+						}, context);
+						return;
+					}
+					const left = mine && (status?.background ?? 0) > 0;
 					if (turnsOf(status) === state.seen) {
 						if (left) {
 							// The worker still waits for its background jobs: keep "typing" up, so the chat shows it is busy.
@@ -775,8 +801,10 @@ export function createWorkerTask(deps: {
 					if (answer !== undefined || moved !== undefined) await tidyUp(state, view, answer !== undefined);
 					const session = typeof status?.session === "string" ? status.session : undefined;
 					const app = moved === undefined ? await toApp(state, runtime, task.input.worker, status, context) : undefined;
-					// Background jobs that will wake the worker: keep watching for the answer they bring.
-					const waits = moved === undefined && app === undefined && (status?.background ?? 0) > 0;
+					// Background jobs that will wake the worker: keep watching for the answer they bring. Also when they
+					// are lost already: the next poll says so.
+					const jobs = (status?.background ?? 0) + (status?.background_lost ?? 0);
+					const waits = moved === undefined && app === undefined && jobs > 0;
 					// An entry from before `q` was kept has the cut task only.
 					const q = entry.q ?? withoutCarry(entry.task);
 					await runtime.commit(async (tx) => {

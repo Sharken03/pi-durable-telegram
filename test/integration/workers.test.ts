@@ -812,6 +812,59 @@ test("direct: a background job keeps the watch, and the turn the worker starts i
 	assert.equal(port.textsIn(CHAT).filter((text) => text.includes("Kørslerne er færdige")).length, 1, "posted once");
 });
 
+test("direct: background jobs lost with the phone's session are said once, and the old answer is not posted again", async () => {
+	let lost = false;
+	let polls = 0;
+	const fake = await fakeHomeAgent({
+		started: { model: "claude/opus" },
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			agent_status: (args) => {
+				polls++;
+				const view = { id: args.worker_id, status: "idle", model: "claude/opus", turns: 1 };
+				// A restarted server knows no wakes, so the turn count differs from the one the watch waits with.
+				return lost ? { ...view, wakes: 0, background: 0, background_lost: 1 } : { ...view, wakes: 1, background: 1, background_lost: 0 };
+			},
+			agent_result: () => '<worker_log id="w1" status="idle" exit="None" cwd="/x">\nJeg bygger appen\n</worker_log>',
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	const TOPIC = 345;
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 1, "/direct opus"), TOPIC));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Direct: claude/opus")));
+	await t.agent.channel.handleUpdate(topicUpdate(textUpdate(CHAT, 2, "byg appen"), TOPIC));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Jeg bygger appen")), { what: "the first answer" });
+	lost = true;
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("a background job was still running")), { what: "the notice" });
+	assert.equal(port.created(CHAT).find((m) => m.text?.includes("a background job was"))?.threadId, TOPIC);
+	const after = polls;
+	await new Promise((resolve) => setTimeout(resolve, 600));
+	assert.ok(polls <= after + 1, "the watch ends");
+	assert.equal(port.textsIn(CHAT).filter((text) => text.includes("a background job was")).length, 1, "said once");
+	assert.equal(port.textsIn(CHAT).filter((text) => text.includes("Jeg bygger appen")).length, 1, "the answer is not repeated");
+});
+
+test("direct: jobs lost before the first answer is posted are said after it", async () => {
+	const fake = await fakeHomeAgent({
+		started: { model: "claude/opus" },
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "claude/opus", turns: 1, wakes: 0, background: 0, background_lost: 2 }),
+			agent_result: () => '<worker_log id="w1" status="idle" exit="None" cwd="/x">\nJeg bygger appen\n</worker_log>',
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct opus"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("Direct: claude/opus")));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "byg appen"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("2 background jobs were still running")), { what: "the notice" });
+	const texts = port.textsIn(CHAT);
+	const answer = texts.findIndex((text) => text.includes("Jeg bygger appen"));
+	assert.ok(answer >= 0 && answer < texts.findIndex((text) => text.includes("2 background jobs")), "the answer comes first");
+});
+
 test("direct: when the phone moved the worker to the other account, the answer says so and the topic follows", async () => {
 	const fake = await fakeHomeAgent({
 		started: { model: "claude2/opus" },

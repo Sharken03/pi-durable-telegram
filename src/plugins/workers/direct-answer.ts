@@ -46,6 +46,12 @@ export function trouble(status: string | undefined): string | undefined {
 	}
 }
 
+/** What a direct topic says when the phone lost `jobs` background jobs: no turn of the worker will tell it. */
+export function lostJobs(jobs: number): string {
+	const what = jobs === 1 ? "a background job was" : `${jobs} background jobs were`;
+	return `⚠️ The session on the phone ended while ${what} still running, so the work did not finish. Write again to go on.`;
+}
+
 /** The answer's last Telegram message as sent: a price that comes later is put into its footer. */
 export type LastSent = { id: number; text: string; rich?: true; html?: true };
 
