@@ -1802,7 +1802,7 @@ test("T-panel-direct: the panel says who answers, switches Bot and Claude Code, 
 	assert.equal(shown?.text, "Answers here: 📱 Claude Code · opus · default effort");
 	assert.deepEqual(rows(shown), [
 		["Bot", "✅ 📱 Claude Code"],
-		["✅ Opus", "Sonnet", "rc"],
+		["✅ Opus", "Sonnet", "Codex", "rc"],
 		["✅ default", "low", "medium"],
 		["high", "xhigh", "max"],
 		["Bot model after a switch: faux-1 ›"],
@@ -1893,4 +1893,178 @@ test("direct notes: a new session and a session that just compacted read the top
 	assert.match(String(tasks()[3]), /^\[The bot's notebook.*\nfjerde$/s, "after the compaction it reads the notebook once");
 	await say(6, "femte", 5);
 	assert.equal(tasks()[4], "femte");
+});
+
+const CODEX_SESSION = "3e951103-32b9-4150-9151-025db3e70e5d";
+
+async function topicId(t: TestAgent): Promise<ConversationId> {
+	return (await t.agent.harness.snapshot(ChatMap, BG))?.chats[String(CHAT)] as unknown as ConversationId;
+}
+
+async function directOf(t: TestAgent) {
+	return (await t.agent.harness.snapshot(ChatSettings, await topicId(t), BG))?.direct;
+}
+
+test("direct codex: messages go to Codex in pi, its session goes on, and pi gets its own levels", async () => {
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: () => ({ id: "c1", cwd: "/c", model: "openai-codex/gpt-6.3-astra", status: "running" }),
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "openai-codex/gpt-6.3-astra", session: CODEX_SESSION }),
+			agent_result: () => "<worker_log>\nHej fra Codex\n</worker_log>",
+			send_to_agent: (args) => ({ id: args.worker_id, status: "running" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct codex medium rc"));
+	await waitFor(() => sentIn(port).some((text) => text.includes("go to Codex on the phone")), { what: "the /direct reply" });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "første"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Hej fra Codex")), { what: "Codex's answer" });
+	const start = fake.calls.find((call) => call.name === "start_agent");
+	assert.equal(start?.args.model, "openai-codex/gpt-6.3-astra");
+	assert.equal(start?.args.effort, "high", "pi has low and high: medium runs high");
+	assert.equal(start?.args.any_account, undefined);
+	const direct = await directOf(t);
+	assert.equal(direct?.session, CODEX_SESSION, "Codex's pi session is the topic's");
+	assert.equal(direct?.rc, undefined, "the Claude app is for Claude Code only");
+	assert.equal(direct?.account, undefined);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "anden"));
+	await waitFor(() => fake.calls.some((call) => call.name === "send_to_agent"), { what: "the second message to the same worker" });
+});
+
+test("direct codex: without a login Claude stands in at once, and Codex is tried first again", async () => {
+	let codexOk = false;
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: (args) => {
+				if (args.model === "openai-codex/gpt-6.3-astra") {
+					if (!codexOk) throw new Error("openai-codex/gpt-6.3-astra is out of room: no Codex login");
+					return { id: "c1", cwd: "/c", model: "openai-codex/gpt-6.3-astra", status: "running" };
+				}
+				return { id: "s1", cwd: "/c", model: "claude2/opus", status: "running" };
+			},
+			agent_status: (args) => ({
+				id: args.worker_id,
+				status: "idle",
+				model: args.worker_id === "s1" ? "claude2/opus" : "openai-codex/gpt-6.3-astra",
+				session: args.worker_id === "s1" ? "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0" : CODEX_SESSION,
+			}),
+			agent_result: (args) => `<worker_log>\nSvar fra ${args.worker_id}\n</worker_log>`,
+			send_to_agent: (args) => ({ id: args.worker_id, status: "running" }),
+			stop_agent: (args) => ({ id: args.worker_id, status: "stopped" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct codex"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "første"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Svar fra s1")), { what: "Claude's answer" });
+	const claude = fake.calls.find((call) => call.name === "start_agent" && call.args.model === "claude/opus");
+	assert.equal(claude?.args.any_account, true, "Claude on the first account with room");
+	assert.match(String(claude?.args.task), /^\[Codex \(GPT-6\.3 Astra\) cannot answer .*\(no Codex login\)/);
+	assert.ok(!fake.calls.some((call) => call.name === "pi_session_text"), "no Codex session yet: no transcript");
+	assert.ok(sentIn(port).some((text) => text.startsWith("↪ Codex cannot answer now (no Codex login). claude2/opus goes on")));
+	let direct = await directOf(t);
+	assert.equal(direct?.fallback?.model, "claude2/opus");
+	assert.equal(direct?.session, undefined, "Claude's session is not the Codex topic's");
+	assert.equal(direct?.account, undefined);
+
+	codexOk = true;
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "tilbage"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Svar fra c1")), { what: "Codex's answer" });
+	const back = fake.calls.filter((call) => call.name === "start_agent" && call.args.model === "openai-codex/gpt-6.3-astra").at(-1);
+	assert.match(String(back?.args.task), /claude2\/opus answered these turns/, "Codex reads the turns Claude answered");
+	assert.ok(fake.calls.some((call) => call.name === "stop_agent" && call.args.worker_id === "s1"), "the stand-in stops");
+	assert.ok(sentIn(port).includes("↪ Codex has room again: back in the Codex conversation."));
+	direct = await directOf(t);
+	assert.equal(direct?.fallback, undefined);
+});
+
+test("direct codex: with no Claude room the next model resumes Codex's pi session, Claude gets a transcript", async () => {
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: (args) => {
+				if (args.model === "claude/opus") throw new Error("no Claude account has room: claude: 5h 100 %; claude2: plan limit");
+				// The first pick in the order has a recorded limit: the order is taken once more without it.
+				if (args.model === "auto" && !(args.avoid_models as string[]).includes("agy/gemini-4-hydrogen-medium"))
+					throw new Error("Error calling tool 'start_agent': agy/gemini-4-hydrogen-medium is out of room: quota");
+				if (args.model === "auto") return { id: "d1", cwd: "/c", model: "deepseek/deepseek-flash", status: "running" };
+				throw new Error("Error calling tool 'start_agent': openai-codex/gpt-6.3-astra is out of room until Thu 15:00: ChatGPT usage limit");
+			},
+			send_to_agent: () => {
+				throw new Error("openai-codex/gpt-6.3-astra is out of room: limit reached: ChatGPT usage limit until Thu 15:00");
+			},
+			pi_session_text: (args) => ({ path: `/phone/workers/handover/pi-${args.session}.md`, turns: 3 }),
+			agent_status: (args) => ({ id: args.worker_id, status: "idle", model: "deepseek/deepseek-flash", session: CODEX_SESSION }),
+			agent_result: () => "<worker_log>\nSvar fra DeepSeek\n</worker_log>",
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct codex"));
+	const id = await topicId(t);
+	await t.agent.harness.conversation(id, BG).then((conversation) =>
+		conversation?.commit(async (tx) => {
+			const doc = await tx.doc(ChatSettings, id);
+			if (doc.direct !== undefined) {
+				doc.direct.worker = "c1";
+				doc.direct.session = CODEX_SESSION;
+			}
+		}, BG),
+	);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "videre"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Svar fra DeepSeek")), { what: "the stand-in's answer" });
+	assert.deepEqual(fake.calls.find((call) => call.name === "pi_session_text")?.args, { session: CODEX_SESSION });
+	const claude = fake.calls.find((call) => call.name === "start_agent" && call.args.model === "claude/opus");
+	assert.match(String(claude?.args.task), new RegExp(`read /phone/workers/handover/pi-${CODEX_SESSION}\\.md first`));
+	const auto = fake.calls.filter((call) => call.name === "start_agent" && call.args.model === "auto").at(-1);
+	assert.deepEqual(auto?.args.avoid_models, ["openai-codex/gpt-6.3-astra", "agy/gemini-4-hydrogen-medium"]);
+	assert.equal(auto?.args.resume_session, CODEX_SESSION, "a pi model goes on in Codex's own session");
+	assert.ok(sentIn(port).some((text) => text.startsWith("↪ Codex cannot answer now (limit reached: ChatGPT usage limit")));
+	const direct = await directOf(t);
+	assert.equal(direct?.session, CODEX_SESSION, "Codex's session stays the topic's");
+	assert.equal(direct?.fallback?.model, "deepseek/deepseek-flash");
+});
+
+test("direct codex: a Codex turn that hits the plan's limit goes on with Claude and the transcript", async () => {
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: (args) =>
+				args.model === "claude/opus"
+					? { id: "s1", cwd: "/c", model: "claude2/opus", status: "running" }
+					: { id: "c1", cwd: "/c", model: "openai-codex/gpt-6.3-astra", status: "running" },
+			pi_session_text: (args) => ({ path: `/phone/workers/handover/pi-${args.session}.md`, turns: 1 }),
+			agent_status: (args) =>
+				args.worker_id === "c1"
+					? { id: "c1", status: "idle", model: "openai-codex/gpt-6.3-astra", session: CODEX_SESSION, effort: "high" }
+					: { id: "s1", status: "idle", model: "claude2/opus", session: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0" },
+			agent_result: (args) =>
+				args.worker_id === "c1"
+					? '<worker_log>\n{"status": "ERROR", "error": "You have hit your ChatGPT usage limit."}\n' +
+						"(the turn failed: You have hit your ChatGPT usage limit (plus plan). Try again in ~95 min.)\n</worker_log>"
+					: "<worker_log>\nClaude tog over\n</worker_log>",
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct codex"));
+	// A long message: the stand-in gets it whole, not the progress message's cut of it.
+	const long = `byg det ${"og test det ".repeat(60)}SLUT`;
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, long));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Claude tog over")), { what: "Claude's answer" });
+	const claude = fake.calls.find((call) => call.name === "start_agent" && call.args.model === "claude/opus");
+	assert.equal(claude?.args.effort, "high");
+	assert.match(String(claude?.args.task), /ChatGPT usage limit/);
+	assert.match(String(claude?.args.task), /handover\/pi-3e951103/);
+	assert.match(String(claude?.args.task), /SLUT$/, "the user's message whole");
+	assert.ok(sentIn(port).some((text) => text.startsWith("↪ Codex could not run the turn") && text.includes("claude2/opus goes on")));
+	assert.ok(!port.textsIn(CHAT).some((text) => text.includes("Try again in ~95 min.\n")), "the refusal is not posted as an answer");
+	const direct = await directOf(t);
+	assert.equal(direct?.session, CODEX_SESSION);
+	assert.equal(direct?.fallback?.model, "claude2/opus");
+	assert.equal(direct?.worker, "s1");
 });

@@ -16,6 +16,7 @@ import {
 	sortByUse,
 } from "../agent/choices.ts";
 import type { InlineButton } from "../telegram/port.ts";
+import { codexEffort, isCodex } from "./direct-codex.ts";
 import { DIRECT_EFFORTS, DIRECT_MODELS, type DirectMode } from "./docs.ts";
 
 const PRESETS_PER_ROW = 3;
@@ -141,9 +142,10 @@ export function botLine(catalog: Catalog, active: Choice, model: ModelChoice): s
 	);
 }
 
-/** `📱 Claude Code · opus · high · rc`. */
+/** `📱 Claude Code · opus · high · rc`, or `📱 Codex · gpt-6.3-astra · high` with the level pi runs. */
 export function directLine(direct: DirectMode): string {
 	const name = direct.model.split("/").slice(1).join("/") || direct.model;
+	if (isCodex(direct.model)) return ["📱 Codex", name, codexEffort(direct.effort) ?? "default effort"].join(" · ");
 	return ["📱 Claude Code", name, direct.effort ?? "default effort", ...(direct.rc === true ? ["rc"] : [])].join(" · ");
 }
 

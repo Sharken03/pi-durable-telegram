@@ -1,12 +1,14 @@
 import { BACKGROUND_CONTEXT as BG, type Context } from "@earendil-works/chord/context";
 import { type ConversationId, defineDoc, defineTask, type TaskRuntime, type Tx } from "@earendil-works/pi-durable";
 import { appendTurn, compacted, withoutCarry, withoutSeed } from "../../channel/direct-carry.ts";
+import { codexStandIn, isCodex } from "../../channel/direct-codex.ts";
 import {
 	AnswerMessages,
 	ChatInfo,
 	ChatSettings,
 	type ChatView,
 	chatKey,
+	isDirectEffort,
 	rememberAnswer,
 	TopicNames,
 	viewOf,
@@ -138,6 +140,14 @@ export const CLAUDE_ACCOUNTS = new Set(["claude", "claude2"]);
 /** True for a model on one of the phone's Claude accounts, such as `claude2/opus`. */
 export function isClaude(model: string | undefined): boolean {
 	return CLAUDE_ACCOUNTS.has(model?.split("/", 1)[0] ?? "");
+}
+
+/**
+ * Whether `model` is a direct topic's own model and not a stand-in: any Claude account for a Claude topic, the same
+ * provider for another (Codex).
+ */
+export function isOwn(topicModel: string, model: string | undefined): boolean {
+	return isClaude(topicModel) ? isClaude(model) : model?.split("/", 1)[0] === topicModel.split("/", 1)[0];
 }
 
 /** The phone's error when no Claude account has room: the topic goes on with the next free model. */
@@ -478,6 +488,25 @@ export function createWorkerTask(deps: {
 			if (phone === undefined || failed === "" || why === undefined || entry.retried === true) return undefined;
 			if (trouble(status?.status) === undefined && !errorEnvelope(answer)) return undefined;
 			try {
+				if (entry.direct === true && isCodex(failed)) {
+					// Codex's conversation goes on: Claude reads it as a transcript, a pi model resumes its session.
+					const effort = typeof status?.effort === "string" && isDirectEffort(status.effort) ? status.effort : undefined;
+					// The progress task is cut to 500 characters; `q` keeps the user's words whole.
+					const words = entry.task === BACKGROUND_TASK ? task : (entry.q ?? task);
+					const started = await codexStandIn(phone, {
+						cwd: entry.cwd,
+						task: words,
+						why,
+						...(session === undefined ? {} : { session }),
+						...(effort === undefined ? {} : { effort }),
+					});
+					return {
+						id: started.id,
+						model: started.model,
+						retried: true,
+						note: `↪ Codex could not run the turn (${why}). ${started.model} goes on with the conversation until it can.`,
+					};
+				}
 				const started = await phone.json<{ id: string; model?: string }>("start_agent", {
 					task: await fallback(task),
 					cwd: entry.cwd,
@@ -858,9 +887,9 @@ export function createWorkerTask(deps: {
 						}
 						// Only while the topic still talks to this worker: /new or a new /direct choice has moved on.
 						if (settings.direct?.worker === task.input.worker) {
-							// Claude's session stays the topic's while the next free model stands in.
-							const claude = isClaude(status?.model ?? entry.model);
-							if (session !== undefined && claude) settings.direct.session = session;
+							// The topic's own session (Claude's, or Codex's pi session) stays while a stand-in answers.
+							const own = isOwn(settings.direct.model, status?.model ?? entry.model);
+							if (session !== undefined && own) settings.direct.session = session;
 							// The idle reset reads these when the phone no longer knows the worker.
 							settings.direct.lastTurnAt = Date.now();
 							const used = status?.usage?.used;
@@ -871,11 +900,12 @@ export function createWorkerTask(deps: {
 							else delete settings.direct.context;
 							// The phone may have moved the worker to the other account.
 							const account = status?.model?.split("/", 1)[0];
-							if (account !== undefined && CLAUDE_ACCOUNTS.has(account)) settings.direct.account = account;
+							if (account !== undefined && CLAUDE_ACCOUNTS.has(account) && isClaude(settings.direct.model))
+								settings.direct.account = account;
 							// The bot's model reads these turns after /direct off.
 							if (answer !== undefined && trouble(status?.status) === undefined) {
 								appendTurn(settings.direct, q, answer);
-								if (!claude && settings.direct.fallback !== undefined) settings.direct.fallback.turns++;
+								if (!own && settings.direct.fallback !== undefined) settings.direct.fallback.turns++;
 							}
 							if (app !== undefined) {
 								delete settings.direct.worker;
@@ -886,8 +916,9 @@ export function createWorkerTask(deps: {
 							}
 							if (moved !== undefined) {
 								settings.direct.worker = moved.id;
-								if (isClaude(moved.model)) settings.direct.account = moved.model.split("/", 1)[0] ?? "claude";
-								else {
+								if (isOwn(settings.direct.model, moved.model)) {
+									if (isClaude(moved.model)) settings.direct.account = moved.model.split("/", 1)[0] ?? "claude";
+								} else {
 									settings.direct.fallback = { model: moved.model, turns: settings.direct.fallback?.turns ?? 0 };
 									// Claude's context compared with the stand-in's would look like a compaction (see direct.ts).
 									delete settings.direct.context;

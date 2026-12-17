@@ -193,3 +193,21 @@ test("/cost every sets how often the bot name may change, and /cost shows it", a
 	await waitFor(() => port.textsIn(CHAT).length > 2, { what: "the answer to /cost" });
 	assert.match(port.textsIn(CHAT)[2] ?? "", /^Bot name: Claude usage, at most every 3 min/m);
 });
+
+test("/cost shows the ChatGPT plan between Claude and agy when the phone reads it", () => {
+	const base = [
+		{ account: "deepseek", balance: "DS: $19.15" },
+		{ account: "claude", balance: "Claude: 5h 0% · 7d 10%" },
+		{ account: "claude_2", balance: "Claude 2: 5h 28% · 7d 14%" },
+	];
+	const agy = { account: "agy", balance: "agy: Gemini 58%" };
+	assert.deepEqual(
+		formatCost([...base, { account: "codex", balance: "Codex: 5h 12% (16:39) · 7d 3%" }, agy]).split("\n").slice(3),
+		["Codex: 5h 12% (16:39) · 7d 3%", "agy: Gemini 58%"],
+	);
+	assert.deepEqual(formatCost([...base, { account: "codex", balance: null, error: "HTTP 429" }, agy]).split("\n").slice(3), [
+		"Codex: ?",
+		"agy: Gemini 58%",
+	]);
+	assert.deepEqual(formatCost([...base, agy]).split("\n").slice(3), ["agy: Gemini 58%"], "an older phone sends no Codex line");
+});

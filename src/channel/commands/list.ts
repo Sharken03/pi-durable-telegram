@@ -24,7 +24,7 @@ const AFTER_PRESETS: readonly BotCommandSpec[] = [
 	{ command: "reasoning", description: "Show or hide the model's reasoning" },
 	{ command: "tidy", description: "Keep topics short: status, fold, notes on or off, in every chat (ui: buttons)" },
 	{ command: "voice", description: "Voice message language: da, da-en or en" },
-	{ command: "direct", description: "Talk straight to Claude Code: opus, sonnet [rc] or off" },
+	{ command: "direct", description: "Talk straight to Claude Code or Codex: opus, sonnet, codex [rc] or off" },
 	{ command: "notes", description: "The topic's memory; clear empties it, rebuild builds it again" },
 	{ command: "help", description: "What this bot does" },
 ];

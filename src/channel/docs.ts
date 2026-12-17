@@ -189,8 +189,11 @@ export const VERBOSE_LEVELS: readonly Verbose[] = ["off", "on", "full"];
 export type VoiceLanguage = "da" | "da-en" | "en";
 export const VOICE_LANGUAGES: readonly VoiceLanguage[] = ["da", "da-en", "en"];
 export const DEFAULT_VOICE: VoiceLanguage = "da";
-/** Claude Code models a direct topic can talk to (`/direct`), as the phone names them. */
-export const DIRECT_MODELS = { opus: "claude/opus", sonnet: "claude/sonnet" } as const;
+/**
+ * Models a direct topic can talk to (`/direct`), as the phone names them: Claude Code's, and Codex (GPT-6.3 Astra on
+ * the ChatGPT plan, run by pi; see direct-codex.ts).
+ */
+export const DIRECT_MODELS = { opus: "claude/opus", sonnet: "claude/sonnet", codex: "openai-codex/gpt-6.3-astra" } as const;
 /** Claude Code's effort levels, lowest first. */
 export const DIRECT_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 export type DirectEffort = (typeof DIRECT_EFFORTS)[number];

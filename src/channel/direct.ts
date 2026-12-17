@@ -12,6 +12,7 @@ import { telegramErrorSummary } from "../telegram/errors.ts";
 import type { TelegramPort } from "../telegram/port.ts";
 import { sendLag } from "../telegram/trace.ts";
 import { talkSince, withBack, withCarry, withNotes } from "./direct-carry.ts";
+import { codexEffort, codexStandIn, isCodex, outOfRoom } from "./direct-codex.ts";
 import { type AlbumPart, ChatInfo, ChatSettings, DirectAlbums, type DirectMode, touchAlbum } from "./docs.ts";
 import { recordIn } from "./intake.ts";
 import { keepNotice } from "./notices.ts";
@@ -57,10 +58,11 @@ type Runtime = TaskRuntime<DirectInput, State, null, object>;
 /** `delivery`: what the phone did with a message sent while a session exists (steer, redirect or next_turn). */
 type Sent = { id?: string; cwd?: string; model?: string; delivery?: string };
 /**
- * `fallback`: the next free model took over (its name), or Claude is back (null). `rotated`: the session that a new
- * one from the seed replaced, because its account had no room.
+ * `fallback`: the next free model took over (its name), or the topic's own model is back (null); `why` the own model
+ * could not answer, when the phone said. `rotated`: the session that a new one from the seed replaced, because its
+ * account had no room.
  */
-type Delivered = Sent & { id: string; fallback?: string | null; rotated?: string };
+type Delivered = Sent & { id: string; fallback?: string | null; why?: string; rotated?: string };
 
 /** A short, silent reply when a message went into a running turn, as Claude Code shows a message sent mid-turn. */
 export const DELIVERY_NOTES: Record<string, string> = {
@@ -308,6 +310,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 			return { ...started, fallback: isClaude(started.model) ? null : (started.model ?? "auto") };
 		};
 		const roomless = (error: unknown) => error instanceof Error && NO_ROOM.test(error.message);
+		if (isCodex(direct.model)) return await codex();
 		if (direct.fallback !== undefined) {
 			try {
 				const back = await claude(withBack(direct.fallback.model, direct.log, direct.fallback.turns, phone));
@@ -343,6 +346,58 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 		} catch (error) {
 			if (!roomless(error)) throw error;
 			return await next();
+		}
+
+		/**
+		 * A Codex topic: Codex goes on in its pi session (`direct.session`). When the phone refuses it at once (no Codex
+		 * login, or the plan's limit), a stand-in goes on with the conversation: Claude first, then the model after Codex.
+		 * Each later message tries Codex first; it goes on in its session with the turns the stand-in answered, unless
+		 * the stand-in was a pi model in the same session, which has them already.
+		 */
+		async function codex(): Promise<Delivered> {
+			const level = codexEffort(direct.effort);
+			const own = (task: string) =>
+				start({
+					task,
+					model: direct.model,
+					...(level === undefined ? {} : { effort: level }),
+					...(direct.session === undefined ? {} : { resume_session: direct.session }),
+				});
+			const standIn = async (why: string, task = phone): Promise<Delivered> => {
+				const started = await codexStandIn(client, {
+					cwd,
+					task,
+					why,
+					...(direct.session === undefined ? {} : { session: direct.session }),
+					...(direct.effort === undefined ? {} : { effort: direct.effort }),
+				});
+				return { ...started, fallback: started.model, why };
+			};
+			if (direct.fallback !== undefined) {
+				const stoodIn = direct.fallback.model;
+				const shared = direct.session !== undefined && !isClaude(stoodIn) && !stoodIn.startsWith("agy/");
+				try {
+					const back = await own(shared ? phone : withBack(stoodIn, direct.log, direct.fallback.turns, phone));
+					if (direct.worker !== undefined)
+						await client.json("stop_agent", { worker_id: direct.worker }).catch(() => undefined);
+					return { ...back, fallback: null };
+				} catch (error) {
+					if (outOfRoom(error) === undefined) throw error;
+				}
+				// The stand-in goes on in its own conversation. A lost one is started again with the turns it answered,
+				// unless they are in Codex's pi session, which the new stand-in reads or resumes.
+				const missed = shared ? phone : withBack(stoodIn, direct.log, direct.fallback.turns, phone);
+				return (await send()) ?? (await standIn("still no room", missed));
+			}
+			try {
+				const sent = await send();
+				if (sent !== undefined) return sent;
+				return await own(phone);
+			} catch (error) {
+				const why = outOfRoom(error);
+				if (why === undefined) throw error;
+				return await standIn(why);
+			}
 		}
 	}
 
@@ -498,13 +553,22 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 								deps.log.info("direct_fallback", { chat: input.chatId, model: done.fallback });
 								await tell(
 									input,
-									`↪ No Claude account has room. ${done.fallback} answers until one has; ` +
-										"it read the topic's memory and last turns.",
+									isCodex(direct.model)
+										? `↪ Codex cannot answer now (${done.why ?? "no room"}). ${done.fallback} goes on with the ` +
+												"conversation until it can."
+										: `↪ No Claude account has room. ${done.fallback} answers until one has; ` +
+												"it read the topic's memory and last turns.",
 									true,
 								);
 							} else if (done.fallback === null) {
 								deps.log.info("direct_fallback_back", { chat: input.chatId, model: done.model });
-								await tell(input, "↪ Claude has room again: back in the Claude session.", true);
+								await tell(
+									input,
+									isCodex(direct.model)
+										? "↪ Codex has room again: back in the Codex conversation."
+										: "↪ Claude has room again: back in the Claude session.",
+									true,
+								);
 							}
 							const note = DELIVERY_NOTES[done.delivery ?? ""];
 							if (note !== undefined) await tell(input, note, true);
@@ -540,7 +604,8 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 								delete doc.direct.notes;
 								delete doc.direct.cold;
 								const account = done.model?.split("/", 1)[0];
-								if (account !== undefined && isClaude(done.model)) doc.direct.account = account;
+								// A Claude stand-in of a Codex topic is not the topic's account.
+								if (account !== undefined && isClaude(done.model) && isClaude(direct.model)) doc.direct.account = account;
 								// The stored context is the other model's: compared with this one's, it would look like a compaction
 								// and send the notebook again, which the stand-in's seed (or Claude's own session) already holds.
 								if (done.fallback !== undefined) delete doc.direct.context;

@@ -20,6 +20,7 @@ import {
 	viewOf,
 } from "../docs.ts";
 import { backDirect, pauseDirect } from "../direct.ts";
+import { isCodex } from "../direct-codex.ts";
 import { recordKey } from "../intake.ts";
 import { type ChannelRuntime, type CommandScope, type MessageScope, reply } from "../scope.ts";
 import type { InlineButton } from "../../telegram/port.ts";
@@ -233,8 +234,9 @@ export async function runVoice(scope: MessageScope, args: string): Promise<void>
 }
 
 const DIRECT_HELP =
-	"/direct opus|sonnet [low|medium|high|xhigh|max] [rc], /direct off, /direct back or /direct keep on|off " +
-	"(rc: also in the Claude app; back: the earlier session; keep on: never a new session from the topic's memory)";
+	"/direct opus|sonnet|codex [low|medium|high|xhigh|max] [rc], /direct off, /direct back or /direct keep on|off " +
+	"(codex: GPT-6.3 Astra on the ChatGPT plan, Claude stands in when it cannot; rc: also in the Claude app; " +
+	"back: the earlier session; keep on: never a new session from the topic's memory)";
 
 /** `Direct: claude/opus, effort high, session w…`, or that the bot's model answers. */
 export function directLine(direct: DirectMode | undefined): string {
@@ -281,7 +283,8 @@ export async function runDirect(scope: MessageScope, args: string): Promise<void
 		return;
 	}
 	const next = await chooseDirect(scope, model, level, rc);
-	await reply(scope, `${directLine(next)}. Messages in this topic go to Claude Code on the phone.`);
+	const who = isCodex(model) ? "Codex" : "Claude Code";
+	await reply(scope, `${directLine(next)}. Messages in this topic go to ${who} on the phone.`);
 }
 
 /**
@@ -342,7 +345,8 @@ export async function chooseDirect(
 		delete next.reset;
 		if (doc.direct?.keep === true || doc.pausedDirect?.keep === true) next.keep = true;
 		delete doc.pausedDirect;
-		if (rc) next.rc = true;
+		// The Claude app (rc) opens Claude Code sessions only.
+		if (rc && !isCodex(next.model)) next.rc = true;
 		else delete next.rc;
 		doc.direct = next;
 	});
@@ -359,6 +363,8 @@ function stored(scope: CommandScope) {
  */
 function resumed(wanted: DirectMode, paused: PausedDirect | undefined): DirectMode {
 	if (paused?.session === undefined) return wanted;
+	// A Claude session and a Codex (pi) session cannot go on in each other's program: the other starts from the seed.
+	if (isCodex(paused.model) !== isCodex(wanted.model)) return wanted;
 	return {
 		...wanted,
 		session: paused.session,

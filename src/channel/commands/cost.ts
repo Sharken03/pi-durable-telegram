@@ -8,19 +8,20 @@ import { type MessageScope, reply } from "../scope.ts";
 export type Balance = { account: string; balance?: string | null; age_seconds?: number; error?: string };
 
 /** What /cost shows, in the order the phone lists them: money, plan usage, weekly quota. */
-const ORDER = ["deepseek", "openrouter", "openrouter_free", "claude", "claude_2", "agy"];
+const ORDER = ["deepseek", "openrouter", "openrouter_free", "claude", "claude_2", "codex", "agy"];
 const MISSING: Readonly<Record<string, string>> = {
 	deepseek: "DS: ?",
 	openrouter: "OR: ?",
 	openrouter_free: "OR: ?",
 	claude: "Claude: ?",
 	claude_2: "Claude 2: ?",
+	codex: "Codex: ?",
 	agy: "agy: ?",
 };
 
 /**
  * `/cost` asks the phone what is left at the providers: the DeepSeek and OpenRouter balances,
- * OpenRouter's free requests, the Claude plan usage and the agy weekly quota. The bot holds no
+ * OpenRouter's free requests, the Claude plan usage, the ChatGPT plan (Codex) usage and the agy weekly quota. The bot holds no
  * keys — the phone reads its own and prints one line each. `/cost off` and `/cost on` turn the Claude usage in the
  * bot's name off and on, `/cost every <min>` sets how often it may change (see usage-name.ts); the plain `/cost` says
  * which it is.
@@ -142,9 +143,11 @@ export function claudeUsage(entries: readonly Balance[]): { active?: string; acc
 	return active === undefined ? { accounts } : { active, accounts };
 }
 
-/** What is left to spend, both Claude accounts, and the agy weekly quota. */
+/** What is left to spend, both Claude accounts, the ChatGPT plan (when the phone reads it) and the agy weekly quota. */
 export function format(entries: readonly Balance[]): string {
 	const byAccount = new Map(entries.map((entry) => [entry.account, entry.balance ?? MISSING[entry.account] ?? entry.account]));
 	const line = (accounts: readonly string[]) => accounts.map((account) => byAccount.get(account) ?? MISSING[account]).join(" · ");
-	return [line(["deepseek", "openrouter", "openrouter_free"]), ...claudeLines(byAccount), line(["agy"])].join("\n");
+	// A phone from before Codex sends no line for it.
+	const codex = byAccount.has("codex") ? [line(["codex"])] : [];
+	return [line(["deepseek", "openrouter", "openrouter_free"]), ...claudeLines(byAccount), ...codex, line(["agy"])].join("\n");
 }
