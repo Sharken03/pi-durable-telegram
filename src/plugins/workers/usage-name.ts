@@ -6,12 +6,20 @@ import type { PluginContext } from "../load.ts";
 import type { WorkerClient } from "./rpc.ts";
 
 const FIRST_CHECK_MS = 60_000;
-const CHECK_EVERY_MS = 15 * 60_000;
-/** Telegram documents no limit for setMyName, so the bot changes its name at most once in this time, */
-export const MIN_GAP_MS = 60 * 60_000;
-/** and only when a number moved this many points, */
+/** The timer wakes this often; it asks the phone only when the poll time (below) has passed. */
+const TICK_MS = 60_000;
+/** The phone is asked at most this rarely, even with a long gap. */
+const MAX_POLL_MS = 15 * 60_000;
+/**
+ * Telegram documents no limit for setMyName, so the bot changes its name at most once per gap: `/cost every <min>`
+ * sets it (NameState.everyMinutes), this is the default.
+ */
+export const DEFAULT_GAP_MINUTES = 60;
+export const MIN_GAP_MINUTES = 1;
+export const MAX_GAP_MINUTES = 24 * 60;
+/** A change needs a number moved this many points, */
 export const MIN_STEP = 5;
-/** or when the active account changed: then after this gap. */
+/** or a switch of the active account: then after this gap, or the set gap when that is shorter. */
 export const SWITCH_GAP_MS = 10 * 60_000;
 /** The name to go back to when the bot never read its own (or read a usage name it set before). */
 export const FALLBACK_NAME = "Orkestrator";
@@ -31,7 +39,14 @@ export type NameState = {
 	at?: number;
 	/** Telegram's flood wait: no name change before this time (ms). */
 	retryAt?: number;
+	/** The gap between two name changes, from `/cost every <min>`; DEFAULT_GAP_MINUTES when unset. */
+	everyMinutes?: number;
 };
+
+/** The gap between two name changes in ms. */
+export function gapMs(state: NameState): number {
+	return (state.everyMinutes ?? DEFAULT_GAP_MINUTES) * 60_000;
+}
 
 /**
  * The name from the phone's balances: `66/82% · 0/16%` — 5-hour/7-day percent of the active Claude account, then of
@@ -55,12 +70,12 @@ export function shouldChange(state: NameState, next: UsageName, now: number): bo
 	if (shown === undefined) return true;
 	if (shown.name === next.name) return false;
 	const since = now - (state.at ?? 0);
-	if (shown.active !== next.active) return since >= SWITCH_GAP_MS;
+	if (shown.active !== next.active) return since >= Math.min(SWITCH_GAP_MS, gapMs(state));
 	const moved = next.numbers.some((number, i) => {
 		const old = shown.numbers[i] ?? null;
 		return number === null || old === null ? number !== old : Math.abs(number - old) >= MIN_STEP;
 	});
-	return moved && since >= MIN_GAP_MS;
+	return moved && since >= gapMs(state);
 }
 
 /** The /cost side: whether usage is in the name, and turning it on or off. */
@@ -68,6 +83,10 @@ export type UsageNameSwitch = {
 	enabled(): Promise<boolean>;
 	/** Turn it on or off now; the text says what happened. */
 	set(on: boolean): Promise<string>;
+	/** The gap between two name changes in minutes. */
+	every(): Promise<number>;
+	/** Set the gap; the text says what happened. */
+	setEvery(minutes: number): Promise<string>;
 };
 
 let current: UsageNameSwitch | undefined;
@@ -77,9 +96,9 @@ export function usageNameSwitch(): UsageNameSwitch | undefined {
 }
 
 /**
- * Put the Claude usage in the bot's name, which Telegram shows as the title of the chat. Every 15 minutes the bot
- * asks the phone (the same `get_balances` as /cost) and sets a new name when shouldChange says so. `/cost off` puts the
- * old name back. The state is kept in the data dir.
+ * Put the Claude usage in the bot's name, which Telegram shows as the title of the chat. Once per gap (at most every
+ * 15 minutes) the bot asks the phone (the same `get_balances` as /cost) and sets a new name when shouldChange says so.
+ * `/cost off` puts the old name back; `/cost every <min>` sets the gap. The state is kept in the data dir.
  */
 export function startUsageName(ctx: PluginContext, client: WorkerClient, now: () => number = Date.now): UsageNameSwitch {
 	const file = join(ctx.dataDir, "usage-name.json");
@@ -114,9 +133,14 @@ export function startUsageName(ctx: PluginContext, client: WorkerClient, now: ()
 		}
 	};
 
+	/** When the bot last asked the phone (ms); the timer skips a tick before the poll time has passed. */
+	let polledAt: number | undefined;
 	/** One check; `force` skips the gaps (not a flood wait), for `/cost on`. */
 	const check = async (force: boolean): Promise<NameState> => {
 		const state = await load();
+		if (!force && state.enabled && polledAt !== undefined && now() - polledAt < Math.min(gapMs(state), MAX_POLL_MS)) {
+			return state;
+		}
 		if (!state.enabled) {
 			// A plain name that could not be put back yet (flood wait): try again.
 			if (state.shown !== undefined && (state.retryAt === undefined || now() >= state.retryAt)) {
@@ -125,6 +149,7 @@ export function startUsageName(ctx: PluginContext, client: WorkerClient, now: ()
 			}
 			return state;
 		}
+		polledAt = now();
 		const entries = await client.json<Balance[]>("get_balances", {}, AbortSignal.timeout(150_000), {
 			idempotent: true,
 		});
@@ -158,6 +183,17 @@ export function startUsageName(ctx: PluginContext, client: WorkerClient, now: ()
 
 	const control: UsageNameSwitch = {
 		enabled: async () => (await load()).enabled,
+		every: async () => (await load()).everyMinutes ?? DEFAULT_GAP_MINUTES,
+		setEvery: (minutes) =>
+			serial(async () => {
+				if (!Number.isInteger(minutes) || minutes < MIN_GAP_MINUTES || minutes > MAX_GAP_MINUTES) {
+					return `Give whole minutes from ${MIN_GAP_MINUTES} to ${MAX_GAP_MINUTES}, e.g. /cost every 3.`;
+				}
+				const state = await load();
+				state.everyMinutes = minutes;
+				await save(state);
+				return `The bot name changes at most every ${minutes} min, when a number moved ${MIN_STEP} points or the account switched.`;
+			}),
 		set: (on) =>
 			serial(async () => {
 				const state = await load();
@@ -169,19 +205,19 @@ export function startUsageName(ctx: PluginContext, client: WorkerClient, now: ()
 					after = await check(true);
 				} catch (error) {
 					const reason = error instanceof Error ? error.message : String(error);
-					return `${on ? "On" : "Off"}, but the name did not change yet: ${reason}. The bot tries again every 15 min.`;
+					return `${on ? "On" : "Off"}, but the name did not change yet: ${reason}. The bot tries again at the next check.`;
 				}
 				const wait = after.retryAt === undefined ? 0 : Math.ceil((after.retryAt - now()) / 60_000);
 				if (wait > 0) return `${on ? "On" : "Off"}. Telegram allows the next name change in ${wait} min; the bot does it then.`;
 				if (!on) return changed ? `Off: the bot name is "${after.original ?? FALLBACK_NAME}" again.` : "Off. The bot name was not changed.";
 				return after.shown === undefined
-					? "On, but the phone gave no Claude numbers yet. The bot tries again every 15 min."
+					? "On, but the phone gave no Claude numbers yet. The bot tries again at the next check."
 					: `On: the bot name is "${after.shown.name}" (5h/7d of the active account, then the other). /cost off turns it off.`;
 			}),
 	};
 
 	const first = setTimeout(tick, FIRST_CHECK_MS);
-	const every = setInterval(tick, CHECK_EVERY_MS);
+	const every = setInterval(tick, TICK_MS);
 	first.unref();
 	every.unref();
 	current = control;

@@ -22,11 +22,23 @@ const MISSING: Readonly<Record<string, string>> = {
  * `/cost` asks the phone what is left at the providers: the DeepSeek and OpenRouter balances,
  * OpenRouter's free requests, the Claude plan usage and the agy weekly quota. The bot holds no
  * keys — the phone reads its own and prints one line each. `/cost off` and `/cost on` turn the Claude usage in the
- * bot's name off and on (see usage-name.ts); the plain `/cost` says which it is.
+ * bot's name off and on, `/cost every <min>` sets how often it may change (see usage-name.ts); the plain `/cost` says
+ * which it is.
  */
 export async function runCost(scope: MessageScope, args = ""): Promise<void> {
 	if (!(await recordKey(scope.conversation, scope.key, BG, scope.updateId))) return;
 	const turn = args.trim().toLowerCase();
+	const every = /^every(?:\s+(.*))?$/.exec(turn);
+	if (every !== null) {
+		const control = usageNameSwitch();
+		await reply(
+			scope,
+			control === undefined
+				? "No phone connection: the workers plugin is off (PI_PLUGINS), so the bot name shows no usage."
+				: await control.setEvery(/^[0-9]+$/.test(every[1] ?? "") ? Number(every[1]) : Number.NaN),
+		);
+		return;
+	}
 	if (turn === "on" || turn === "off") {
 		const control = usageNameSwitch();
 		await reply(
@@ -54,7 +66,11 @@ export async function runCost(scope: MessageScope, args = ""): Promise<void> {
 	const nameLine =
 		control === undefined
 			? []
-			: [(await control.enabled()) ? "Bot name: Claude usage (/cost off)" : "Bot name: plain (/cost on shows Claude usage)"];
+			: [
+					(await control.enabled())
+						? `Bot name: Claude usage, at most every ${await control.every()} min (/cost off, /cost every <min>)`
+						: "Bot name: plain (/cost on shows Claude usage)",
+				];
 	await reply(scope, [format(entries), ...nameLine].join("\n"));
 }
 

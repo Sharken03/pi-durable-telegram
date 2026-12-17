@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-	MIN_GAP_MS,
 	type NameState,
 	SWITCH_GAP_MS,
 	shouldChange,
@@ -40,11 +39,16 @@ test("usage name: first at once, then only on a real move or an account switch, 
 	const small = name("Claude: 5h 0% · 7d 16%", "Claude 2: 5h 69% · 7d 83%");
 	assert.equal(shouldChange(state, small, now(120)), false, "moved less than 5 points");
 	const big = name("Claude: 5h 0% · 7d 16%", "Claude 2: 5h 71% · 7d 83%");
-	assert.equal(shouldChange(state, big, at + MIN_GAP_MS - 1), false, "too soon after the last change");
-	assert.equal(shouldChange(state, big, at + MIN_GAP_MS), true);
+	assert.equal(shouldChange(state, big, now(60) - 1), false, "too soon after the last change (default 60 min)");
+	assert.equal(shouldChange(state, big, now(60)), true);
+	const fast: NameState = { ...state, everyMinutes: 3 };
+	assert.equal(shouldChange(fast, big, now(3) - 1), false, "/cost every 3: not before 3 min");
+	assert.equal(shouldChange(fast, big, now(3)), true);
+	assert.equal(shouldChange(fast, small, now(30)), false, "a small move still waits");
 	const switched = name("Claude: 5h 0% · 7d 16%", "Claude 2: 5h 100% · 7d 83%");
 	assert.equal(shouldChange(state, switched, at + SWITCH_GAP_MS - 1), false);
 	assert.equal(shouldChange(state, switched, at + SWITCH_GAP_MS), true, "a switch goes before the hour");
+	assert.equal(shouldChange(fast, switched, now(3)), true, "a switch with a shorter gap: the gap counts");
 	assert.equal(shouldChange({ ...state, retryAt: now(200) }, big, now(199)), false, "Telegram's flood wait");
 	const lost = name("Claude: 5h 0% · 7d 16%", "Claude 2: login expired");
 	assert.equal(shouldChange(state, lost, now(61)), true, "a number that is gone counts as a move");

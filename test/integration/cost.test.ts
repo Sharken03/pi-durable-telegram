@@ -100,7 +100,7 @@ test("/cost shows the balances, the plans and the weekly quota from the phone", 
 			"Claude 1: 5h 0% · 7d 100% (Mon 04:00)",
 			"Claude 2 (app): login expired",
 			"agy: Gemini 99% · Claude/GPT 0% (Wed 16:49)",
-			"Bot name: Claude usage (/cost off)",
+			"Bot name: Claude usage, at most every 60 min (/cost off, /cost every <min>)",
 		].join("\n"),
 	);
 	assert.deepEqual(fake.calls, ["get_balances"], "one call, nothing else");
@@ -177,4 +177,19 @@ test("/cost off puts the old bot name back, /cost on shows the usage again", asy
 	await waitFor(() => port.textsIn(CHAT).length > 2, { what: "the answer to /cost" });
 	assert.match(port.textsIn(CHAT)[2] ?? "", /^Bot name: plain \(\/cost on shows Claude usage\)$/m);
 	assert.deepEqual(port.names, ["66/82% · 0/16%", "Ork"]);
+});
+
+test("/cost every sets how often the bot name may change, and /cost shows it", async () => {
+	const fake = await phone([{ account: "claude", balance: "Claude: 5h 0% · 7d 16%" }]);
+	cleanups.push(() => fake.close());
+	const { t, port } = await setup({ PI_WORKERS_URL: fake.url, PI_WORKERS_TOKEN: "t" });
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/cost every 3"));
+	await waitFor(() => port.textsIn(CHAT).length > 0, { what: "the answer to /cost every 3" });
+	assert.match(port.textsIn(CHAT)[0] ?? "", /^The bot name changes at most every 3 min/);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "/cost every 0x10"));
+	await waitFor(() => port.textsIn(CHAT).length > 1, { what: "the answer to /cost every 0x10" });
+	assert.match(port.textsIn(CHAT)[1] ?? "", /^Give whole minutes from 1 to 1440/);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/cost"));
+	await waitFor(() => port.textsIn(CHAT).length > 2, { what: "the answer to /cost" });
+	assert.match(port.textsIn(CHAT)[2] ?? "", /^Bot name: Claude usage, at most every 3 min/m);
 });
