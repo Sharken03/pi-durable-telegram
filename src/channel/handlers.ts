@@ -154,7 +154,7 @@ async function runCommand(scope: MessageScope, typed: string, args: string): Pro
 		case "status":
 			return runStatus(scope);
 		case "cost":
-			return runCost(scope);
+			return runCost(scope, args);
 		case "login":
 			return runLogin(scope, args);
 		case "plugins":

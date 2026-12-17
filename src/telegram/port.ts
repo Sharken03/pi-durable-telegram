@@ -106,4 +106,7 @@ export interface TelegramPort {
 	/** Download a file returned by `getFile`. The URL carries the bot token; implementations must not log it. */
 	downloadFile(filePath: string, signal: AbortSignal): Promise<Response>;
 	setMyCommands(commands: readonly BotCommandSpec[]): Promise<void>;
+	/** The bot's name in the default language: the title of every private chat with it. */
+	getMyName(): Promise<string>;
+	setMyName(name: string): Promise<void>;
 }

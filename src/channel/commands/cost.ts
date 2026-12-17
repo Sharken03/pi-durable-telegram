@@ -1,10 +1,11 @@
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { phoneClient } from "../../plugins/workers/task.ts";
+import { usageNameSwitch } from "../../plugins/workers/usage-name.ts";
 import { recordKey } from "../intake.ts";
 import { type MessageScope, reply } from "../scope.ts";
 
 /** One account as the phone answers: the line the phone's script printed, and how old it is. */
-type Balance = { account: string; balance?: string | null; age_seconds?: number; error?: string };
+export type Balance = { account: string; balance?: string | null; age_seconds?: number; error?: string };
 
 /** What /cost shows, in the order the phone lists them: money, plan usage, weekly quota. */
 const ORDER = ["deepseek", "openrouter", "openrouter_free", "claude", "claude_2", "agy"];
@@ -20,10 +21,22 @@ const MISSING: Readonly<Record<string, string>> = {
 /**
  * `/cost` asks the phone what is left at the providers: the DeepSeek and OpenRouter balances,
  * OpenRouter's free requests, the Claude plan usage and the agy weekly quota. The bot holds no
- * keys — the phone reads its own and prints one line each.
+ * keys — the phone reads its own and prints one line each. `/cost off` and `/cost on` turn the Claude usage in the
+ * bot's name off and on (see usage-name.ts); the plain `/cost` says which it is.
  */
-export async function runCost(scope: MessageScope): Promise<void> {
+export async function runCost(scope: MessageScope, args = ""): Promise<void> {
 	if (!(await recordKey(scope.conversation, scope.key, BG, scope.updateId))) return;
+	const turn = args.trim().toLowerCase();
+	if (turn === "on" || turn === "off") {
+		const control = usageNameSwitch();
+		await reply(
+			scope,
+			control === undefined
+				? "No phone connection: the workers plugin is off (PI_PLUGINS), so the bot name shows no usage."
+				: await control.set(turn === "on"),
+		);
+		return;
+	}
 	const client = phoneClient();
 	if (client === undefined) {
 		await reply(scope, "No phone connection: the workers plugin is off (PI_PLUGINS), so there is no quota to read.");
@@ -37,7 +50,12 @@ export async function runCost(scope: MessageScope): Promise<void> {
 		await reply(scope, `Could not read the quota from the phone: ${reason}`);
 		return;
 	}
-	await reply(scope, format(entries));
+	const control = usageNameSwitch();
+	const nameLine =
+		control === undefined
+			? []
+			: [(await control.enabled()) ? "Bot name: Claude usage (/cost off)" : "Bot name: plain (/cost on shows Claude usage)"];
+	await reply(scope, [format(entries), ...nameLine].join("\n"));
 }
 
 /** The phone skips a Claude account from this share of a plan window on (its priority_plan_floor of 5 %). */
@@ -62,15 +80,45 @@ function windows(line: string): { percent: number; reset?: string }[] | undefine
  */
 function claudeLines(byAccount: Readonly<Map<string, string>>): string[] {
 	const lines = CLAUDE_ACCOUNTS.map((account) => ({ account, text: byAccount.get(account) ?? MISSING[account] ?? account }));
-	const active = CLAUDE_PICK_ORDER.map((account) => lines.find((line) => line.account === account)).find(
-		(line) => line !== undefined && windows(line.text)?.every((window) => window.percent < PLAN_FULL),
-	);
+	const active = activeAccount(byAccount);
 	return lines.map((line) => {
-		const marks = [...(line === active ? ["active"] : []), ...(line.account === "claude_2" ? ["app"] : [])];
+		const marks = [...(line.account === active ? ["active"] : []), ...(line.account === "claude_2" ? ["app"] : [])];
 		const body = line.text.replace(/^Claude(?: 2)?:\s*/, "");
 		const name = line.account === "claude_2" ? "Claude 2" : "Claude 1";
 		return `${name}${marks.length === 0 ? "" : ` (${marks.join(", ")})`}: ${body}`;
 	});
+}
+
+/** The account the phone's agents use now: the first in CLAUDE_PICK_ORDER with both windows below PLAN_FULL. */
+function activeAccount(byAccount: Readonly<Map<string, string>>): (typeof CLAUDE_ACCOUNTS)[number] | undefined {
+	return CLAUDE_PICK_ORDER.find((account) => {
+		const text = byAccount.get(account);
+		return text !== undefined && windows(text)?.every((window) => window.percent < PLAN_FULL) === true;
+	});
+}
+
+/** One Claude account's 5-hour and 7-day percent; undefined where the phone gave no number. */
+export type ClaudeUsage = { account: (typeof CLAUDE_ACCOUNTS)[number]; fiveHours?: number; sevenDays?: number };
+
+/**
+ * Both Claude accounts' usage, the active one first (CLAUDE_PICK_ORDER when none has room), and which one is active.
+ * Undefined when neither account has a number.
+ */
+export function claudeUsage(entries: readonly Balance[]): { active?: string; accounts: ClaudeUsage[] } | undefined {
+	const byAccount = new Map(entries.flatMap((entry) => (entry.balance ? [[entry.account, entry.balance] as const] : [])));
+	const active = activeAccount(byAccount);
+	const order = [...CLAUDE_PICK_ORDER].sort((a, b) => Number(b === active) - Number(a === active));
+	const percent = (text: string | undefined, window: "5h" | "7d") => {
+		const match = text?.match(new RegExp(`${window} ([0-9]+)%`));
+		return match?.[1] === undefined ? {} : { [window === "5h" ? "fiveHours" : "sevenDays"]: Number(match[1]) };
+	};
+	const accounts = order.map((account) => ({
+		account,
+		...percent(byAccount.get(account), "5h"),
+		...percent(byAccount.get(account), "7d"),
+	}));
+	if (accounts.every((each) => each.fiveHours === undefined && each.sevenDays === undefined)) return undefined;
+	return active === undefined ? { accounts } : { active, accounts };
 }
 
 /** What is left to spend, both Claude accounts, and the agy weekly quota. */

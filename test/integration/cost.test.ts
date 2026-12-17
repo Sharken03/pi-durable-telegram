@@ -100,6 +100,7 @@ test("/cost shows the balances, the plans and the weekly quota from the phone", 
 			"Claude 1: 5h 0% · 7d 100% (Mon 04:00)",
 			"Claude 2 (app): login expired",
 			"agy: Gemini 99% · Claude/GPT 0% (Wed 16:49)",
+			"Bot name: Claude usage (/cost off)",
 		].join("\n"),
 	);
 	assert.deepEqual(fake.calls, ["get_balances"], "one call, nothing else");
@@ -150,4 +151,30 @@ test("/cost shows both Claude accounts and marks the one in use and the app's", 
 		"Claude 1: 5h 96% (13:10) · 7d 50%",
 		"Claude 2 (app): 5h 100% (16:39) · 7d 14%",
 	], "no account with room: none is active");
+});
+
+test("/cost off puts the old bot name back, /cost on shows the usage again", async () => {
+	const fake = await phone([
+		{ account: "claude", balance: "Claude: 5h 0% · 7d 16% (Mon 04:00)" },
+		{ account: "claude_2", balance: "Claude 2: 5h 66% (11:40) · 7d 82% (Sun 00:00)" },
+	]);
+	cleanups.push(() => fake.close());
+	const { t, port } = await setup({ PI_WORKERS_URL: fake.url, PI_WORKERS_TOKEN: "t" });
+	port.name = "Ork";
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/cost off"));
+	await waitFor(() => port.textsIn(CHAT).length > 0, { what: "the answer to the first /cost off" });
+	assert.equal(port.textsIn(CHAT)[0], "Off. The bot name was not changed.");
+	port.messages.clear();
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 4, "/cost on"));
+	await waitFor(() => port.textsIn(CHAT).length > 0, { what: "the answer to /cost on" });
+	assert.equal(port.name, "66/82% · 0/16%", "account 2 is active, so it goes first");
+	assert.match(port.textsIn(CHAT)[0] ?? "", /^On: the bot name is "66\/82% · 0\/16%"/);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "/cost off"));
+	await waitFor(() => port.textsIn(CHAT).length > 1, { what: "the answer to /cost off" });
+	assert.equal(port.name, "Ork", "the name read before the first change");
+	assert.match(port.textsIn(CHAT)[1] ?? "", /^Off: the bot name is "Ork" again/);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "/cost"));
+	await waitFor(() => port.textsIn(CHAT).length > 2, { what: "the answer to /cost" });
+	assert.match(port.textsIn(CHAT)[2] ?? "", /^Bot name: plain \(\/cost on shows Claude usage\)$/m);
+	assert.deepEqual(port.names, ["66/82% · 0/16%", "Ork"]);
 });

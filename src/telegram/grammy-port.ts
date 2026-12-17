@@ -139,6 +139,11 @@ export function createGrammyPort(options: GrammyPortOptions): TelegramPort {
 			guard("setMyCommands", async () => {
 				await api.setMyCommands(commands.map((each) => ({ command: each.command, description: each.description })));
 			}),
+		getMyName: () => guard("getMyName", async () => (await api.getMyName()).name),
+		setMyName: (name: string) =>
+			guard("setMyName", async () => {
+				await api.setMyName(name);
+			}),
 	};
 }
 

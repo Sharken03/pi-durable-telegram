@@ -48,6 +48,9 @@ export class FakeTelegram implements TelegramPort {
 	readonly deletedTopics: { chatId: number; threadId: number }[] = [];
 	readonly answeredQueries: string[] = [];
 	commands: readonly BotCommandSpec[] = [];
+	/** The bot's name, and every name set, in order. */
+	name = "Orkestrator";
+	readonly names: string[] = [];
 	#nextId = 1000;
 	#hooks: Hook[] = [];
 
@@ -316,6 +319,17 @@ export class FakeTelegram implements TelegramPort {
 	async setMyCommands(commands: readonly BotCommandSpec[]): Promise<void> {
 		await this.#enter({ method: "setMyCommands" }, undefined);
 		this.commands = commands;
+	}
+
+	async getMyName(): Promise<string> {
+		await this.#enter({ method: "getMyName" }, undefined);
+		return this.name;
+	}
+
+	async setMyName(name: string): Promise<void> {
+		await this.#enter({ method: "setMyName", text: name }, undefined);
+		this.name = name;
+		this.names.push(name);
 	}
 
 	async addFileFromDisk(fileId: string, path: string): Promise<void> {

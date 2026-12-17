@@ -8,6 +8,7 @@ import { startLoginWarnings } from "./login-warning.ts";
 import { saveToPhoneTool } from "./save-to-phone.ts";
 import type { WorkerView } from "./progress.ts";
 import { setWorkerClient, setWorkerPollMs, setWorkerProgress, watchIn } from "./task.ts";
+import { startUsageName } from "./usage-name.ts";
 
 const DEFAULT_URL = "http://127.0.0.1:18901/mcp";
 const DEFAULT_POLL_MS = 15_000;
@@ -87,6 +88,7 @@ export default function workersPlugin(ctx: PluginContext): Extension {
 	setWorkerProgress(ctx.env.PI_WORKERS_PROGRESS?.trim().toLowerCase() !== "off");
 	ctx.onClose(() => setWorkerClient(undefined));
 	startLoginWarnings(ctx, client);
+	startUsageName(ctx, client);
 
 	const tools = [
 		saveToPhoneTool(client, ctx.workdir),
