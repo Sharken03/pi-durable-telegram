@@ -108,15 +108,20 @@ export function claudeUsage(entries: readonly Balance[]): { active?: string; acc
 	const byAccount = new Map(entries.flatMap((entry) => (entry.balance ? [[entry.account, entry.balance] as const] : [])));
 	const active = activeAccount(byAccount);
 	const order = [...CLAUDE_PICK_ORDER].sort((a, b) => Number(b === active) - Number(a === active));
-	const percent = (text: string | undefined, window: "5h" | "7d") => {
+	const percent = (text: string | undefined, window: "5h" | "7d"): number | undefined => {
 		const match = text?.match(new RegExp(`${window} ([0-9]+)%`));
-		return match?.[1] === undefined ? {} : { [window === "5h" ? "fiveHours" : "sevenDays"]: Number(match[1]) };
+		return match?.[1] === undefined ? undefined : Number(match[1]);
 	};
-	const accounts = order.map((account) => ({
-		account,
-		...percent(byAccount.get(account), "5h"),
-		...percent(byAccount.get(account), "7d"),
-	}));
+	const accounts = order.map((account): ClaudeUsage => {
+		const text = byAccount.get(account);
+		const fiveHours = percent(text, "5h");
+		const sevenDays = percent(text, "7d");
+		return {
+			account,
+			...(fiveHours === undefined ? {} : { fiveHours }),
+			...(sevenDays === undefined ? {} : { sevenDays }),
+		};
+	});
 	if (accounts.every((each) => each.fiveHours === undefined && each.sevenDays === undefined)) return undefined;
 	return active === undefined ? { accounts } : { active, accounts };
 }
