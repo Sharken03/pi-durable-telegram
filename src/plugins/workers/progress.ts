@@ -75,8 +75,19 @@ function head(worker: string, view: WorkerView): string {
 const THINKS = "tænker: ";
 const SAYS = "siger: ";
 
+/**
+ * A thought without markdown bold: Codex sends its thoughts as `**Heading**`, and the thought is shown as plain
+ * italics. Only stars around whole words go, so a file pattern with stars stays. The phone's cut can leave a
+ * heading open at the end; its stars go too.
+ */
+export function plainThought(text: string): string {
+	return text
+		.replace(/(^|\s)\*\*(?=[^\s*/])(.+?)(?<=[^\s*/])\*\*(?=$|[\s.,:;!?)])/g, "$1$2")
+		.replace(/(^|\s)\*\*(?=[^\s*/])([^*]*…)$/, "$1$2");
+}
+
 function noteOf(line: string): string | undefined {
-	if (line.startsWith(THINKS)) return `💭 <i>${escapeHtml(line.slice(THINKS.length))}</i>`;
+	if (line.startsWith(THINKS)) return `💭 <i>${escapeHtml(plainThought(line.slice(THINKS.length)))}</i>`;
 	if (line.startsWith(SAYS)) return `💬 ${escapeHtml(line.slice(SAYS.length))}`;
 	return undefined;
 }

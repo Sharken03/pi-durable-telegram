@@ -6,6 +6,7 @@ import {
 	stepsFold,
 } from "../../delivery/run-view.ts";
 import type { Step, Trace, TraceItem } from "../../delivery/trace.ts";
+import { plainThought } from "./progress.ts";
 
 /** The phone's prefixes for a worker's thought and its short text; every other line is a tool call. */
 const THINKS = "tænker: ";
@@ -47,7 +48,7 @@ export function traceOfLines(lines: readonly string[]): Trace {
 	const items: TraceItem[] = [];
 	const reasoning: string[] = [];
 	lines.forEach((line, index) => {
-		if (line.startsWith(THINKS)) reasoning.push(line.slice(THINKS.length));
+		if (line.startsWith(THINKS)) reasoning.push(plainThought(line.slice(THINKS.length)));
 		else if (line.startsWith(SAYS)) items.push({ kind: "text", text: line.slice(SAYS.length) });
 		else if (!HIDDEN.has((line.split(":", 1)[0] ?? "").trim().toLowerCase())) items.push({ kind: "call", step: stepOf(line, index) });
 	});
