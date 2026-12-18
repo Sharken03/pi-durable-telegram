@@ -34,10 +34,13 @@ export type WorkerView = {
 /** The longest progress message; Telegram allows 4096, and the phone caps each line at 80 characters. */
 export const PROGRESS_MAX_CHARS = 3500;
 /**
- * Progress lines asked from the phone per /verbose level; `off` shows no progress message. `on` shows only the newest
- * thought or text, so it asks as many lines as `full`: a run of tool calls after a thought must not hide it.
+ * Progress lines asked from the phone per /verbose level; `off` shows no progress message. `on` shows only thoughts
+ * and texts, so it asks more lines than `full`: the tool calls between them must not push them out.
  */
-export const PROGRESS_LINES = { on: 25, full: 25 } as const;
+export const PROGRESS_LINES = { on: 100, full: 25 } as const;
+/** `on` shows at most this many of the newest thoughts and texts, and no more than this many characters of them. */
+export const NOTES_MAX = 5;
+export const NOTES_MAX_CHARS = 400;
 
 const ICON: Record<string, string> = { done: "✅", idle: "✅", running: "✅", stopped: "⏹", failed: "❌", stalled: "⚠️" };
 
@@ -94,7 +97,7 @@ function noteOf(line: string): string | undefined {
 
 /**
  * The one Telegram message that shows a worker's progress, as Telegram HTML: a head line and under it the worker's
- * newest thought or short text, so the user can steer it in time. Tool calls show only with `full`: then every
+ * newest thoughts and short texts, so the user can steer it in time. Tool calls show only with `full`: then every
  * thought and text shows in order, and each run of tool lines between them is a code block, which clients show with
  * a copy button. The phone writes the lines (a tool line at most 80 characters, a thought at most
  * 240), so the bot only escapes and cuts them.
@@ -108,9 +111,24 @@ export function formatProgress(worker: string, view: WorkerView, lines: readonly
 		while (kept.length > 1 && top.length + body.length + 1 > PROGRESS_MAX_CHARS) body = fullBody((kept = kept.slice(1)));
 		return body === "" ? top : `${top}\n${body}`;
 	}
-	// A note is at most 240 characters, so head and note stay far below PROGRESS_MAX_CHARS.
-	const last = lines.flatMap((line) => noteOf(line) ?? []).at(-1);
-	return last === undefined ? top : `${top}\n${last}`;
+	return [top, ...newestNotes(lines)].join("\n");
+}
+
+/**
+ * The newest thoughts and texts, oldest first: whole notes within NOTES_MAX and NOTES_MAX_CHARS, so Codex's short
+ * headings show as a list and Claude's long thoughts do not fill the screen. The newest one always shows.
+ */
+function newestNotes(lines: readonly string[]): string[] {
+	const notes: string[] = [];
+	let chars = 0;
+	for (const line of lines.toReversed()) {
+		const note = noteOf(line);
+		if (note === undefined) continue;
+		chars += line.length;
+		if (notes.length === NOTES_MAX || (notes.length > 0 && chars > NOTES_MAX_CHARS)) break;
+		notes.unshift(note);
+	}
+	return notes;
 }
 
 /** `full` lines: notes as they are, and each run of tool lines between them as one code block. */
