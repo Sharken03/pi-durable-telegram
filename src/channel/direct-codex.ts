@@ -28,11 +28,8 @@ export function outOfRoom(error: unknown): string | undefined {
 /** The phone's error when no Claude account has room (the same words as `NO_ROOM` of the worker watcher). */
 const NO_CLAUDE_ROOM = /no Claude account has room/i;
 
-/** pi takes two thinking levels: low stays low, any other level is high; none is the phone's default (high). */
-export function codexEffort(effort: DirectEffort | undefined): "low" | "high" | undefined {
-	if (effort === undefined) return undefined;
-	return effort === "low" ? "low" : "high";
-}
+/** The level a Codex topic runs at when none is chosen: the phone's default for Codex. Codex takes all five levels. */
+export const CODEX_DEFAULT_EFFORT = "high";
 
 /**
  * The stand-in's task: Codex's conversation goes on. A pi model that resumed Codex's session has it already; Claude

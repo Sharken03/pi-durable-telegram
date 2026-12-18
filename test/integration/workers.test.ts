@@ -1905,7 +1905,7 @@ async function directOf(t: TestAgent) {
 	return (await t.agent.harness.snapshot(ChatSettings, await topicId(t), BG))?.direct;
 }
 
-test("direct codex: messages go to Codex in pi, its session goes on, and pi gets its own levels", async () => {
+test("direct codex: messages go to Codex in pi, its session goes on, and the level goes as chosen", async () => {
 	const fake = await fakeHomeAgent({
 		answers: {
 			make_project_dir: (args) => ({ path: args.path }),
@@ -1923,7 +1923,7 @@ test("direct codex: messages go to Codex in pi, its session goes on, and pi gets
 	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Hej fra Codex")), { what: "Codex's answer" });
 	const start = fake.calls.find((call) => call.name === "start_agent");
 	assert.equal(start?.args.model, "openai-codex/gpt-6.3-astra");
-	assert.equal(start?.args.effort, "high", "pi has low and high: medium runs high");
+	assert.equal(start?.args.effort, "medium", "Codex's models take all five levels: medium stays medium");
 	assert.equal(start?.args.any_account, undefined);
 	const direct = await directOf(t);
 	assert.equal(direct?.session, CODEX_SESSION, "Codex's pi session is the topic's");

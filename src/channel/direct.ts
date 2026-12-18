@@ -12,7 +12,7 @@ import { telegramErrorSummary } from "../telegram/errors.ts";
 import type { TelegramPort } from "../telegram/port.ts";
 import { sendLag } from "../telegram/trace.ts";
 import { talkSince, withBack, withCarry, withNotes } from "./direct-carry.ts";
-import { codexEffort, codexStandIn, isCodex, outOfRoom } from "./direct-codex.ts";
+import { codexStandIn, isCodex, outOfRoom } from "./direct-codex.ts";
 import { type AlbumPart, ChatInfo, ChatSettings, DirectAlbums, type DirectMode, touchAlbum } from "./docs.ts";
 import { recordIn } from "./intake.ts";
 import { keepNotice } from "./notices.ts";
@@ -355,7 +355,7 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 		 * the stand-in was a pi model in the same session, which has them already.
 		 */
 		async function codex(): Promise<Delivered> {
-			const level = codexEffort(direct.effort);
+			const level = direct.effort;
 			const own = (task: string) =>
 				start({
 					task,
