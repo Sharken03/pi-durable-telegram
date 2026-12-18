@@ -34,7 +34,7 @@ export type WorkerView = {
 /** The longest progress message; Telegram allows 4096, and the phone caps each line at 80 characters. */
 export const PROGRESS_MAX_CHARS = 3500;
 /**
- * Progress lines asked from the phone per /verbose level; `off` shows no progress message. `on` shows only thoughts
+ * Progress lines asked from the phone per /verbose level; `off` shows no progress message. `on` shows thoughts
  * and texts, so it asks more lines than `full`: the tool calls between them must not push them out.
  */
 export const PROGRESS_LINES = { on: 100, full: 25 } as const;
@@ -97,7 +97,7 @@ function noteOf(line: string): string | undefined {
 
 /**
  * The one Telegram message that shows a worker's progress, as Telegram HTML: a head line and under it the worker's
- * newest thoughts and short texts, so the user can steer it in time. Tool calls show only with `full`: then every
+ * newest thoughts and short texts, so the user can steer it in time, and its newest tool call. All tool calls show with `full`: then every
  * thought and text shows in order, and each run of tool lines between them is a code block, which clients show with
  * a copy button. The phone writes the lines (a tool line at most 80 characters, a thought at most
  * 240), so the bot only escapes and cuts them.
@@ -111,7 +111,45 @@ export function formatProgress(worker: string, view: WorkerView, lines: readonly
 		while (kept.length > 1 && top.length + body.length + 1 > PROGRESS_MAX_CHARS) body = fullBody((kept = kept.slice(1)));
 		return body === "" ? top : `${top}\n${body}`;
 	}
-	return [top, ...newestNotes(lines)].join("\n");
+	return [top, ...newestNotes(lines), ...newestTool(lines)].join("\n");
+}
+
+/** Claude Code's own bookkeeping calls: not steps the user needs to see. */
+export const HIDDEN_TOOLS: ReadonlySet<string> = new Set(["toolsearch", "todowrite", "exitplanmode"]);
+/** The phone's lines that are neither notes nor tool calls: a steer, a title, an approval and a queued message. */
+const NOT_TOOLS: ReadonlySet<string> = new Set(["steer", "titel", "godkendt", "næste besked"]);
+const TOOL_TARGET_CHARS = 40;
+
+/**
+ * The newest tool call as one line, so the message moves between two thoughts. It says "Senest" (latest), because the
+ * phone does not report when a call ends.
+ */
+function newestTool(lines: readonly string[]): string[] {
+	for (const line of lines.toReversed()) {
+		if (line.startsWith(THINKS) || line.startsWith(SAYS)) continue;
+		const [raw = "", ...rest] = line.split(":");
+		const name = raw.trim().replace(/^mcp__.+?__/, "");
+		if (name === "" || NOT_TOOLS.has(name.toLowerCase()) || HIDDEN_TOOLS.has(name.toLowerCase())) continue;
+		const target = shortTarget(name.toLowerCase(), rest.join(":").trim());
+		return [`🔧 Senest: ${escapeHtml(target === "" ? name.toLowerCase() : `${name.toLowerCase()} · ${target}`)}`];
+	}
+	return [];
+}
+
+/** What a tool works on, in a few words: a file's name, a command's program, or the start of anything else. */
+function shortTarget(name: string, target: string): string {
+	if (name === "bash") return programOf(target);
+	const short = /^(read|write|edit|multiedit|notebookedit)$/.test(name) ? (target.split("/").at(-1) ?? target) : target;
+	return short.length > TOOL_TARGET_CHARS ? `${short.slice(0, TOOL_TARGET_CHARS - 1)}…` : short;
+}
+
+/** `cd a && X=1 rg foo | head` → `rg`: the first program, after directory changes and variables. The arguments stay out. */
+function programOf(command: string): string {
+	for (const part of command.split(/&&|\|\||[;|\n]/)) {
+		const word = part.trim().split(/\s+/).find((each) => !/^\w+=/.test(each)) ?? "";
+		if (word !== "cd" && /^[\w./~-]+$/.test(word)) return word.split("/").at(-1) ?? "";
+	}
+	return "";
 }
 
 /**

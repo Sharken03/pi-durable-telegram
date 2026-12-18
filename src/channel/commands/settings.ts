@@ -28,7 +28,7 @@ import { telegramErrorSummary } from "../../telegram/errors.ts";
 
 const VERBOSE_HELP =
 	"off: the answer only; on: tool calls in the draft, steps and changes folds, and a progress message per agent on " +
-	"the phone with its newest thoughts; full: also arguments and results, and the agent's tool calls in its progress " +
+	"the phone with its newest thoughts and tool call; full: also arguments and results, and the agent's tool calls in its progress " +
 	"message and answer";
 
 /**

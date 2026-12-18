@@ -11,12 +11,12 @@ import {
 const view = { status: "running", turn_active: true, model: "claude/opus" };
 const lines = ["Read: wkfclient.py", "tænker: The cache keeps an empty <schema> for an hour.", "Edit: wkfclient.py", "siger: Nu retter jeg koden."];
 
-test("worker progress on: no tool lines, the newest thoughts and texts under the head, oldest first", () => {
+test("worker progress on: the newest thoughts and texts under the head, oldest first, then the latest tool", () => {
 	const text = formatProgress("w1", view, lines);
-	assert.equal(text, "<b>⏳ w1 · claude/opus · working</b>\n💭 <i>The cache keeps an empty &lt;schema&gt; for an hour.</i>\n💬 Nu retter jeg koden.");
-	assert.equal(formatProgress("w1", view, ["Read: wkfclient.py"]), "<b>⏳ w1 · claude/opus · working</b>");
+	assert.equal(text, "<b>⏳ w1 · claude/opus · working</b>\n💭 <i>The cache keeps an empty &lt;schema&gt; for an hour.</i>\n💬 Nu retter jeg koden.\n🔧 Senest: edit · wkfclient.py");
+	assert.equal(formatProgress("w1", view, ["Read: wkfclient.py"]), "<b>⏳ w1 · claude/opus · working</b>\n🔧 Senest: read · wkfclient.py");
 	const thinking = formatProgress("w1", view, lines.slice(0, 2));
-	assert.match(thinking, /\n💭 <i>The cache keeps an empty &lt;schema&gt; for an hour\.<\/i>$/);
+	assert.match(thinking, /\n💭 <i>The cache keeps an empty &lt;schema&gt; for an hour\.<\/i>\n🔧 Senest: read · wkfclient\.py$/);
 });
 
 test("worker progress full: every thought and text in order between blocks of tool lines", () => {
@@ -29,12 +29,23 @@ test("worker progress full: every thought and text in order between blocks of to
 });
 
 test("worker progress on: at most five notes, and long ones only as far as the characters reach", () => {
-	const notes = (texts: string[]) => formatProgress("w1", view, texts.flatMap((text) => [`tænker: ${text}`, "bash: ls", "read: a"])).split("\n").slice(1);
+	const notes = (texts: string[]) => formatProgress("w1", view, texts.flatMap((text) => [`tænker: ${text}`, "bash: ls", "read: a"])).split("\n").slice(1, -1);
 	assert.deepEqual(notes(["1", "2", "3", "4", "5", "6"]), ["2", "3", "4", "5", "6"].map((text) => `💭 <i>${text}</i>`));
 	const long = (letter: string) => letter.repeat(230);
 	assert.deepEqual(notes([long("a"), long("b")]), [`💭 <i>${long("b")}</i>`], "two long thoughts do not fit: the newest stays");
 	assert.deepEqual(notes([long("a"), "kort", long("b")]), ["💭 <i>kort</i>", `💭 <i>${long("b")}</i>`]);
 	assert.deepEqual(notes(["c".repeat(500)]), [`💭 <i>${"c".repeat(500)}</i>`], "the newest always shows");
+});
+
+test("the latest tool line: a file's name, a command's program without arguments, and no bookkeeping", () => {
+	const tool = (...given: string[]) => formatProgress("w1", view, given).split("\n").slice(1).join("|");
+	assert.equal(tool("read: ../historik/README.md"), "🔧 Senest: read · README.md");
+	assert.equal(tool("bash: cd ../x && TOKEN=abc /usr/bin/rg 'a<b' | head"), "🔧 Senest: bash · rg");
+	assert.equal(tool("bash: name='x"), "🔧 Senest: bash");
+	assert.equal(tool("codemode:"), "🔧 Senest: codemode");
+	assert.equal(tool("mcp__hub__fetch_page: https://a.dk/<b>"), "🔧 Senest: fetch_page · https://a.dk/&lt;b&gt;");
+	assert.equal(tool("Grep: plan", "TodoWrite:", "steer: stop", "næste besked: ny tur"), "🔧 Senest: grep · plan");
+	assert.equal(tool("steer: stop"), "");
 });
 
 test("a Codex heading shows as a plain italic thought, and other stars stay", () => {

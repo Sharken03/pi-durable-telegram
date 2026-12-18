@@ -340,9 +340,10 @@ test("T-worker-progress: one progress message per worker, edited to its end stat
 	assert.equal(message?.silent, true, "progress makes no sound");
 	assert.match(message?.text ?? "", /^<b>✅ w1 · claude\/sonnet · hub · done<\/b>$/, "the end state replaces the lines");
 	assert.ok(
-		port.calls.some((call) => call.method === "sendMessage" && /^<b>⏳ w1 · [^<]*working<\/b>$/.test(call.text ?? "")),
-		"while it works the message shows the head line: tool lines need /verbose full",
+		port.calls.some((call) => call.method === "sendMessage" && /^<b>⏳ w1 · [^<]*working<\/b>\n🔧 Senest: edit · app\.ts &lt;\d&gt;$/.test(call.text ?? "")),
+		"while it works the message shows the head line and the latest tool: all tool lines need /verbose full",
 	);
+	assert.equal(fake.calls.find((call) => call.name === "worker_progress")?.args.lines, 100, "on asks for 100 lines");
 	assert.match(seen.find((text) => text.startsWith("[worker")) ?? "", /^\[worker w1 done, 12s/, "an idle live worker wakes the chat as done");
 });
 
@@ -411,7 +412,7 @@ test("T-worker-stalled: a stalled worker wakes the chat with the offer to stop i
 	assert.match(wake, /offer to stop it with worker_stop, or to send it a message with worker_send/);
 });
 
-test("T-worker-progress-verbose: /verbose off shows no progress message, full asks the phone for more lines", async () => {
+test("T-worker-progress-verbose: /verbose off shows no progress message, full asks the phone for 25 lines", async () => {
 	let polls = 0;
 	const fake = await fakeHomeAgent({
 		answers: {

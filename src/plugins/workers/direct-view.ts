@@ -6,7 +6,7 @@ import {
 	stepsFold,
 } from "../../delivery/run-view.ts";
 import type { Step, Trace, TraceItem } from "../../delivery/trace.ts";
-import { plainThought } from "./progress.ts";
+import { HIDDEN_TOOLS, plainThought } from "./progress.ts";
 
 /** The phone's prefixes for a worker's thought and its short text; every other line is a tool call. */
 const THINKS = "tænker: ";
@@ -25,9 +25,6 @@ const NAMES: Record<string, { name: string; key?: string }> = {
 	webfetch: { name: "fetch_content", key: "url" },
 	websearch: { name: "web_search" },
 };
-
-/** Claude Code's own bookkeeping calls: not steps the user needs to see. */
-const HIDDEN = new Set(["toolsearch", "todowrite", "exitplanmode"]);
 
 /** One phone line (`Read: src/a.ts`) as a settled call. */
 function stepOf(line: string, index: number): Step {
@@ -50,7 +47,7 @@ export function traceOfLines(lines: readonly string[]): Trace {
 	lines.forEach((line, index) => {
 		if (line.startsWith(THINKS)) reasoning.push(plainThought(line.slice(THINKS.length)));
 		else if (line.startsWith(SAYS)) items.push({ kind: "text", text: line.slice(SAYS.length) });
-		else if (!HIDDEN.has((line.split(":", 1)[0] ?? "").trim().toLowerCase())) items.push({ kind: "call", step: stepOf(line, index) });
+		else if (!HIDDEN_TOOLS.has((line.split(":", 1)[0] ?? "").trim().toLowerCase())) items.push({ kind: "call", step: stepOf(line, index) });
 	});
 	return { items, reasoning };
 }
