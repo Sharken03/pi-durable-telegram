@@ -47,6 +47,11 @@ export type Watched = {
 	q?: string;
 	/** A model already handed this turn on once: a dead end must not hop model to model. */
 	retried?: boolean;
+	/**
+	 * The notice that the topic's own model is back after a stand-in. It is sent only when this turn answers: a model
+	 * the phone let start can still fail at once on its limit, and then the hand-over sends its own notice.
+	 */
+	back?: string;
 };
 
 /** A direct turn's own words, without the blocks the bot put in front; the phone takes at most 20,000 characters. */
@@ -105,6 +110,8 @@ export async function watchIn(
 		known.task = item.task.slice(0, 500);
 		if (item.q === undefined) delete known.q;
 		else known.q = item.q;
+		if (item.back === undefined) delete known.back;
+		else known.back = item.back;
 		known.started = Date.now();
 		return;
 	}
@@ -636,6 +643,10 @@ export function createWorkerTask(deps: {
 				moved: { id: moved.id, model: moved.model, ...(moved.retried === true ? { retried: true } : {}) },
 			};
 		}
+		// Only over an answer, not a failed turn; it stays when /tidy clears the passing notices, as it is news.
+		const failedTurn = moved !== undefined || trouble(status?.status) !== undefined || errorEnvelope(unframe(log));
+		if (entry.back !== undefined && !failedTurn)
+			await deps.port().sendMessage(chatId, entry.back, { silent: true, ...where }).catch(() => undefined);
 		const rich = deps.rich === true;
 		const renamed = takeRename(unframe(log));
 		const { answer, files } = takeFiles(renamed.answer);
@@ -842,6 +853,7 @@ export function createWorkerTask(deps: {
 						if (kept !== undefined) {
 							kept.task = BACKGROUND_TASK;
 							delete kept.q;
+							delete kept.back; // told with this answer: a wake turn is no return
 							kept.started = Date.now();
 						}
 						else delete items[task.input.worker];

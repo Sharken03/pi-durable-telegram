@@ -561,14 +561,8 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 									true,
 								);
 							} else if (done.fallback === null) {
+								// Told with the answer, by the watcher: the started model can still fail at once on its limit.
 								deps.log.info("direct_fallback_back", { chat: input.chatId, model: done.model });
-								await tell(
-									input,
-									isCodex(direct.model)
-										? "↪ Codex has room again: back in the Codex conversation."
-										: "↪ Claude has room again: back in the Claude session.",
-									true,
-								);
 							}
 							const note = DELIVERY_NOTES[done.delivery ?? ""];
 							if (note !== undefined) await tell(input, note, true);
@@ -621,6 +615,13 @@ export function createDirectTask(deps: { port: () => TelegramPort; log: Logger; 
 								model: done.model ?? direct.model,
 								direct: true,
 								q: ownWords(text),
+								...(done.fallback === null
+									? {
+											back: isCodex(direct.model)
+												? "↪ Codex has room again: back in the Codex conversation."
+												: "↪ Claude has room again: back in the Claude session.",
+										}
+									: {}),
 							});
 						}
 						return { status: "terminal", outcome: { status: "completed", result: null } };

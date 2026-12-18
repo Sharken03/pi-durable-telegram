@@ -1978,7 +1978,8 @@ test("direct codex: without a login Claude stands in at once, and Codex is tried
 	const back = fake.calls.filter((call) => call.name === "start_agent" && call.args.model === "openai-codex/gpt-6.3-astra").at(-1);
 	assert.match(String(back?.args.task), /claude2\/opus answered these turns/, "Codex reads the turns Claude answered");
 	assert.ok(fake.calls.some((call) => call.name === "stop_agent" && call.args.worker_id === "s1"), "the stand-in stops");
-	assert.ok(sentIn(port).includes("↪ Codex has room again: back in the Codex conversation."));
+	const backs = sentIn(port).filter((text) => text === "↪ Codex has room again: back in the Codex conversation.");
+	assert.equal(backs.length, 1);
 	direct = await directOf(t);
 	assert.equal(direct?.fallback, undefined);
 });
@@ -2068,4 +2069,45 @@ test("direct codex: a Codex turn that hits the plan's limit goes on with Claude 
 	assert.equal(direct?.session, CODEX_SESSION);
 	assert.equal(direct?.fallback?.model, "claude2/opus");
 	assert.equal(direct?.worker, "s1");
+});
+
+test("direct codex: Codex back from a stand-in says so only when it answers, not when its limit stops it at once", async () => {
+	let codexStarts = false;
+	const fake = await fakeHomeAgent({
+		answers: {
+			make_project_dir: (args) => ({ path: args.path }),
+			start_agent: (args) => {
+				if (args.model === "claude/opus") return { id: "s1", cwd: "/c", model: "claude2/opus", status: "running" };
+				if (!codexStarts) throw new Error("openai-codex/gpt-6.3-astra is out of room until Fri 08:50: ChatGPT usage limit");
+				return { id: "c1", cwd: "/c", model: "openai-codex/gpt-6.3-astra", status: "running" };
+			},
+			pi_session_text: (args) => ({ path: `/phone/workers/handover/pi-${args.session}.md`, turns: 1 }),
+			agent_status: (args) =>
+				args.worker_id === "c1"
+					? { id: "c1", status: "idle", model: "openai-codex/gpt-6.3-astra", session: CODEX_SESSION, effort: "high" }
+					: { id: args.worker_id, status: "idle", model: "claude2/opus", session: "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0" },
+			agent_result: (args) =>
+				args.worker_id === "c1"
+					? '<worker_log>\n{"status": "ERROR", "error": "Codex error: The usage limit has been reached"}\n' +
+						"(the turn failed: Codex error: The usage limit has been reached)\n</worker_log>"
+					: `<worker_log>\nSvar fra ${args.worker_id}\n</worker_log>`,
+			send_to_agent: (args) => ({ id: args.worker_id, status: "running" }),
+			stop_agent: (args) => ({ id: args.worker_id, status: "stopped" }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { t, port } = await directSetup(fake);
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/direct codex"));
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 2, "første"));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.includes("Svar fra s1")), { what: "Claude's answer" });
+
+	// The recorded limit has run out, but the plan's has not: Codex starts and fails at once.
+	codexStarts = true;
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 3, "anden"));
+	await waitFor(() => sentIn(port).some((text) => text.startsWith("↪ Codex could not run the turn")), {
+		what: "the hand-over notice",
+	});
+	await waitFor(() => port.textsIn(CHAT).filter((text) => text.includes("Svar fra s")).length >= 2, { what: "the stand-in's answer" });
+	assert.ok(!sentIn(port).includes("↪ Codex has room again: back in the Codex conversation."), "Codex never answered");
+	assert.equal((await directOf(t))?.fallback?.model, "claude2/opus");
 });
