@@ -65,6 +65,21 @@ same words, other words, short and vague messages in the user's style.
   test's noise, cheap, and a query takes 0.35 s (median). e5 cuts a turn at 512 tokens.
 - Limits: only 30 questions, and the same person wrote the questions and the gold answers.
 
+### Without paid calls: a local model (19/12-2026)
+| Method | Top 5 | Top 1 | Note |
+|---|---:|---:|---|
+| e5-small, cosine | 28/30 | 23/30 | 118 MB |
+| EmbeddingGemma, hybrid | 28/30 | 22/30 | slow |
+| e5-base, hybrid | 26/30 | 20/30 | 278 MB |
+| potion (static), hybrid | 25/30 | 19/30 | weak |
+
+- `multilingual-e5-small` (int8 ONNX) is the local choice: 28/30 against OpenAI's 30/30 and BM25's 23/30.
+- On pi-ork with Python onnxruntime: load 1.4 s, query 0.07 s, about 270 MB RAM while it runs, a long turn
+  about 3 s. `onnxruntime-node` cannot run on the Pi 3B+ CPU (Illegal instruction); WASM is not tested.
+- Proposal: no resident process (RAM). `pd search` and the seed load the model per call (about 2 s). New
+  turns get vectors in a background job at low priority; the first 1534 turns are embedded on the phone
+  (about 6 min) and copied.
+
 ## Not taken over from mem0
 - **mem0 itself:** Python 3.10-3.12, Qdrant, spaCy and an OpenAI LLM by default. Too heavy for pi-ork.
 - **ADD-only memory:** the budget of 12000 characters needs the update model to remove items.
