@@ -1,0 +1,64 @@
+# Plan: recall that fits the user's message (ideas from mem0)
+
+Status 19/12-2026. Only a plan: nothing is built. Source: the mem0 study in topic 12430 (turn of 19/12).
+
+## Goal
+1. **Recall:** a new session gets the memory items and old turns that match the user's message, not only the
+   newest items. Today `memoryLines` cuts facts by priority and age (`SEED_FACT_CHARS`, 4000), and the seed
+   says "20 facts are left out here". Those facts can be the ones the message needs.
+2. **Hybrid search:** `pd search` also finds text with the same meaning, not only the same words (BM25 in
+   `docs_fts`). Examples: "varmepumpe" and "luft til vand", "skur" and "carport", Danish word forms.
+
+## Facts (measured 19/12 on pi-ork)
+- History index: 8585 documents, 5716 entries, 10.8 MB text. Of these, 1514 `tg.turn` (say + reply, a reply
+  averages 1400 characters). `history-index.sqlite` is 22.5 MB; `durable.sqlite` is 40 MB.
+- pi-ork: 954 MB RAM, about 520 MB available; Node 24.18 with `node:sqlite`.
+- Embeddings for all 1514 turns: about 600k tokens, about 0.01 $ with `text-embedding-3-small` (0.02 $ per 1M).
+  1514 vectors × 768 floats = 4.6 MB. A brute-force cosine over a few thousand vectors takes milliseconds in
+  plain JS: no vector database (Qdrant, pgvector, sqlite-vec) is needed.
+
+## Design
+### Step 1: embeddings next to the index
+- New table `vec(doc integer primary key, model text, dims integer, v blob)` in `history-index.sqlite`, for
+  `tg.turn` (say + reply joined, cut at about 8000 characters) and for memory items (`tg.memory`, key = topic + item id).
+- Filled in the background by the index's catch-up, in batches of 64, after the FTS commit. A failed embedding
+  call leaves the row out; the next catch-up tries again. Search works without vectors (BM25 only).
+- Provider: an embedding API, never a local model (RAM). Candidates: OpenAI `text-embedding-3-small` (the bot
+  can use `OPENAI_STT_API_KEY`; not checked that it is set on pi-ork) or Gemini `gemini-embedding`. Step 3 chooses on Danish recall.
+- Store the model name per row: another model rebuilds the vectors, like `extract_version` rebuilds the FTS.
+
+### Step 2: hybrid search in `pd search`
+- Run BM25 (as now) and cosine (query embedded once) in parallel; fuse with reciprocal rank fusion
+  (score = Σ 1/(60 + rank)). No reranker model.
+- The existing filters (`--topic`, kind, author) apply to both lists. Without an API key, or when the call fails
+  within 3 s, `pd search` gives BM25 alone, as now.
+
+### Step 3: eval before the recall goes live
+- 30 real questions from the topics' history, each with the entry ids that answer it (written by hand, with
+  Danish synonyms and word forms). Measure recall@5 for BM25, cosine and hybrid; also for the two embedding
+  models. Script in `ops/`, like `ops/memory-eval.ts`.
+- Go on only when hybrid beats BM25 clearly (for example +15 points recall@5) and costs less than 3 s.
+
+### Step 4: recall in the seed
+- `seedFor(source, message)` already gets the user's message. Embed the message once, then add a section
+  "Related to this message" to the seed: the best 5 facts among those `memoryLines` left out, and the best
+  3 older turns outside the seed's 16 turns (a turn as one line: id, date, user's message, the first 300
+  characters of the answer).
+- Budget: at most 2000 characters, and only hits above a score threshold that step 3 sets. No hit, no section.
+- Only in a new session (seed, rotation, compaction notes). Not in every turn: a section per message would
+  break the prompt cache and cost tokens in each turn.
+
+## Not taken over from mem0
+- **mem0 itself:** Python 3.10-3.12, Qdrant, spaCy and an OpenAI LLM by default. Too heavy for pi-ork.
+- **ADD-only memory:** the budget of 12000 characters needs the update model to remove items.
+- **Graph memory:** gone from mem0's open-source version; no need here.
+- **Memory across topics:** the global rules are in CLAUDE.md already. Maybe later.
+
+## Open questions
+- OpenAI or Gemini embeddings: step 3 decides.
+- Should `pi.tool-result` documents also get vectors? They are 1618 documents at 3700 characters on average;
+  probably not, because they are noisy and cost the most.
+- Order of work: steps 1-3 first (they also help agents that run `pd search`), step 4 after the eval.
+
+## Estimate
+Steps 1-2: about 300 lines plus tests. Step 3: the 30 questions take the most time. Step 4: about 100 lines.
