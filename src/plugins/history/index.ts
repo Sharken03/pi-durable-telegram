@@ -10,12 +10,15 @@ import { type OpenArgs, openEntry } from "./open.ts";
 import {
 	coverageLine,
 	DEFAULT_SETTINGS,
+	decodeEntities,
+	entryIds,
 	loadThesaurus,
 	render,
 	type SearchArgs,
 	search,
 	type Thesaurus,
 } from "./search.ts";
+import { EMBED_SOCKET, semanticFor, VECTOR_FILE } from "./semantic.ts";
 
 /** The durable store's file in the data directory (`src/agent/open.ts` DATABASE_FILE). */
 const SOURCE_FILE = "durable.sqlite";
@@ -53,8 +56,17 @@ const OPEN_PARAMETERS = {
 /** pi's thesaurus of names (`memory/thesaurus.md` in the working directory); `PI_HISTORY_THESAURUS` moves it. */
 const THESAURUS_FILE = join("memory", "thesaurus.md");
 
-/** `thesaurus`: the names file; none, or a missing file, turns the thesaurus level off. */
-export type HistoryPaths = { readonly source: string; readonly index: string; readonly thesaurus?: string };
+/**
+ * `thesaurus`: the names file; none, or a missing file, turns the thesaurus level off. `vectors` and `socket`: the
+ * meaning search's turn vectors and worker (`semantic.ts`); none, or a missing file, searches on words alone.
+ */
+export type HistoryPaths = {
+	readonly source: string;
+	readonly index: string;
+	readonly thesaurus?: string;
+	readonly vectors?: string;
+	readonly socket?: string;
+};
 
 type HistoryContext = Pick<PluginContext, "dataDir" | "onClose"> & Partial<Pick<PluginContext, "env" | "workdir">>;
 
@@ -93,6 +105,8 @@ export function createHistoryExtension(
 	paths: HistoryPaths = {
 		source: join(ctx.dataDir, SOURCE_FILE),
 		index: join(ctx.dataDir, INDEX_FILE),
+		vectors: join(ctx.dataDir, VECTOR_FILE),
+		socket: join(ctx.dataDir, EMBED_SOCKET),
 		...(thesaurusPath(ctx) === undefined ? {} : { thesaurus: thesaurusPath(ctx) }),
 	},
 ): Extension {
@@ -106,14 +120,23 @@ export function createHistoryExtension(
 	const searchTool: ToolRegistration = {
 		name: "history_search",
 		description:
-			"Search our past conversation and your own steps (tool calls, results). Each row: #id, local time, author with origin, thread, match kind (id exact, = all words, ~ another form of a word or spelling of a name, ≈ some words), excerpt. Ends with index coverage.",
+			"Search our past conversation and your own steps (tool calls, results). Each row: #id, local time, author with origin, thread, match kind (id exact, = all words, ~ another form of a word or spelling of a name, ≈ some words, meaning = a direct turn with a similar meaning), excerpt. Ends with index coverage.",
 		parameters: SEARCH_PARAMETERS,
 		replay: "safe",
 		execute: async (args) => {
 			try {
+				const asked = args as SearchArgs;
+				const semantic =
+					paths.vectors === undefined || paths.socket === undefined
+						? undefined
+						: await semanticFor(
+								{ vectors: paths.vectors, socket: paths.socket },
+								{ ...asked, query: decodeEntities(asked.query) },
+								entryIds(asked.query).length > 0,
+							);
 				const ix = opened();
 				ix.catchUp(CALL_BATCH);
-				const found = search(ix, args as SearchArgs, DEFAULT_SETTINGS, thesaurus());
+				const found = search(ix, asked, DEFAULT_SETTINGS, thesaurus(), semantic);
 				return text(render(ix, args as SearchArgs, found));
 			} catch (error) {
 				const coverage = index === undefined ? "" : `\n${coverageLine(index.coverage())}`;

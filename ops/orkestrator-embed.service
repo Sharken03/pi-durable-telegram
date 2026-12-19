@@ -1,0 +1,29 @@
+# systemd user unit for the local meaning search of the bot's history (ops/embed/worker.py).
+#
+#   ops/embed/setup.sh makes ~/embed (Python venv and model files) once; ops/deploy-pi.sh copies this file to
+#   ~/.config/systemd/user/ and restarts the service when ~/embed/model is there.
+#   journalctl --user -u orkestrator-embed -f
+#
+# The user service has no memory cgroup on the host (only cpu and pids are delegated), so MemoryMax would do
+# nothing: the worker stops itself above EMBED_MAX_RSS_MB and systemd starts it again. Nice and CPUQuota keep
+# the bot first; OOMScoreAdjust is as high as the bot's, so the kernel weighs the two by their size.
+
+[Unit]
+Description=orkestrator meaning search (e5-small worker)
+After=orkestrator.service
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+ExecStart=%h/embed/venv/bin/python %h/app/ops/embed/worker.py %h/embed/model %h/.local/state/pi-durable-telegram
+Environment=EMBED_THREADS=2
+Environment=EMBED_MAX_RSS_MB=320
+Environment=OMP_NUM_THREADS=2
+Nice=10
+CPUQuota=200%
+OOMScoreAdjust=1000
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

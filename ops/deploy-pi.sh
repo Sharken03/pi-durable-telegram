@@ -46,6 +46,17 @@ else
 	exit 1
 fi
 
+# The meaning search runs only where ops/embed/setup.sh made its model files.
+if ssh "$HOST" 'test -f embed/model/model.onnx'; then
+	echo "Restarting orkestrator-embed"
+	ssh "$HOST" 'cp app/ops/orkestrator-embed.service .config/systemd/user/orkestrator-embed.service &&
+		systemctl --user daemon-reload &&
+		systemctl --user enable orkestrator-embed &&
+		systemctl --user restart orkestrator-embed'
+else
+	echo "note: no ~/embed/model on $HOST, so no meaning search; set it up with: sh app/ops/embed/setup.sh, then run this deploy again" >&2
+fi
+
 if ssh "$HOST" 'loginctl show-user "$(id -un)" -p Linger 2>/dev/null' | grep -q '^Linger=no'; then
 	echo "note: linger is off, so the service stops at logout and does not start at boot" >&2
 	echo "  As root on $HOST: loginctl enable-linger orkestrator" >&2

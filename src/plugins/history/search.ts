@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import type { Coverage, HistoryIndex } from "./index-db.ts";
 import { formatLocal, localDay, ownerLabel, ownerName } from "./locale.ts";
 import { exactTokens, normalize, type Origin, type Part, project, words } from "./project.ts";
+import { fuse, type Semantic, SEMANTIC } from "./semantic.ts";
 
 export type Mode = "talk" | "work" | "all";
 export type AuthorFilter = "human" | "pi" | "any";
@@ -17,9 +18,10 @@ export type SearchArgs = {
 };
 /**
  * How a row matched: an `#id` or exact identifier, every word, a variant (another form of a word from the index's own
- * vocabulary, or another spelling of a name from the thesaurus), some of the words.
+ * vocabulary, or another spelling of a name from the thesaurus), some of the words, or only a similar meaning (a
+ * direct turn found by its vector, `semantic.ts`).
  */
-export type Match = "id" | "=" | "≈" | "~";
+export type Match = "id" | "=" | "≈" | "~" | "meaning";
 export type Hit = {
 	readonly entryId: number;
 	readonly conversationId: number;
@@ -45,6 +47,8 @@ export type SearchResult = {
 	/** With `author: human`: matching pasted text the human sent (whose words — not known) that was left out. */
 	readonly pastedDropped: number;
 	readonly error?: string;
+	/** The meaning search this result fused in, or why it was off; none when it does not apply. */
+	readonly semantic?: Semantic;
 };
 export type Settings = {
 	readonly phrase: boolean;
@@ -639,22 +643,59 @@ export function search(
 	args: SearchArgs,
 	settings: Settings = DEFAULT_SETTINGS,
 	thesaurus?: Thesaurus,
+	semantic?: Semantic,
 ): SearchResult {
 	const coverage = index.coverage();
 	try {
 		// `L&#39;Occitane` copied from the thesaurus is `L'Occitane`, not the words `l 39 occitane`
 		const asked = { ...args, query: decodeEntities(args.query) };
 		const limit = Math.max(1, Math.min(10, Math.trunc(asked.limit ?? 8)));
-		const hits = toHits(collect(index, asked, settings, thesaurus), asked.query, settings, limit);
+		const meaning = semantic !== undefined && "ranked" in semantic ? semantic.ranked : undefined;
+		const depth = meaning === undefined ? limit : SEMANTIC.depth;
+		const wordHits = toHits(collect(index, asked, settings, thesaurus), asked.query, settings, depth);
+		const hits = meaning === undefined ? wordHits : fused(index, wordHits, meaning, limit);
 		const human = asked.author === "human";
 		const unknownDropped = human ? countDropped(index, asked.query, asked, "unknown") : 0;
 		const pastedDropped = human ? countDropped(index, asked.query, asked, "pasted") : 0;
 		const exact = hits.some((h) => h.match === "id" || h.match === "=");
 		const status = hits.length === 0 ? (coverage.lag > 0 ? "partial" : "none") : exact ? "hits" : "weak";
-		return { status, hits, coverage, unknownDropped, pastedDropped };
+		return { status, hits, coverage, unknownDropped, pastedDropped, ...(semantic === undefined ? {} : { semantic }) };
 	} catch (error) {
 		return { status: "error", hits: [], coverage, unknownDropped: 0, pastedDropped: 0, error: String(error) };
 	}
+}
+
+/**
+ * The word rows and the meaning list as one list: rows that matched an id or an exact identifier first, as they are;
+ * then the rest by reciprocal rank fusion of their entries. An entry keeps all its word rows; an entry only the meaning
+ * found becomes one `meaning` row (its message and the start of its answer).
+ */
+function fused(index: HistoryIndex, words: readonly Hit[], meaning: readonly number[], limit: number): Hit[] {
+	const pinned = words.filter((h) => h.match === "id");
+	const byEntry = new Map<number, Hit[]>();
+	for (const hit of words) if (hit.match !== "id") byEntry.set(hit.entryId, [...(byEntry.get(hit.entryId) ?? []), hit]);
+	const shown = new Set(pinned.map((h) => h.entryId));
+	const out = [...pinned];
+	for (const id of fuse([...byEntry.keys()], meaning)) {
+		if (out.length >= limit) break;
+		if (shown.has(id)) continue;
+		shown.add(id);
+		out.push(...(byEntry.get(id) ?? meaningHit(index, id)));
+	}
+	return out.slice(0, limit);
+}
+
+/** A direct turn as one row: the user's message, then the start of the answer. */
+function meaningHit(index: HistoryIndex, entryId: number): Hit[] {
+	const rows = index.db
+		.prepare(`select ${COLUMNS} from docs d where d.entry_id = ? and d.part in ('say', 'reply') order by d.rowid`)
+		.all(entryId) as Row[];
+	const say = rows.find((r) => r.part === "say");
+	const reply = rows.find((r) => r.part === "reply");
+	const row = reply ?? say;
+	if (row === undefined) return [];
+	const text = [say?.text, reply?.text].filter(Boolean).join(" → ");
+	return [hitOf(row, "meaning", snippetOf(text, ""), [])];
 }
 
 export function authorLabel(hit: Pick<Hit, "author" | "origin" | "part" | "tool">): string {
@@ -676,6 +717,13 @@ export function threadLabel(index: HistoryIndex, conversation: number): string {
 		: `thread ${conversation} (helper, task ${owner.task ?? "?"})`;
 }
 
+/** Under the coverage: how many turns have a vector (in all topics), or why the meaning search was off. */
+export function semanticLine(result: Pick<SearchResult, "semantic">): string[] {
+	const s = result.semantic;
+	if (s === undefined) return [];
+	return "error" in s ? [`meaning search: off (${s.error})`] : [`meaning search: ${s.turns} turns indexed`];
+}
+
 export function coverageLine(coverage: Coverage): string {
 	return coverage.lag > 0
 		? `index: up to #${coverage.cursor}, ${coverage.lag} newer entries not indexed yet (indexed on the next calls)`
@@ -687,6 +735,7 @@ function statusLines(result: SearchResult): string[] {
 	if (result.status === "none") return ["no matches"];
 	if (result.status === "partial") return ["no matches in the indexed part"];
 	if (result.status !== "weak") return [];
+	if (result.hits.every((h) => h.match === "meaning")) return ["no word match; turns with a similar meaning:"];
 	if (result.hits[0]?.match === "~") return ["no exact match; other word forms or spellings of names (~):"];
 	const counted = result.hits.flatMap((h) => (h.words === undefined ? [] : [h.words]));
 	const best = counted.reduce((a, b) => (b.k > a.k ? b : a), counted[0] ?? { k: 0, n: 0 });
@@ -726,5 +775,6 @@ export function render(index: HistoryIndex, args: SearchArgs, result: SearchResu
 		...lines,
 		...dropped,
 		coverageLine(result.coverage),
+		...semanticLine(result),
 	].join("\n");
 }
