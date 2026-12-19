@@ -76,9 +76,17 @@ same words, other words, short and vague messages in the user's style.
 - `multilingual-e5-small` (int8 ONNX) is the local choice: 28/30 against OpenAI's 30/30 and BM25's 23/30.
 - On pi-ork with Python onnxruntime: load 1.4 s, query 0.07 s, about 270 MB RAM while it runs, a long turn
   about 3 s. `onnxruntime-node` cannot run on the Pi 3B+ CPU (Illegal instruction); WASM is not tested.
-- Proposal: no resident process (RAM). `pd search` and the seed load the model per call (about 2 s). New
-  turns get vectors in a background job at low priority; the first 1534 turns are embedded on the phone
-  (about 6 min) and copied.
+- Proposal (dropped 19/12): no resident process; the model per call. A slim resident worker uses less RAM.
+
+### Built (20/12-2026, commit cabe0b4)
+- `ops/embed/prepare.py`: cuts the word table out of the graph (memmap, ids of the history first), trims
+  sentencepiece to 115k of 250k pieces. `ops/embed/worker.py`: resident, 2 threads, no spinning, saved
+  optimised graph; stops itself above 320 MB (the user service has no memory cgroup).
+- Turn vector: mean of "passage: User: q / Answer: a" (cut at 512 tokens) and "query: " + q. Score: cosine minus
+  0.5 times the dot product with the topic's mean vector (hubness). Fusion with BM25: RRF k=10, meaning x2, depth 30.
+- Test with 213 questions (150 written by Astra, 33 real queries): top 5 of BM25 115, of the fusion 163;
+  paraphrases 3/50 against 22/50 in top 1. Details: chats/telegram-main/recall-eval/README.md.
+- On the host: load 1.5-3.7 s, 132-183 MB, query 0.13 s, about 20 turns a minute at nice 10.
 
 ## Not taken over from mem0
 - **mem0 itself:** Python 3.10-3.12, Qdrant, spaCy and an OpenAI LLM by default. Too heavy for pi-ork.
