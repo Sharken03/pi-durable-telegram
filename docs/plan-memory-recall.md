@@ -1,6 +1,6 @@
 # Plan: recall that fits the user's message (ideas from mem0)
 
-Status 19/12-2026. Only a plan: nothing is built. Source: the mem0 study in topic 12430 (turn of 19/12).
+Status 19/12-2026. Step 3 (the eval) is done as a test beside the bot; nothing in the bot is built. Source: the mem0 study in topic 12430 (turn of 19/12).
 
 ## Goal
 1. **Recall:** a new session gets the memory items and old turns that match the user's message, not only the
@@ -48,6 +48,23 @@ Status 19/12-2026. Only a plan: nothing is built. Source: the mem0 study in topi
 - Only in a new session (seed, rotation, compaction notes). Not in every turn: a section per message would
   break the prompt cache and cost tokens in each turn.
 
+## Eval result (step 3, 19/12-2026)
+Test files: `~/projekter/chats/telegram-main/recall-eval/` (README there). 30 questions in 3 groups of 10:
+same words, other words, short and vague messages in the user's style.
+
+| Method | Top 5 | Top 1 | Price, all turns |
+|---|---:|---:|---:|
+| BM25 (`pd search`) | 23/30 | 18/30 | 0 |
+| OpenAI `text-embedding-3-small`, hybrid | 29/30 | 25/30 | 0.016 $ |
+| Gemini `gemini-embedding-2`, hybrid | 29/30 | 26/30 | 0.154 $ |
+| `multilingual-e5-large`, hybrid | 29/30 | 24/30 | 0.006 $ |
+
+- Hybrid beats BM25 by 20 points in the top 5, more than the 15-point limit. BM25 found nothing for 3 of
+  the 10 questions in other words.
+- Choice: OpenAI `text-embedding-3-small` through OpenRouter. It is as good as the others within the
+  test's noise, cheap, and a query takes 0.35 s (median). e5 cuts a turn at 512 tokens.
+- Limits: only 30 questions, and the same person wrote the questions and the gold answers.
+
 ## Not taken over from mem0
 - **mem0 itself:** Python 3.10-3.12, Qdrant, spaCy and an OpenAI LLM by default. Too heavy for pi-ork.
 - **ADD-only memory:** the budget of 12000 characters needs the update model to remove items.
@@ -55,7 +72,6 @@ Status 19/12-2026. Only a plan: nothing is built. Source: the mem0 study in topi
 - **Memory across topics:** the global rules are in CLAUDE.md already. Maybe later.
 
 ## Open questions
-- OpenAI or Gemini embeddings: step 3 decides.
 - Should `pi.tool-result` documents also get vectors? They are 1618 documents at 3700 characters on average;
   probably not, because they are noisy and cost the most.
 - Order of work: steps 1-3 first (they also help agents that run `pd search`), step 4 after the eval.
