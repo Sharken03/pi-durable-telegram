@@ -248,10 +248,10 @@ const DIRECT_POLL_MS = 2_000;
 /** Telegram shows "typing" for about 5 seconds. */
 const TYPING_MS = 4_000;
 /**
- * The longest a watcher waits in memory before it stores its checkpoint: each store is several database pages on the
- * host's SD card.
+ * The longest a watcher waits in memory before it stores its checkpoint: each store is two commits of about nine
+ * database pages on the host's SD card. `mustStore` stores at once what a restart needs, so this can be long.
  */
-export const STORE_MS = 60_000;
+export const STORE_MS = 10 * 60_000;
 
 /** Whether a restart needs `next` and not `stored`: the rest (text, times) only paces edits and "typing". */
 function mustStore(stored: State, next: State): boolean {
