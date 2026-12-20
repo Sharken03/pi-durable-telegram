@@ -104,6 +104,15 @@ seeing any ranking. 28 starts needed at least one left-out fact, 73 facts in all
 - Limits: one model graded, and it saw the answer that was given; one case holds 17 of the 73 facts.
 - Data and scripts: `chats/telegram-main/recall-eval/facts/`.
 
+### Marks for outdated search hits: measured, not built (20/12-2026)
+155 real `pd search` queries run again (1119 turns shown); Astra graded each row against newer turns and the notebook.
+- 97 turns (9 %) are outdated. For 38 of them, in 30 queries (19 %), no newer row in the list shows the correct state.
+- Items the notebook removed are no sign of it: in a sample of 120, 19 were replaced (16 %); the others are still true,
+  merged or history. A mark from them would cover 370 turns, 33 of them outdated (9 %), and miss 64 of 97.
+- A line with two newer turns shows the correction in 4 to 8 of the 38 cases, by how the turns are chosen.
+- Limits: one model graded, with at most 6 newer turns and 8 notebook items per query as evidence.
+- Data and scripts: `chats/telegram-main/recall-eval/stale/`.
+
 ## Not taken over from mem0
 - **mem0 itself:** Python 3.10-3.12, Qdrant, spaCy and an OpenAI LLM by default. Too heavy for pi-ork.
 - **ADD-only memory:** the budget of 12000 characters needs the update model to remove items.
