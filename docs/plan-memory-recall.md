@@ -113,6 +113,13 @@ seeing any ranking. 28 starts needed at least one left-out fact, 73 facts in all
 - Limits: one model graded, with at most 6 newer turns and 8 notebook items per query as evidence.
 - Data and scripts: `chats/telegram-main/recall-eval/stale/`.
 
+### Rules checked by code before an answer is sent: counted, not built (20/12-2026)
+Answers since each rule began (tables: 944 by Claude and 132 by other models since 8/12).
+- Claude: over 4 columns 2, link in a cell 1, no blank line 0, of 476 tables. "pi-ork" in prose after the rule: 1 of 104.
+- Other models: links in cells 14 answers, over 4 columns 3, no blank line 2. Several link cases are lists the user asked for.
+- A direct .apk link: 2 ever (15/12 on account 1, 20/12 on account 2). The two accounts have separate auto-memories.
+- Data and scripts: `chats/telegram-main/recall-eval/rules/`.
+
 ## Not taken over from mem0
 - **mem0 itself:** Python 3.10-3.12, Qdrant, spaCy and an OpenAI LLM by default. Too heavy for pi-ork.
 - **ADD-only memory:** the budget of 12000 characters needs the update model to remove items.
