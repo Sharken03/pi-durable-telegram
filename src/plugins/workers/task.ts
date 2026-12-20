@@ -247,6 +247,38 @@ function notes(...lines: (string | undefined)[]): string | undefined {
 const DIRECT_POLL_MS = 2_000;
 /** Telegram shows "typing" for about 5 seconds. */
 const TYPING_MS = 4_000;
+/**
+ * The longest a watcher waits in memory before it stores its checkpoint: each store is several database pages on the
+ * host's SD card.
+ */
+export const STORE_MS = 60_000;
+
+/** Whether a restart needs `next` and not `stored`: the rest (text, times) only paces edits and "typing". */
+function mustStore(stored: State, next: State): boolean {
+	return (
+		stored.message !== next.message ||
+		stored.seen !== next.seen ||
+		stored.chat?.chatId !== next.chat?.chatId ||
+		stored.chat?.threadId !== next.chat?.threadId
+	);
+}
+
+/** Wait inside a phase on the harness timer; rejects when the invocation is aborted or the service stops. */
+function pause(runtime: Runtime, ms: number): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const { signal } = runtime;
+		if (signal.aborted) return reject(signal.reason);
+		const stop = () => {
+			disarm();
+			reject(signal.reason);
+		};
+		const disarm = runtime.setTimer(() => {
+			signal.removeEventListener("abort", stop);
+			resolve();
+		}, ms);
+		signal.addEventListener("abort", stop, { once: true });
+	});
+}
 
 /** Telegram allows about one edit of a message per 5 seconds; the poll is slower by default, this guards faster ones. */
 const MIN_EDIT_MS = 5_000;
@@ -273,9 +305,8 @@ function isActive(view: WorkerView | undefined): boolean {
 }
 
 /**
- * Wait for the worker, waking every `pollMs` on the harness clock: a sleeping task survives a restart, and the poll is a
- * durable sleep rather than a timer, so a service that was down resumes where it was. When the worker is done its log
- * becomes the chat's next message — in the topic that started it, since ChatInfo carries the thread.
+ * When the worker is done its log becomes the chat's next message — in the topic that started it, since ChatInfo
+ * carries the thread.
  */
 async function finish(tx: Tx, runtime: Runtime, worker: string): Promise<void> {
 	const doc = await tx.doc(WorkerWatch, runtime.conversationId);
@@ -733,232 +764,256 @@ export function createWorkerTask(deps: {
 		deps.log.info("direct_rename", { chat: chatId, thread: threadId });
 	}
 
+	/**
+	 * Ask the phone once and show what it says. The new state and the wait before the next poll, or undefined when the
+	 * poll committed the next state itself (the watch ended, or it goes on for a background job).
+	 */
+	async function pollOnce(
+		worker: string,
+		state: State,
+		runtime: Runtime,
+		context: Context,
+	): Promise<{ state: State; wait: number } | undefined> {
+		if (client === undefined) {
+			runtime.report(new Error(`worker ${worker} is no longer watched: the workers plugin is off`));
+			await runtime.commit(async (tx) => {
+				delete (await tx.doc(WorkerWatch, runtime.conversationId)).items[worker];
+			}, context);
+			return;
+		}
+				if (state.chat === undefined) {
+			const found: { chat?: NonNullable<State["chat"]> } = {};
+			await runtime.commit(async (tx) => {
+				const info = await tx.doc(ChatInfo, runtime.conversationId);
+				found.chat = { chatId: info.chatId, ...(info.threadId === undefined ? {} : { threadId: info.threadId }) };
+				return undefined;
+			}, context);
+			if (found.chat !== undefined && found.chat.chatId !== 0) state = { ...state, chat: found.chat };
+		}
+		const status = await statusOf(worker).catch(() => undefined);
+		// Read each poll, so a /verbose change shows from the next poll.
+		const chatSettings = await runtime.snapshot(ChatSettings, runtime.conversationId, context);
+		const view = viewOf(chatSettings);
+		const verbose = view.verbose;
+		const watched = (await runtime.snapshot(WorkerWatch, runtime.conversationId, context))?.items ?? {};
+		const entry = Object.hasOwn(watched, worker) ? watched[worker] : undefined;
+		// A worker's turn shows as the silent progress message, in every chat: a native draft cannot be read back,
+		// and most clients and topics do not render it, so it would leave the chat looking dead between polls.
+		if (state.seen !== undefined && entry?.direct === true && status === undefined) {
+			// The phone did not answer: ask again later rather than end or post.
+			return { state, wait: pollMs };
+		}
+		if (state.seen !== undefined && entry?.direct === true && status !== undefined && !isActive(status)) {
+			const settings = await runtime.snapshot(ChatSettings, runtime.conversationId, context);
+			const mine = settings?.direct?.worker === worker;
+			const lost = mine ? (status.background_lost ?? 0) : 0;
+			if (lost > 0) {
+				// Before the turn count: a restarted phone counts the worker's own turns from zero again.
+				if (state.chat !== undefined) {
+					const { chatId, threadId } = state.chat;
+					try {
+						await deps.port().sendMessage(chatId, lostJobs(lost), threadId === undefined ? {} : { threadId });
+					} catch (error) {
+						deps.log.warn("direct_lost_jobs_failed", { chat: chatId, ...telegramErrorSummary(error) });
+						if (LATER.has(classifyTelegramError(error).kind)) {
+							return { state, wait: pollMs };
+						}
+					}
+				}
+				deps.log.info("direct_lost_jobs", { worker, jobs: lost });
+				await runtime.commit(async (tx) => {
+					delete (await tx.doc(WorkerWatch, runtime.conversationId)).items[worker];
+					return { status: "terminal", outcome: { status: "completed", result: null } };
+				}, context);
+				return;
+			}
+			const left = mine && (status?.background ?? 0) > 0;
+			if (turnsOf(status) === state.seen) {
+				if (left) {
+					// The worker still waits for its background jobs: keep "typing" up, so the chat shows it is busy.
+					state = await showTyping(state, runtime.now());
+					return { state, wait: Math.min(pollMs, TYPING_MS) };
+				}
+				// The jobs ended without a new turn, or the topic moved on: nothing more comes.
+				await runtime.commit(async (tx) => {
+					delete (await tx.doc(WorkerWatch, runtime.conversationId)).items[worker];
+					return { status: "terminal", outcome: { status: "completed", result: null } };
+				}, context);
+				return;
+			}
+		}
+		if (status !== undefined && isActive(status)) {
+			// "typing" while any worker runs, direct or started by the bot, so the topic looks busy until the answer.
+			state = entry?.direct === true ? await showDirect(state, runtime) : await showTyping(state, runtime.now());
+			const before = state.message;
+			state = await showProgress(state, worker, status, runtime.now(), false, verbose, entry?.direct === true);
+			// A new message clears "typing" in Telegram: show it again at once.
+			if (state.message !== before) state = await showTyping({ ...state, typed: undefined }, runtime.now());
+			// The Telegram app hides "typing" about 6 s after the last one, and a poll itself takes some seconds: a
+			// worker with a chat is polled every DIRECT_POLL_MS, so "typing" (sent at most every TYPING_MS) never lapses.
+			const fast = state.chat === undefined && entry?.direct !== true ? pollMs : DIRECT_POLL_MS;
+			const pace = Math.min(pollMs, fast);
+			return { state, wait: pace };
+		}
+		if (status !== undefined) await showProgress(state, worker, status, runtime.now(), true, verbose);
+		if (entry?.direct === true) {
+			// A crash between the post and the commit posts the answer again on the rerun: twice, never lost.
+			const chatCost = chatSettings?.directCost ?? 0;
+			const { moved, answer, lines, sent, cost, late } = await postDirect(
+				state,
+				runtime,
+				worker,
+				entry,
+				status,
+				view,
+				chatCost,
+			);
+			if (answer !== undefined || moved !== undefined) await tidyUp(state, view, answer !== undefined);
+			const session = typeof status?.session === "string" ? status.session : undefined;
+			const app = moved === undefined ? await toApp(state, runtime, worker, status, context) : undefined;
+			// Background jobs that will wake the worker: keep watching for the answer they bring. Also when they
+			// are lost already: the next poll says so.
+			const jobs = (status?.background ?? 0) + (status?.background_lost ?? 0);
+			const waits = moved === undefined && app === undefined && jobs > 0;
+			// An entry from before `q` was kept has the cut task only.
+			const q = entry.q ?? withoutCarry(entry.task);
+			await runtime.commit(async (tx) => {
+				const items = (await tx.doc(WorkerWatch, runtime.conversationId)).items;
+				const kept = waits ? items[worker] : undefined;
+				if (kept !== undefined) {
+					kept.task = BACKGROUND_TASK;
+					delete kept.q;
+					delete kept.back; // told with this answer: a wake turn is no return
+					kept.started = Date.now();
+				}
+				else delete items[worker];
+				const settings = await tx.doc(ChatSettings, runtime.conversationId);
+				// A priced turn was paid also when the topic has moved on since.
+				if (cost !== undefined && cost > 0) settings.directCost = (settings.directCost ?? 0) + cost;
+				if (late !== undefined && state.chat !== undefined)
+					await tx.createTask(
+						runtime.registry.task(DIRECT_PRICE_TASK) as unknown as DirectPriceTask,
+						{
+							id: `${worker}-${late.last.id}`,
+							worker,
+							chatId: state.chat.chatId,
+							...late,
+							due: priceDue(runtime.now()),
+						},
+						{ ownership: { kind: "conversation" }, background: true, conversationId: runtime.conversationId },
+					);
+				// Every answered turn is kept whole, also when the topic has moved on since: it was said.
+				if (answer !== undefined && trouble(status?.status) === undefined) {
+					const model = status?.model ?? entry.model;
+					const account = model.split("/", 1)[0];
+					const used = status?.usage?.used;
+					const turnId = await recordTurn(tx, runtime.conversationId, {
+						at: runtime.now(),
+						started: entry.started,
+						q,
+						a: answer,
+						model,
+						...(account !== undefined && isClaude(model) ? { account } : {}),
+						...(typeof status?.effort === "string" ? { effort: status.effort } : {}),
+						...(session === undefined ? {} : { session }),
+						worker,
+						...(typeof used === "number" ? { context: used } : {}),
+						...(lines === undefined || lines.length === 0 ? {} : { tools: toolLines(lines) }),
+						source: "live",
+					});
+					// `/share` and the ✍️ reaction find the answer's text by any of its messages.
+					if (sent !== undefined && sent.length > 0)
+						rememberAnswer(await tx.doc(AnswerMessages, runtime.conversationId), sent, turnId);
+					if (deps.memory !== undefined)
+						await queueMemory(tx, deps.memory, runtime.conversationId, runtime.now(), { q, a: answer });
+				}
+				// Only while the topic still talks to this worker: /new or a new /direct choice has moved on.
+				if (settings.direct?.worker === worker) {
+					// The topic's own session (Claude's, or Codex's pi session) stays while a stand-in answers.
+					const own = isOwn(settings.direct.model, status?.model ?? entry.model);
+					if (session !== undefined && own) settings.direct.session = session;
+					// The idle reset reads these when the phone no longer knows the worker.
+					settings.direct.lastTurnAt = Date.now();
+					const used = status?.usage?.used;
+					if (typeof used === "number") {
+						if (compacted(settings.direct.context, used)) settings.direct.notes = true;
+						settings.direct.context = used;
+					}
+					else delete settings.direct.context;
+					// The phone may have moved the worker to the other account.
+					const account = status?.model?.split("/", 1)[0];
+					if (account !== undefined && CLAUDE_ACCOUNTS.has(account) && isClaude(settings.direct.model))
+						settings.direct.account = account;
+					// The bot's model reads these turns after /direct off.
+					if (answer !== undefined && trouble(status?.status) === undefined) {
+						appendTurn(settings.direct, q, answer);
+						if (!own && settings.direct.fallback !== undefined) settings.direct.fallback.turns++;
+					}
+					if (app !== undefined) {
+						delete settings.direct.worker;
+						settings.direct.session = app.session;
+						settings.direct.account = "claude2";
+						settings.direct.app = true;
+						if (app.url !== undefined) settings.direct.appUrl = app.url;
+					}
+					if (moved !== undefined) {
+						settings.direct.worker = moved.id;
+						if (isOwn(settings.direct.model, moved.model)) {
+							if (isClaude(moved.model)) settings.direct.account = moved.model.split("/", 1)[0] ?? "claude";
+						} else {
+							settings.direct.fallback = { model: moved.model, turns: settings.direct.fallback?.turns ?? 0 };
+							// Claude's context compared with the stand-in's would look like a compaction (see direct.ts).
+							delete settings.direct.context;
+						}
+						await watchIn(tx, runtime.registry, runtime.conversationId, {
+							worker: moved.id,
+							task: entry.task,
+							cwd: entry.cwd,
+							model: moved.model,
+							direct: true,
+							q,
+							...(entry.retried === true || moved.retried === true ? { retried: true } : {}),
+						});
+					}
+				}
+				if (kept !== undefined) return undefined;
+				return { status: "terminal", outcome: { status: "completed", result: null } };
+			}, context);
+			if (waits && Object.hasOwn((await runtime.snapshot(WorkerWatch, runtime.conversationId, context))?.items ?? {}, worker)) {
+				const next: State = { phase: "poll", due: 0, seen: turnsOf(status), ...(state.chat === undefined ? {} : { chat: state.chat }) };
+				await runtime.sleepUntil(runtime.now() + Math.min(pollMs, TYPING_MS), next, context);
+			}
+			return;
+		}
+		await runtime.commit(async (tx) => {
+			await finish(tx, runtime, worker);
+			return { status: "terminal", outcome: { status: "completed", result: null } };
+		}, context);
+	}
+
 	return defineTask<Input, State, null>({
 		name: WORKER_TASK,
 		version: 1,
 		initial: () => ({ phase: "poll", due: 0 }),
 		phases: {
+			// The watcher waits in memory between polls and stores its checkpoint when a restart needs the change, or after
+			// STORE_MS. A restart goes on from the stored one: at worst it edits the progress message once too often. The
+			// first poll after a cut-off stores too: that clears the count of cut-offs, which ends the task at a limit.
 			poll: async (task, runtime, context: Context) => {
-				if (client === undefined) {
-					runtime.report(new Error(`worker ${task.input.worker} is no longer watched: the workers plugin is off`));
-					await runtime.commit(async (tx) => {
-						delete (await tx.doc(WorkerWatch, runtime.conversationId)).items[task.input.worker];
-					}, context);
-					return;
-				}
-				let state = task.state.checkpoint;
-				if (state.chat === undefined) {
-					const found: { chat?: NonNullable<State["chat"]> } = {};
-					await runtime.commit(async (tx) => {
-						const info = await tx.doc(ChatInfo, runtime.conversationId);
-						found.chat = { chatId: info.chatId, ...(info.threadId === undefined ? {} : { threadId: info.threadId }) };
-						return undefined;
-					}, context);
-					if (found.chat !== undefined && found.chat.chatId !== 0) state = { ...state, chat: found.chat };
-				}
-				const status = await statusOf(task.input.worker).catch(() => undefined);
-				// Read each poll, so a /verbose change shows from the next poll.
-				const chatSettings = await runtime.snapshot(ChatSettings, runtime.conversationId, context);
-				const view = viewOf(chatSettings);
-				const verbose = view.verbose;
-				const watched = (await runtime.snapshot(WorkerWatch, runtime.conversationId, context))?.items ?? {};
-				const entry = Object.hasOwn(watched, task.input.worker) ? watched[task.input.worker] : undefined;
-				// A worker's turn shows as the silent progress message, in every chat: a native draft cannot be read back,
-				// and most clients and topics do not render it, so it would leave the chat looking dead between polls.
-				if (state.seen !== undefined && entry?.direct === true && status === undefined) {
-					// The phone did not answer: ask again later rather than end or post.
-					await runtime.sleepUntil(runtime.now() + pollMs, state, context);
-					return;
-				}
-				if (state.seen !== undefined && entry?.direct === true && status !== undefined && !isActive(status)) {
-					const settings = await runtime.snapshot(ChatSettings, runtime.conversationId, context);
-					const mine = settings?.direct?.worker === task.input.worker;
-					const lost = mine ? (status.background_lost ?? 0) : 0;
-					if (lost > 0) {
-						// Before the turn count: a restarted phone counts the worker's own turns from zero again.
-						if (state.chat !== undefined) {
-							const { chatId, threadId } = state.chat;
-							try {
-								await deps.port().sendMessage(chatId, lostJobs(lost), threadId === undefined ? {} : { threadId });
-							} catch (error) {
-								deps.log.warn("direct_lost_jobs_failed", { chat: chatId, ...telegramErrorSummary(error) });
-								if (LATER.has(classifyTelegramError(error).kind)) {
-									await runtime.sleepUntil(runtime.now() + pollMs, state, context);
-									return;
-								}
-							}
-						}
-						deps.log.info("direct_lost_jobs", { worker: task.input.worker, jobs: lost });
-						await runtime.commit(async (tx) => {
-							delete (await tx.doc(WorkerWatch, runtime.conversationId)).items[task.input.worker];
-							return { status: "terminal", outcome: { status: "completed", result: null } };
-						}, context);
+				const stored = task.state.checkpoint;
+				const cutOff = (task.restarts ?? 0) > 0;
+				const began = runtime.now();
+				let state = stored;
+				for (;;) {
+					const next = await pollOnce(task.input.worker, state, runtime, context);
+					if (next === undefined) return;
+					if (cutOff || mustStore(stored, next.state) || runtime.now() + next.wait - began >= STORE_MS) {
+						await runtime.sleepUntil(runtime.now() + next.wait, next.state, context);
 						return;
 					}
-					const left = mine && (status?.background ?? 0) > 0;
-					if (turnsOf(status) === state.seen) {
-						if (left) {
-							// The worker still waits for its background jobs: keep "typing" up, so the chat shows it is busy.
-							state = await showTyping(state, runtime.now());
-							await runtime.sleepUntil(runtime.now() + Math.min(pollMs, TYPING_MS), state, context);
-							return;
-						}
-						// The jobs ended without a new turn, or the topic moved on: nothing more comes.
-						await runtime.commit(async (tx) => {
-							delete (await tx.doc(WorkerWatch, runtime.conversationId)).items[task.input.worker];
-							return { status: "terminal", outcome: { status: "completed", result: null } };
-						}, context);
-						return;
-					}
+					state = next.state;
+					await pause(runtime, next.wait);
 				}
-				if (status !== undefined && isActive(status)) {
-					// "typing" while any worker runs, direct or started by the bot, so the topic looks busy until the answer.
-					state = entry?.direct === true ? await showDirect(state, runtime) : await showTyping(state, runtime.now());
-					const before = state.message;
-					state = await showProgress(state, task.input.worker, status, runtime.now(), false, verbose, entry?.direct === true);
-					// A new message clears "typing" in Telegram: show it again at once.
-					if (state.message !== before) state = await showTyping({ ...state, typed: undefined }, runtime.now());
-					// The Telegram app hides "typing" about 6 s after the last one, and a poll itself takes some seconds: a
-					// worker with a chat is polled every DIRECT_POLL_MS, so "typing" (sent at most every TYPING_MS) never lapses.
-					const fast = state.chat === undefined && entry?.direct !== true ? pollMs : DIRECT_POLL_MS;
-					const pace = Math.min(pollMs, fast);
-					await runtime.sleepUntil(runtime.now() + pace, state, context);
-					return;
-				}
-				if (status !== undefined) await showProgress(state, task.input.worker, status, runtime.now(), true, verbose);
-				if (entry?.direct === true) {
-					// A crash between the post and the commit posts the answer again on the rerun: twice, never lost.
-					const chatCost = chatSettings?.directCost ?? 0;
-					const { moved, answer, lines, sent, cost, late } = await postDirect(
-						state,
-						runtime,
-						task.input.worker,
-						entry,
-						status,
-						view,
-						chatCost,
-					);
-					if (answer !== undefined || moved !== undefined) await tidyUp(state, view, answer !== undefined);
-					const session = typeof status?.session === "string" ? status.session : undefined;
-					const app = moved === undefined ? await toApp(state, runtime, task.input.worker, status, context) : undefined;
-					// Background jobs that will wake the worker: keep watching for the answer they bring. Also when they
-					// are lost already: the next poll says so.
-					const jobs = (status?.background ?? 0) + (status?.background_lost ?? 0);
-					const waits = moved === undefined && app === undefined && jobs > 0;
-					// An entry from before `q` was kept has the cut task only.
-					const q = entry.q ?? withoutCarry(entry.task);
-					await runtime.commit(async (tx) => {
-						const items = (await tx.doc(WorkerWatch, runtime.conversationId)).items;
-						const kept = waits ? items[task.input.worker] : undefined;
-						if (kept !== undefined) {
-							kept.task = BACKGROUND_TASK;
-							delete kept.q;
-							delete kept.back; // told with this answer: a wake turn is no return
-							kept.started = Date.now();
-						}
-						else delete items[task.input.worker];
-						const settings = await tx.doc(ChatSettings, runtime.conversationId);
-						// A priced turn was paid also when the topic has moved on since.
-						if (cost !== undefined && cost > 0) settings.directCost = (settings.directCost ?? 0) + cost;
-						if (late !== undefined && state.chat !== undefined)
-							await tx.createTask(
-								runtime.registry.task(DIRECT_PRICE_TASK) as unknown as DirectPriceTask,
-								{
-									id: `${task.input.worker}-${late.last.id}`,
-									worker: task.input.worker,
-									chatId: state.chat.chatId,
-									...late,
-									due: priceDue(runtime.now()),
-								},
-								{ ownership: { kind: "conversation" }, background: true, conversationId: runtime.conversationId },
-							);
-						// Every answered turn is kept whole, also when the topic has moved on since: it was said.
-						if (answer !== undefined && trouble(status?.status) === undefined) {
-							const model = status?.model ?? entry.model;
-							const account = model.split("/", 1)[0];
-							const used = status?.usage?.used;
-							const turnId = await recordTurn(tx, runtime.conversationId, {
-								at: runtime.now(),
-								started: entry.started,
-								q,
-								a: answer,
-								model,
-								...(account !== undefined && isClaude(model) ? { account } : {}),
-								...(typeof status?.effort === "string" ? { effort: status.effort } : {}),
-								...(session === undefined ? {} : { session }),
-								worker: task.input.worker,
-								...(typeof used === "number" ? { context: used } : {}),
-								...(lines === undefined || lines.length === 0 ? {} : { tools: toolLines(lines) }),
-								source: "live",
-							});
-							// `/share` and the ✍️ reaction find the answer's text by any of its messages.
-							if (sent !== undefined && sent.length > 0)
-								rememberAnswer(await tx.doc(AnswerMessages, runtime.conversationId), sent, turnId);
-							if (deps.memory !== undefined)
-								await queueMemory(tx, deps.memory, runtime.conversationId, runtime.now(), { q, a: answer });
-						}
-						// Only while the topic still talks to this worker: /new or a new /direct choice has moved on.
-						if (settings.direct?.worker === task.input.worker) {
-							// The topic's own session (Claude's, or Codex's pi session) stays while a stand-in answers.
-							const own = isOwn(settings.direct.model, status?.model ?? entry.model);
-							if (session !== undefined && own) settings.direct.session = session;
-							// The idle reset reads these when the phone no longer knows the worker.
-							settings.direct.lastTurnAt = Date.now();
-							const used = status?.usage?.used;
-							if (typeof used === "number") {
-								if (compacted(settings.direct.context, used)) settings.direct.notes = true;
-								settings.direct.context = used;
-							}
-							else delete settings.direct.context;
-							// The phone may have moved the worker to the other account.
-							const account = status?.model?.split("/", 1)[0];
-							if (account !== undefined && CLAUDE_ACCOUNTS.has(account) && isClaude(settings.direct.model))
-								settings.direct.account = account;
-							// The bot's model reads these turns after /direct off.
-							if (answer !== undefined && trouble(status?.status) === undefined) {
-								appendTurn(settings.direct, q, answer);
-								if (!own && settings.direct.fallback !== undefined) settings.direct.fallback.turns++;
-							}
-							if (app !== undefined) {
-								delete settings.direct.worker;
-								settings.direct.session = app.session;
-								settings.direct.account = "claude2";
-								settings.direct.app = true;
-								if (app.url !== undefined) settings.direct.appUrl = app.url;
-							}
-							if (moved !== undefined) {
-								settings.direct.worker = moved.id;
-								if (isOwn(settings.direct.model, moved.model)) {
-									if (isClaude(moved.model)) settings.direct.account = moved.model.split("/", 1)[0] ?? "claude";
-								} else {
-									settings.direct.fallback = { model: moved.model, turns: settings.direct.fallback?.turns ?? 0 };
-									// Claude's context compared with the stand-in's would look like a compaction (see direct.ts).
-									delete settings.direct.context;
-								}
-								await watchIn(tx, runtime.registry, runtime.conversationId, {
-									worker: moved.id,
-									task: entry.task,
-									cwd: entry.cwd,
-									model: moved.model,
-									direct: true,
-									q,
-									...(entry.retried === true || moved.retried === true ? { retried: true } : {}),
-								});
-							}
-						}
-						if (kept !== undefined) return undefined;
-						return { status: "terminal", outcome: { status: "completed", result: null } };
-					}, context);
-					if (waits && Object.hasOwn((await runtime.snapshot(WorkerWatch, runtime.conversationId, context))?.items ?? {}, task.input.worker)) {
-						const next: State = { phase: "poll", due: 0, seen: turnsOf(status), ...(state.chat === undefined ? {} : { chat: state.chat }) };
-						await runtime.sleepUntil(runtime.now() + Math.min(pollMs, TYPING_MS), next, context);
-					}
-					return;
-				}
-				await runtime.commit(async (tx) => {
-					await finish(tx, runtime, task.input.worker);
-					return { status: "terminal", outcome: { status: "completed", result: null } };
-				}, context);
 			},
 		},
 		abort: async (task, runtime, context) => {

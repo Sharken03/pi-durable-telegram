@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, test } from "node:test";
 import type { ConversationId } from "@earendil-works/pi-durable";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
@@ -345,6 +347,78 @@ test("T-worker-progress: one progress message per worker, edited to its end stat
 	);
 	assert.equal(fake.calls.find((call) => call.name === "worker_progress")?.args.lines, 100, "on asks for 100 lines");
 	assert.match(seen.find((text) => text.startsWith("[worker")) ?? "", /^\[worker w1 done, 12s/, "an idle live worker wakes the chat as done");
+});
+
+test("T-worker-store: polls wait in memory and store next to nothing; a restart goes on with the same message", async () => {
+	let polls = 0;
+	let done = false;
+	const fake = await fakeHomeAgent({
+		answers: {
+			agent_status: (args) => {
+				if (args.worker_id === undefined) return { running: 0, max: 2, workers: [] };
+				polls++;
+				return live(done ? "idle" : "running");
+			},
+			worker_progress: () => ({ ...live("running"), progress: ["bash: npm test"], truncated: false }),
+		},
+	});
+	cleanups.push(() => fake.close());
+	const { dir, cleanup } = await tempDir();
+	cleanups.push(cleanup);
+	const port = new FakeTelegram();
+	const faux = newFaux();
+	faux.setResponses(
+		Array.from({ length: 20 }, () => (context: { messages: readonly Message[] }) => {
+			if (lastUserText(context.messages).startsWith("[worker")) return fauxAssistantMessage("Got it.");
+			if (context.messages.at(-1)?.role === "toolResult") return fauxAssistantMessage("Started w1.");
+			return fauxAssistantMessage([fauxToolCall("start_worker", { task: "read README", cwd: "/work/hub" }, { id: "c1" })], { stopReason: "toolUse" });
+		}),
+	);
+	const start = () =>
+		startTestAgent({
+			dir,
+			faux,
+			port,
+			config: { PI_PLUGINS: "workers" },
+			deps: { pluginEnv: { PI_WORKERS_URL: fake.url, PI_WORKERS_TOKEN: "test-token", PI_WORKERS_POLL_MS: "100" } },
+		});
+	const commits = () => {
+		const db = new DatabaseSync(join(dir, "data", "durable.sqlite"), { readOnly: true });
+		try {
+			return (db.prepare("select next_seq n from durable_metadata").get() as { n: number }).n;
+		} finally {
+			db.close();
+		}
+	};
+	const progress = () => port.created(CHAT).filter((message) => message.text.includes("w1 ·"));
+	const first = await start();
+	let open = true;
+	const stop = async () => {
+		if (open) await first.close();
+		open = false;
+	};
+	cleanups.push(stop);
+	await first.agent.channel.handleUpdate(textUpdate(CHAT, 1, "start a worker in hub"));
+	await waitFor(() => progress().length === 1 && port.textsIn(CHAT).includes("Started w1."), { what: "the progress message" });
+	// The message id and the delivered answer are stored by then: what follows is polling only.
+	const settled = polls + 10;
+	await waitFor(() => polls >= settled, { what: "ten polls" });
+	const before = commits();
+	const from = polls;
+	await waitFor(() => polls >= from + 20, { what: "twenty more polls" });
+	const stored = commits() - before;
+	assert.ok(stored <= 2, `20 polls stored ${stored} commits`);
+	await stop();
+
+	const restarted = polls;
+	const second = await start();
+	cleanups.push(() => second.close());
+	await waitFor(() => polls > restarted + 2, { what: "the watch goes on after a restart" });
+	done = true;
+	await waitFor(() => port.textsIn(CHAT).includes("Got it."), { what: "the worker's result" });
+	assert.equal(progress().length, 1, "the restarted watch edits the same message");
+	assert.match(progress()[0]?.text ?? "", /done<\/b>$/);
+	assert.equal(second.fatal.length, 0);
 });
 
 test("T-worker-progress-old-phone: a phone without worker_progress shows the head line only and still posts the result", async () => {
