@@ -1,6 +1,6 @@
 # Plan: recall that fits the user's message (ideas from mem0)
 
-Status 19/12-2026. Step 3 (the eval) is done as a test beside the bot; nothing in the bot is built. Source: the mem0 study in topic 12430 (turn of 19/12).
+Status 20/12-2026. Steps 1-3 are built and live. Step 4 became "all facts in the seed file" (see "Step 4 measured"). Source: the mem0 study in topic 12430 (turn of 19/12).
 
 ## Goal
 1. **Recall:** a new session gets the memory items and old turns that match the user's message, not only the
@@ -87,6 +87,22 @@ same words, other words, short and vague messages in the user's style.
 - Test with 213 questions (150 written by Astra, 33 real queries): top 5 of BM25 115, of the fusion 163;
   paraphrases 3/50 against 22/50 in top 1. Details: chats/telegram-main/recall-eval/README.md.
 - On the host: load 1.5-3.7 s, 132-183 MB, query 0.13 s, about 20 turns a minute at nice 10.
+
+### Step 4 measured: facts by message are not worth it (20/12-2026)
+172 real session starts with left-out facts (memory as it was then); Astra graded the 2974 left-out facts without
+seeing any ranking. 28 starts needed at least one left-out fact, 73 facts in all.
+
+| Extra facts shown | Needed found | Characters |
+|---|---:|---:|
+| Newest 1500 characters | 33/73 | 1284 |
+| Best by message (e5 + BM25), 1500 | 42/73 | 1286 |
+| All | 73/73 | 2974 |
+
+- Choice: show all. The left-out facts go to the top of the seed file; the memory in front of the message is unchanged.
+  Cost on the 9 topics with left-out facts: 1500 tokens more per new session on average, 300 to 3700.
+- Older turns by message: not built. Of 246 new sessions 32 ran `pd search` and 4 opened an older turn, too few to measure.
+- Limits: one model graded, and it saw the answer that was given; one case holds 17 of the 73 facts.
+- Data and scripts: `chats/telegram-main/recall-eval/facts/`.
 
 ## Not taken over from mem0
 - **mem0 itself:** Python 3.10-3.12, Qdrant, spaCy and an OpenAI LLM by default. Too heavy for pi-ork.
