@@ -569,9 +569,13 @@ export const MEMORY_GUIDE =
 /**
  * The items by kind, with dates, source turns and a decision's reason; undefined when there are none. `guide` puts
  * MEMORY_GUIDE first, for a model; /notes shows the items without it. `facts` caps the facts' characters: the
- * low-priority facts go first, then the oldest; high-priority facts always stay, and a line counts the facts left out.
+ * low-priority facts go first, then the oldest; high-priority facts always stay, and a line counts the facts left out
+ * and says with `where` how the reader finds them.
  */
-export function memoryLines(doc: MemoryDoc | undefined, options: { guide?: boolean; facts?: number } = {}): string | undefined {
+export function memoryLines(
+	doc: MemoryDoc | undefined,
+	options: { guide?: boolean; facts?: number; where?: string } = {},
+): string | undefined {
 	if (doc === undefined || doc.items.length === 0) return undefined;
 	const left = options.facts === undefined ? new Set<MemoryItem>() : factsLeftOut(doc.items, options.facts);
 	const lines: string[] = options.guide === true ? [MEMORY_GUIDE] : [];
@@ -581,16 +585,26 @@ export function memoryLines(doc: MemoryDoc | undefined, options: { guide?: boole
 		if (lines.length > 0) lines.push("");
 		lines.push(`${TITLES[kind]}:`);
 		if (kind === "fact" && left.size > 0)
-			lines.push(`(${left.size} facts are left out here, the least important and the oldest; \`pd search\` finds them in the turns.)`);
-		for (const item of items) {
-			const source = item.source !== undefined && item.source > 0 ? `, #${item.source}` : "";
-			const why = item.why === undefined ? "" : ` Why: ${item.why}`;
 			lines.push(
-				kind === "rule" ? `- "${item.text}" (${item.date}${source})` : `- ${item.text}${why} (${item.date}${source})`,
+				`(${left.size} facts are left out here, the least important and the oldest; ` +
+					`${options.where ?? "`pd search` finds them in the turns"}.)`,
 			);
-		}
+		lines.push(...items.map(itemLine));
 	}
 	return lines.join("\n");
+}
+
+/** The facts that `memoryLines` leaves out at `max` characters, in the memory's order; undefined when it shows them all. */
+export function leftOutFactLines(doc: MemoryDoc | undefined, max: number): string | undefined {
+	if (doc === undefined) return undefined;
+	const left = factsLeftOut(doc.items, max);
+	return left.size === 0 ? undefined : doc.items.filter((item) => left.has(item)).map(itemLine).join("\n");
+}
+
+function itemLine(item: MemoryItem): string {
+	const source = item.source !== undefined && item.source > 0 ? `, #${item.source}` : "";
+	const why = item.why === undefined ? "" : ` Why: ${item.why}`;
+	return item.kind === "rule" ? `- "${item.text}" (${item.date}${source})` : `- ${item.text}${why} (${item.date}${source})`;
 }
 
 /** The facts that do not fit in `max` characters: the low-priority ones first, then the normal ones, oldest first. */

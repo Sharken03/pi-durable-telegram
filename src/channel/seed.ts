@@ -4,7 +4,7 @@ import type { Cursor, EntryQuery, EntryRecord, Page } from "@earendil-works/pi-d
 import type { WorkerClient } from "../plugins/workers/rpc.ts";
 import { codePointCut, tail as endOf } from "../format/escape.ts";
 import { errorSummary, type Logger } from "../runtime/log.ts";
-import { chapterLines, type MemoryDoc, memoryLines } from "./memory.ts";
+import { chapterLines, leftOutFactLines, type MemoryDoc, memoryLines } from "./memory.ts";
 import { type TurnData, TurnEntry } from "./turns.ts";
 
 /**
@@ -50,8 +50,9 @@ const TURN_CHARS = 8_000;
 /** The memory in front of the message when it fits; the phone's limit leaves the rest for the user's message. */
 const INLINE_CHARS = 16_000;
 /**
- * The facts' characters in the seed: the newest and the important ones. Facts are most of a full memory (7-11k of
- * 12k characters on 13/12), and the older ones are mostly history that `pd search` finds in the turns.
+ * The facts' characters in front of the message: the newest and the important ones. The seed file holds the others.
+ * Measured 20/12 on 172 new sessions: the first answer needed one of those others in 28 of them, and they cost about
+ * 1,500 tokens. The best choice of facts by the user's message, at half the characters, kept only 42 of 73 needed ones.
  */
 export const SEED_FACT_CHARS = 4_000;
 /**
@@ -81,7 +82,7 @@ export const STAND_IN =
 	"session stays on the phone and goes on when an account has room again. Work on the phone with your own tools.";
 
 export type Seed = {
-	/** The file: the newest turns, oldest first, and the memory when it does not fit inline. */
+	/** The file: the facts left out of `inline`, or the whole memory when it does not fit there; then the newest turns, oldest first. */
 	file: string;
 	/** The memory and the newest chapters, when they fit in front of the message. */
 	inline?: string;
@@ -250,27 +251,39 @@ export function toolSummary(lines: readonly string[]): string {
 
 /**
  * The seed from the topic's memory and newest turns; undefined when the topic has neither. The memory goes in front
- * of the message when it fits in INLINE_CHARS and `room` (what the message leaves of the phone's limit), else at the
- * top of the file.
+ * of the message when it fits in INLINE_CHARS and `room` (what the message leaves of the phone's limit), and the file
+ * starts with the facts it leaves out; else the whole memory is at the top of the file.
  */
 export function buildSeed(
 	memory: { doc?: MemoryDoc | undefined; fallback?: string | undefined },
 	turns: readonly { id: number; turn: TurnData }[],
 	room = INLINE_CHARS,
 ): Seed | undefined {
-	const items = memoryLines(memory.doc, { guide: true, facts: SEED_FACT_CHARS }) ?? memory.fallback;
 	// A chapter that starts after the oldest whole answer only retells turns the file has word for word; older chapters
 	// cover the turns whose answers the file cuts.
 	const whole = newestFirst(turns).slice(0, FULL_TOOLS);
 	const wholeFrom = whole.length === 0 ? undefined : Math.min(...whole.map(({ turn }) => turn.at));
 	const chapters = chapterLines(memory.doc, CHAPTERS, wholeFrom);
-	const parts = [
-		...(items === undefined ? [] : ["Memory:", items]),
-		...(chapters === undefined ? [] : ["", "Recent chapters, oldest first (UTC):", chapters]),
-	];
-	const known = parts.length === 0 ? undefined : parts.join("\n");
-	if (known === undefined && turns.length === 0) return undefined;
-	const inline = known !== undefined && known.length <= Math.min(INLINE_CHARS, room) ? known : undefined;
+	const knownWith = (items: string | undefined) => {
+		const parts = [
+			...(items === undefined ? [] : ["Memory:", items]),
+			...(chapters === undefined ? [] : ["", "Recent chapters, oldest first (UTC):", chapters]),
+		];
+		return parts.length === 0 ? undefined : parts.join("\n");
+	};
+	const short = knownWith(
+		memoryLines(memory.doc, { guide: true, facts: SEED_FACT_CHARS, where: "they are at the top of the seed file" }) ??
+			memory.fallback,
+	);
+	if (short === undefined && turns.length === 0) return undefined;
+	const inline = short !== undefined && short.length <= Math.min(INLINE_CHARS, room) ? short : undefined;
+	const older = leftOutFactLines(memory.doc, SEED_FACT_CHARS);
+	const top =
+		inline === undefined
+			? knownWith(memoryLines(memory.doc, { guide: true }) ?? memory.fallback)
+			: older === undefined
+				? undefined
+				: `# Older facts from the topic's memory\n${older}`;
 	// Each turn's place among the kept turns: by id, the newest first, as newestTurns read them.
 	const talkOf = (kept: typeof turns) => {
 		const places = new Map(newestFirst(kept).map(({ id }, place) => [id, place]));
@@ -278,7 +291,7 @@ export function buildSeed(
 	};
 	const fileOf = (from: number) =>
 		[
-			...(known !== undefined && inline === undefined ? [known, ""] : []),
+			...(top === undefined ? [] : [top, ""]),
 			...(from >= turns.length
 				? []
 				: [
@@ -319,7 +332,9 @@ export function withSeed(seed: Seed, why: string, path: string | undefined, topi
 					`Before you answer, read ${path} with your Read tool: ` +
 						(seed.turns > 0
 							? `the topic's last ${seed.turns} turns${seed.from === undefined ? "" : ` (since ${minuteOf(seed.from)} UTC)`}, the newest ${Math.min(seed.turns, FULL_TOOLS)} word for word, with the tools each turn used, so you know what was read and done.`
-							: "the topic's memory.") +
+							: seed.inline === undefined
+								? "the topic's memory."
+								: "older facts from the topic's memory.") +
 						(seed.inline === undefined && seed.turns > 0 ? " The topic's memory is at its top." : ""),
 				];
 	return [

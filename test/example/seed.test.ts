@@ -127,6 +127,25 @@ test("buildSeed: memory inline when it fits, else at the top of the file; tokens
 	assert.match(block, /read that project's AGENTS\.md and CLAUDE\.md and follow them/);
 });
 
+test("buildSeed: facts left out in front of the message are at the top of the file, each once", () => {
+	const facts = Array.from({ length: 6 }, (_, i) => ({ id: i + 1, kind: "fact" as const, text: `${i}`.repeat(1_000), date: "2026-12-04", source: 10 + i }));
+	const doc: MemoryDoc = { items: facts, nextId: 7, removed: [], chapters: [], cursor: 1 };
+	const turns = [{ id: 20, turn: { at: DAY, q: "q", a: "a", model: "m" } }];
+	const seed = buildSeed({ doc }, turns);
+	assert.match(seed?.inline ?? "", /\(2 facts are left out here, .*; they are at the top of the seed file\.\)\n- 2{1000} /);
+	assert.match(seed?.file ?? "", /^# Older facts from the topic's memory\n- 0{1000} \(2026-12-04, #10\)\n- 1{1000} \(2026-12-04, #11\)\n\n# The topic's last 1 turns/);
+	assert.doesNotMatch(seed?.file ?? "", /2{1000}/);
+	// No room in front of the message: the file has the whole memory, with no fact left out.
+	const full = buildSeed({ doc }, turns, 1_000);
+	assert.equal(full?.inline, undefined);
+	assert.match(full?.file ?? "", /^Memory:\n[^]*- 0{1000} [^]*- 5{1000} /);
+	assert.doesNotMatch(full?.file ?? "", /left out|Older facts/);
+	const few = buildSeed({ doc: { ...doc, items: facts.slice(0, 2) } }, turns);
+	assert.doesNotMatch(`${few?.inline}${few?.file}`, /left out|Older facts/);
+	const alone = buildSeed({ doc }, []);
+	assert.match(withSeed(alone ?? { file: "", turns: 0, tokens: 0 }, "", "/p/3.md", 3, "hej"), /read \/p\/3\.md with your Read tool: older facts from the topic's memory\./);
+});
+
 test("buildSeed: each tool call for the newest three turns, one line for the older ones", () => {
 	const turns = [1, 2, 3, 4].map((id) => ({ id, turn: { at: DAY + id, q: "q", a: "a", model: "m", tools: ["Edit: a.ts", "Bash: ls"] } }));
 	const file = buildSeed({}, turns)?.file ?? "";
