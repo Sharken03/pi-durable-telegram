@@ -14,7 +14,7 @@ Two jobs in one process, so the model is in RAM once:
 
 The vectors of another MODEL_ID (other model files or text rules) are deleted at start and made again.
 The process stops itself above EMBED_MAX_RSS_MB (the user service has no memory cgroup); systemd starts it again.
-Settings: EMBED_THREADS (2), EMBED_MAX_RSS_MB (320), EMBED_POLL_S (20), EMBED_SWEEP_EVERY (30 polls).
+Settings: EMBED_THREADS (2), EMBED_MAX_RSS_MB (320), EMBED_POLL_S (20).
 """
 import base64
 import hashlib
@@ -158,73 +158,93 @@ def turn_fields(record):
 
 
 class Indexer(threading.Thread):
-    """Embeds the turns that have no vector yet, newest first, at most BATCH per poll, and commits each one."""
+    """Embeds the turns that have no vector yet, newest first, at most BATCH per poll.
+
+    The host runs from an SD card. One commit per batch writes a third of what a commit per turn does, and only the
+    first poll reads the whole history; a stop in the middle of a batch makes at most BATCH vectors again.
+    """
 
     BATCH = 20
+    TRIES = 3  # a turn that fails this often is skipped until the next start
+    LOOKBACK = 1000  # entry ids read again at each poll: they find a record that was committed after a higher id
 
-    def __init__(self, model, data_dir, vectors, poll_s, sweep_every, max_rss):
+    def __init__(self, model, data_dir, vectors, poll_s, max_rss):
         super().__init__(daemon=True)
-        self.model, self.vectors, self.poll_s, self.sweep_every, self.max_rss = model, vectors, poll_s, sweep_every, max_rss
+        self.model, self.vectors, self.poll_s, self.max_rss = model, vectors, poll_s, max_rss
         self.source_path = os.path.join(data_dir, "durable.sqlite")
-        self.cursor = 0  # the last entry id read; a full read every sweep_every polls finds late commits
+        self.cursor = 0  # the highest turn id read
         self.pending = {}  # entry id -> conversation id, not embedded yet
+        self.failed = {}  # entry id -> failed tries
+        self.skipped = set()  # ids that get no vector in this process
 
     def source(self):
         return sqlite3.connect(f"file:{self.source_path}?mode=ro", uri=True, timeout=10)
 
-    def read(self, full):
+    def read(self):
+        after = max(0, self.cursor - self.LOOKBACK)
         source = self.source()
         try:
-            rows = source.execute(TURNS, (0 if full else self.cursor,)).fetchall()
+            rows = source.execute(TURNS, (after,)).fetchall()
         finally:
             source.close()
+        have = {r[0] for r in self.vectors.execute("select entry_id from vec where entry_id > ?", (after,))}
+        for entry_id, conversation_id in rows:
+            if entry_id not in have and entry_id not in self.skipped:
+                self.pending[entry_id] = conversation_id
         if rows:
             self.cursor = max(self.cursor, rows[-1][0])
-        have = {r[0] for r in self.vectors.execute("select entry_id from vec")}
-        for entry_id, conversation_id in rows:
-            if entry_id not in have:
-                self.pending[entry_id] = conversation_id
 
     def step(self):
-        done = 0
         batch = sorted(self.pending, reverse=True)[: self.BATCH]
         if not batch:
-            return done
+            return 0
         source = self.source()
         try:
             marks = ",".join("?" * len(batch))
             records = dict(source.execute(f"select id, record from entries where id in ({marks})", batch).fetchall())
         finally:
             source.close()
+        made, retry, over = [], set(), False
         for entry_id in batch:
-            conversation_id = self.pending.pop(entry_id)
-            fields = turn_fields(records[entry_id]) if entry_id in records else None
-            if fields is None:
-                continue
-            q, a, ts = fields
-            v = self.model.turn(q, a)
-            with self.vectors:
-                self.vectors.execute(
-                    "insert or replace into vec(entry_id, conversation_id, ts, v) values (?, ?, ?, ?)",
-                    (entry_id, conversation_id, ts, v.tobytes()),
-                )
-            done += 1
-            if rss_mb() > self.max_rss:
-                log("RSS", rss_mb(), "MB is over", self.max_rss, "MB: stopping")
-                os._exit(3)
-        return done
+            try:
+                fields = turn_fields(records[entry_id]) if entry_id in records else None
+                if fields is not None:
+                    q, a, ts = fields
+                    made.append((entry_id, self.pending[entry_id], ts, self.model.turn(q, a).tobytes()))
+            except Exception as error:
+                self.failed[entry_id] = self.failed.get(entry_id, 0) + 1
+                log("turn", entry_id, "failed, try", self.failed[entry_id], "of", self.TRIES, repr(error)[:200])
+                if self.failed[entry_id] < self.TRIES:
+                    retry.add(entry_id)
+            over = rss_mb() > self.max_rss
+            if over:
+                break
+        # ascending ids fill the pages of the table; the turns stay pending when the commit fails
+        with self.vectors:
+            self.vectors.executemany(
+                "insert or replace into vec(entry_id, conversation_id, ts, v) values (?, ?, ?, ?)", sorted(made)
+            )
+        if over:
+            log("RSS", rss_mb(), "MB is over", self.max_rss, "MB: stopping")
+            os._exit(3)
+        self.skipped.update(set(batch) - {row[0] for row in made} - retry)
+        for entry_id in set(batch) - retry:
+            del self.pending[entry_id]
+        if retry:  # a lack of memory can pass: wait a full poll before the next try
+            time.sleep(self.poll_s)
+        return len(made)
 
     def run(self):
-        polls = 0
         while True:
             try:
-                self.read(full=polls % self.sweep_every == 0)
+                self.read()
                 done = self.step()
                 if done:
                     log("embedded", done, "turns,", len(self.pending), "left; RSS", rss_mb(), "MB")
             except Exception as error:  # a locked or missing database waits for the next poll
                 log("indexer:", repr(error)[:300])
-            polls += 1
+                time.sleep(self.poll_s)
+                continue
             # a backlog goes on at once; an empty queue waits for the next poll
             time.sleep(1 if self.pending else self.poll_s)
 
@@ -271,7 +291,6 @@ def main():
         data_dir,
         vectors,
         float(env.get("EMBED_POLL_S", "20")),
-        max(1, int(env.get("EMBED_SWEEP_EVERY", "30"))),
         int(env.get("EMBED_MAX_RSS_MB", "320")),
     ).start()
     serve(model, os.path.join(data_dir, "embed.sock")).serve_forever()
