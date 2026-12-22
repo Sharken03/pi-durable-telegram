@@ -1,9 +1,9 @@
 import { readdir, readFile, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
-import { type ConversationId, defineDoc, type Harness } from "@earendil-works/pi-durable";
+import { type ConversationId, defineDoc, type EntryId, type Harness } from "@earendil-works/pi-durable";
 import { errorSummary, type Logger } from "../runtime/log.ts";
-import { type MemoryTask, queueMemory } from "./memory.ts";
+import { Memory, type MemoryTask, queueMemory, rereadMemory } from "./memory.ts";
 import { recordTurn, type TurnData, toolLines } from "./turns.ts";
 
 /** The import directory, in the bot's data directory: one `<name>.json` per topic. */
@@ -28,6 +28,8 @@ type ImportFile = { conversation: number; turns: TurnData[] };
  * into the topic's conversation as `tg.turn` entries in one commit with the count of turns done, so a restart goes on
  * where it stopped and adds no turn twice. The file is deleted when all its turns are in. Errors are logged; the file
  * stays for the next start. The topic's memory reads the turns once the import has been quiet for its wait.
+ * A file `{ conversation, reread: <turn id> }` holds no turns: the topic's memory goes back to its state when that turn
+ * was stored and reads the turns from there again.
  */
 export async function importTurns(
 	harness: Harness,
@@ -41,7 +43,22 @@ export async function importTurns(
 	for (const name of names.filter((each) => each.endsWith(".json")).sort()) {
 		const path = join(dir, name);
 		try {
-			const file = parseTurns(await readFile(path, "utf8"));
+			const text = await readFile(path, "utf8");
+			const again = parseReread(text);
+			if (again !== undefined) {
+				if (memory === undefined) continue;
+				const id = again.conversation as ConversationId;
+				const before = await harness.snapshotAsOf(Memory, id, again.reread as EntryId, context);
+				if (before === undefined || before.cursor >= again.reread) {
+					log.warn("memory_reread_failed", { file: name, error: "no memory from before that turn" });
+					continue;
+				}
+				await harness.commit((tx) => rereadMemory(tx, memory, id, before, Date.now()), context);
+				await unlink(path);
+				log.info("memory_reread", { conversation: id, turn: again.reread, cursor: before.cursor });
+				continue;
+			}
+			const file = parseTurns(text);
 			if (file === undefined) {
 				log.warn("turns_import_failed", { file: name, error: "not { conversation, turns: [{ at, q, a, model }] }" });
 				continue;
@@ -67,6 +84,13 @@ export async function importTurns(
 			log.warn("turns_import_failed", { file: name, error: errorSummary(error) });
 		}
 	}
+}
+
+/** The topic and the turn of a reread file; undefined for a file with turns. */
+function parseReread(text: string): { conversation: number; reread: number } | undefined {
+	const raw = JSON.parse(text) as { conversation?: unknown; reread?: unknown };
+	if (!Number.isInteger(raw.conversation) || !Number.isInteger(raw.reread)) return undefined;
+	return { conversation: raw.conversation as number, reread: raw.reread as number };
 }
 
 /** The file's valid turns, with the fields the bot keeps; undefined when it is not an import file. */
