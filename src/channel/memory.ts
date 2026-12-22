@@ -154,6 +154,8 @@ export type MemoryChange = {
 	drop?: MemoryDrop[];
 	chapter?: { title: string; text: string };
 };
+/** Why an update gave no change; `wait`: the batch is not the cause, so it is never skipped for it. */
+type Failure = { error: string; wait: boolean };
 type Deps = { models: Models | undefined; model: ModelRef; log: Logger };
 /** A turn the update reads: its entry id and its data. */
 export type ReadTurn = { id: number; turn: TurnData };
@@ -183,8 +185,9 @@ export async function queueMemory(
  * The memory task, one per topic. It first takes the old notebook's items over, once. It sleeps until the topic has
  * been quiet for QUIET_MS, then reads the `tg.turn` entries after its cursor, one working period at a time, and lets
  * the bot's model turn them into changes. The cursor moves in the same commit as the change, so a crash reads no turn
- * twice and skips none. A failed update tries again after RETRY_MS; after MAX_FAILURES the batch is skipped, so one
- * bad batch does not stop the memory.
+ * twice and skips none. A failed update tries again after RETRY_MS. When the model could not be asked (no credits, a
+ * timeout, the provider is down), the batch waits as long as that takes; when the model gave a bad answer or the
+ * provider refused the batch, it is skipped after MAX_FAILURES, so one bad batch does not stop the memory.
  */
 export function createMemoryTask(deps: Deps) {
 	return defineTask<Input, State, null>({
@@ -289,9 +292,9 @@ export function memoryInput(doc: MemoryDoc, turns: readonly ReadTurn[]): object 
 	};
 }
 
-async function update(deps: Deps, doc: MemoryDoc, turns: readonly ReadTurn[], runtime: Runtime): Promise<MemoryChange | string> {
+async function update(deps: Deps, doc: MemoryDoc, turns: readonly ReadTurn[], runtime: Runtime): Promise<MemoryChange | Failure> {
 	const model = deps.models?.getModel(deps.model.provider, deps.model.modelId);
-	if (deps.models === undefined || model === undefined) return "no model";
+	if (deps.models === undefined || model === undefined) return { error: "no model", wait: true };
 	const input = memoryInput(doc, turns);
 	try {
 		const answer = await deps.models.completeSimple(
@@ -303,11 +306,12 @@ async function update(deps: Deps, doc: MemoryDoc, turns: readonly ReadTurn[], ru
 			{ maxTokens: MAX_OUTPUT_TOKENS, timeoutMs: TIMEOUT_MS, signal: runtime.signal },
 		);
 		if (answer.stopReason === "error" || answer.stopReason === "aborted")
-			return answer.errorMessage ?? `the request ended with ${answer.stopReason}`;
-		if (answer.stopReason === "length") return `the answer was cut at ${answer.usage.output} output tokens`;
+			return requestFailure(answer.errorMessage ?? `the request ended with ${answer.stopReason}`);
+		if (answer.stopReason === "length")
+			return { error: `the answer was cut at ${answer.usage.output} output tokens`, wait: false };
 		const text = answer.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("");
 		const change = parseMemoryChange(text);
-		if (change === undefined) return `the answer was not a memory change: ${text.slice(0, 120)}`;
+		if (change === undefined) return { error: `the answer was not a memory change: ${text.slice(0, 120)}`, wait: false };
 		deps.log.info("memory_model", {
 			conversation: runtime.conversationId,
 			turns: turns.length,
@@ -317,8 +321,13 @@ async function update(deps: Deps, doc: MemoryDoc, turns: readonly ReadTurn[], ru
 		});
 		return change;
 	} catch (error) {
-		return errorSummary(error);
+		return requestFailure(errorSummary(error));
 	}
+}
+
+/** A request that gave no answer. Status 400, 413 and 422 mean that the provider refuses this batch; the rest passes. */
+export function requestFailure(error: string): Failure {
+	return { error, wait: !/^\D{0,20}(400|413|422)\b/.test(error) };
 }
 
 /** Apply the update in a commit, move the cursor, and sleep until the next batch or the next turn. */
@@ -327,7 +336,7 @@ async function settle(
 	runtime: Runtime,
 	log: Logger,
 	turns: readonly ReadTurn[],
-	change: MemoryChange | string | undefined,
+	change: MemoryChange | Failure | undefined,
 ): Promise<Next> {
 	const doc = await tx.doc(Memory, runtime.conversationId);
 	if (doc.taskId !== runtime.taskId) return DONE;
@@ -343,11 +352,13 @@ async function settle(
 	const read = () => {
 		doc.unread = Math.max(0, (doc.unread ?? 0) - turns.reduce((sum, { turn }) => sum + turnChars(turn), 0));
 	};
-	if (typeof change === "string" || change === undefined) {
-		doc.failures = (doc.failures ?? 0) + 1;
-		doc.lastError = (change ?? "no change").slice(0, 300);
-		log.warn("memory_failed", { conversation: runtime.conversationId, reason: doc.lastError, failures: doc.failures });
-		if (doc.failures < MAX_FAILURES) {
+	if (change === undefined || "error" in change) {
+		const { error, wait } = change ?? { error: "no change", wait: false };
+		if (!wait) doc.failures = (doc.failures ?? 0) + 1;
+		const failures = doc.failures ?? 0;
+		doc.lastError = error.slice(0, 300);
+		log.warn("memory_failed", { conversation: runtime.conversationId, reason: doc.lastError, failures, wait });
+		if (wait || failures < MAX_FAILURES) {
 			doc.due = now + RETRY_MS;
 			return sleep(doc.due);
 		}
@@ -630,7 +641,7 @@ export function memoryText(doc: MemoryDoc | undefined): string | undefined {
 	if (items !== undefined) lines.push("", items);
 	const chapters = chapterLines(doc, SHOWN_CHAPTERS);
 	if (chapters !== undefined) lines.push("", "Newest chapters, oldest first (UTC):", chapters);
-	if (doc.lastError !== undefined) lines.push("", `The last update failed (${doc.failures ?? 0} time(s)): ${doc.lastError}`);
+	if (doc.lastError !== undefined) lines.push("", `The last update failed: ${doc.lastError}`);
 	return lines.join("\n");
 }
 
@@ -658,6 +669,33 @@ export async function rebuildMemory(tx: Tx, task: MemoryTask, conversationId: Co
 	doc.chapters = [];
 	doc.cursor = 0;
 	doc.migrated = false;
+	delete doc.taskId;
+	delete doc.failures;
+	delete doc.lastError;
+	await queueMemory(tx, task, conversationId, now - QUIET_MS);
+}
+
+/**
+ * Put the memory back to `before`, an earlier state of it, and read the turns after its cursor again, in a new task.
+ * New ids go on from the current ones, so an id never names two items.
+ */
+export async function rereadMemory(
+	tx: Tx,
+	task: MemoryTask,
+	conversationId: ConversationId,
+	before: Readonly<MemoryDoc>,
+	now: number,
+): Promise<void> {
+	const doc = await tx.doc(Memory, conversationId);
+	const { items, removed, chapters } = structuredClone({
+		items: before.items,
+		removed: before.removed,
+		chapters: before.chapters,
+	});
+	doc.items = items;
+	doc.removed = removed;
+	doc.chapters = chapters;
+	doc.cursor = before.cursor;
 	delete doc.taskId;
 	delete doc.failures;
 	delete doc.lastError;
