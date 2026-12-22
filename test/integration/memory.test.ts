@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, test } from "node:test";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import type { ConversationId, Harness } from "@earendil-works/pi-durable";
 import { ChatMap, chatKey } from "../../src/channel/docs.ts";
-import { CHAPTER_GAP_MS, createMemoryTask, Memory, QUIET_MS, queueMemory } from "../../src/channel/memory.ts";
+import { CHAPTER_GAP_MS, createMemoryTask, Memory, QUIET_MS, queueMemory, requestFailure } from "../../src/channel/memory.ts";
 import { Notes } from "../../src/channel/notes.ts";
 import { recordTurn } from "../../src/channel/turns.ts";
+import { importTurns } from "../../src/channel/turns-import.ts";
 import { silentLogger } from "../../src/runtime/log.ts";
 import { CHAT, newFaux, startTestAgent, tempDir } from "../helpers/agent.ts";
 import { waitFor } from "../helpers/env.ts";
@@ -136,4 +139,97 @@ test("memory: the notebook comes over once, each working period is one update an
 	const cleared = await t.agent.harness.snapshot(Memory, conversation, BG);
 	assert.deepEqual([cleared?.items.length, cleared?.chapters.length, cleared?.migrated], [0, 0, true]);
 	assert.equal((await t.agent.harness.snapshot(Notes, conversation, BG))?.items.length, 0);
+});
+
+test("memory: a batch waits while the model cannot be asked, a bad answer skips it, and a reread file reads it again", async () => {
+	const { dir, cleanup } = await tempDir();
+	cleanups.push(cleanup);
+	const asked: Asked[] = [];
+	const faux = newFaux();
+	const fact = (text: string) => (context: Parameters<typeof input>[0]) => {
+		asked.push(input(context));
+		return fauxAssistantMessage(JSON.stringify({ add: [{ kind: "fact", text }], remove: [], chapter: { title: text, text } }));
+	};
+	faux.setResponses([
+		fauxAssistantMessage("", { stopReason: "error", errorMessage: '402: {"message":"Insufficient Balance"}' }),
+		fauxAssistantMessage("not a change"),
+		fact("to"),
+		fact("en igen"),
+		fact("to igen"),
+	]);
+	const port = new FakeTelegram();
+	const t = await startTestAgent({ dir, faux, port });
+	cleanups.push(() => t.close());
+	const { harness, config } = t.agent;
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/notes", { threadId: TOPIC }));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("The notebook is empty")));
+	const conversation = (await harness.snapshot(ChatMap, BG))?.chats[chatKey(CHAT, TOPIC)] as ConversationId;
+	const task = createMemoryTask({ models: undefined, model: { provider: "x", modelId: "y" }, log: silentLogger });
+	const start = Date.now() - 3 * CHAPTER_GAP_MS;
+	const memory = () => harness.snapshot(Memory, conversation, BG);
+	/** Update now, in a new task: a task that waits for its next try would sleep on. */
+	const updateNow = (turn?: { at: number; q: string }) =>
+		harness.commit(async (tx) => {
+			const doc = await tx.doc(Memory, conversation);
+			doc.migrated = true;
+			delete doc.taskId;
+			if (turn !== undefined) await recordTurn(tx, conversation, { ...turn, a: "Ja.", model: "m" });
+			await queueMemory(tx, task, conversation, Date.now() - QUIET_MS - 1000);
+		}, BG);
+
+	// Two bad answers before this: one more skips the batch, but missing credits are not a bad answer.
+	await harness.commit(async (tx) => {
+		(await tx.doc(Memory, conversation)).failures = 2;
+	}, BG);
+	await updateNow({ at: start, q: "en" });
+	const waiting = await waitFor(async () => {
+		const doc = await memory();
+		return doc?.lastError === undefined ? undefined : doc;
+	}, { what: "the failed request" });
+	assert.match(waiting.lastError ?? "", /^402/);
+	assert.deepEqual([waiting.cursor, waiting.failures], [0, 2], "the batch waits and the count stands");
+	assert.ok((waiting.due ?? 0) > Date.now(), "it tries again later");
+
+	await updateNow();
+	const skipped = await waitFor(async () => {
+		const doc = await memory();
+		return (doc?.cursor ?? 0) > 0 && doc?.taskId === undefined ? doc : undefined;
+	}, { what: "the skipped batch" });
+	assert.equal(skipped.items.length, 0);
+	await updateNow({ at: start + 2 * CHAPTER_GAP_MS, q: "to" });
+	const after = await waitFor(async () => {
+		const doc = await memory();
+		return doc?.items.length === 1 && doc.taskId === undefined ? doc : undefined;
+	}, { what: "the update after it" });
+	assert.deepEqual(asked.map(({ turns }) => turns.map((turn) => turn.user)), [["to"]], "the skipped turn is missing");
+
+	// Back to the state before the skipped turn: both turns are read, in order, with new ids.
+	const files = join(config.dataDir, "turns-import");
+	await mkdir(files, { recursive: true });
+	await writeFile(join(files, "again.json"), JSON.stringify({ conversation, reread: skipped.cursor }));
+	await importTurns(harness, config.dataDir, silentLogger, BG, task);
+	assert.deepEqual(await readdir(files), [], "the file is gone");
+	const reread = await waitFor(async () => {
+		const doc = await memory();
+		return doc?.items.length === 2 && doc.taskId === undefined ? doc : undefined;
+	}, { what: "the reread" });
+	assert.deepEqual(asked.slice(1).map(({ turns }) => turns.map((turn) => turn.user)), [["en"], ["to"]]);
+	assert.deepEqual(asked[1]?.items, [], "the later fact is not there while the older turn is read");
+	assert.deepEqual(reread.items.map((item) => item.text), ["en igen", "to igen"]);
+	assert.ok((reread.items[0]?.id ?? 0) > (after.items[0]?.id ?? 0), "an id never names two items");
+	assert.equal(reread.cursor, after.cursor);
+
+	// A turn before the memory's first state has nothing to go back to: the memory stays, and so does the file.
+	await writeFile(join(files, "none.json"), JSON.stringify({ conversation, reread: 1 }));
+	await importTurns(harness, config.dataDir, silentLogger, BG, task);
+	assert.deepEqual(await readdir(files), ["none.json"]);
+	assert.equal((await memory())?.items.length, 2);
+});
+
+test("requestFailure: a known outage waits, and any other error counts towards skipping the batch", () => {
+	const waits = (error: string) => requestFailure(error).wait;
+	for (const error of ["402: Insufficient Balance", "429: slow down", "503 Service Unavailable", "Request timed out.: Connect Timeout Error", "fetch failed"])
+		assert.equal(waits(error), true, error);
+	for (const error of ["400: context too long", "422: invalid", "The model refused to complete the request", "Provider stopped with: sensitive"])
+		assert.equal(waits(error), false, error);
 });
