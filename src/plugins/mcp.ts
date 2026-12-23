@@ -90,21 +90,10 @@ export function mcpSectionKey(server: string): string {
 	return `mcp_${server.replace(/[^A-Za-z0-9_]/g, "_")}`;
 }
 
-/**
- * The client of one server. `use` runs a call on the live client and starts the server again when it is stopped;
- * `renew` replaces the client when the server forgot the session.
- */
-type Link = {
-	client: McpClient | undefined;
-	use: <T>(call: (client: McpClient) => Promise<T>) => Promise<T>;
-	renew: (stale: McpClient) => Promise<McpClient>;
-};
+/** Runs a call on the live client of one server. Starts the server when it is stopped, and replaces an expired session. */
+type Link = <T>(call: (client: McpClient) => Promise<T>) => Promise<T>;
 
-/**
- * Never rerun after a restart: the call may have had side effects, whatever the server's hints say. One exception: an
- * HTTP server that restarted answers 404 to the old session before it runs anything, so the call is safe to send once
- * more on a new session.
- */
+/** Never rerun after a restart: the call may have had side effects, whatever the server's hints say. */
 function toTool(server: string, link: Link, tool: Tool, output: Output): ToolRegistration {
 	const { $schema: _, ...schema } = tool.inputSchema;
 	return {
@@ -115,16 +104,9 @@ function toTool(server: string, link: Link, tool: Tool, output: Output): ToolReg
 		execute: async (args, _api, context) => {
 			const options = { timeoutMs: 300_000, ...(context.abortSignal ? { signal: context.abortSignal } : {}) };
 			const call = (client: McpClient) => client.callTool(tool.name, args as Record<string, unknown>, options);
-			const result = await link
-				.use((used) =>
-					call(used).catch(async (error) => {
-						if (!(error instanceof McpSessionExpiredError)) throw error;
-						return call(await link.renew(used));
-					}),
-				)
-				.catch((error) => {
-					throw new Error(`MCP server ${server}: ${errorSummary(error)} (a service restart reconnects it)`);
-				});
+			const result = await link(call).catch((error) => {
+				throw new Error(`MCP server ${server}: ${errorSummary(error)} (a service restart reconnects it)`);
+			});
 			return { output: shapeOutput(server, toLlmContent(result), output), isError: result.isError === true };
 		},
 	};
@@ -186,9 +168,10 @@ function idleFor(server: Server): number | undefined {
 
 /**
  * The link of one server. A new session replaces one that expired (the server restarted): calls that fail at the same
- * time share one reconnect, and a call that still holds the old client gets the new one. With `idleMs`, the server
- * stops when no call has run for that time, and the next call starts it again. A stdio server's process then frees
- * its memory.
+ * time share one reconnect, and a call that still holds the old client gets the new one. Such a call is sent once more:
+ * the server answers 404 to the old session before it runs anything. No other error is safe to send again. The old
+ * client closes after its last call, because a close breaks the calls that run on it. With `idleMs`, the server stops
+ * when no call has run for that time, and the next call starts it again. A stdio server's process then frees its memory.
  */
 function linkFor(
 	name: string,
@@ -198,10 +181,12 @@ function linkFor(
 	first: McpClient,
 	idleMs: number | undefined,
 ): Link {
+	let current: McpClient | undefined = first;
 	let pending: Promise<McpClient> | undefined;
 	let active = 0;
+	const running = new Map<McpClient, number>();
 	let timer: NodeJS.Timeout | undefined;
-	const fresh = (then: (client: McpClient) => Promise<void> | void): Promise<McpClient> => {
+	const fresh = (event: string): Promise<McpClient> => {
 		pending ??= (async () => {
 			const client = newClient(clients);
 			try {
@@ -211,20 +196,37 @@ function linkFor(
 				await client.close().catch(() => undefined);
 				throw error;
 			}
-			await then(client);
-			link.client = client;
+			const replaced = current;
+			current = client;
+			if (replaced !== undefined) closeUnused(replaced);
+			ctx.log.info(event, { server: name });
 			return client;
 		})().finally(() => {
 			pending = undefined;
 		});
 		return pending;
 	};
-	const stop = () => {
-		const client = link.client;
-		if (active > 0 || pending !== undefined || client === undefined) return;
-		link.client = undefined;
-		clients.delete(client);
+	/** Closes a client that is no longer `current`, unless a call still runs on it. */
+	const closeUnused = (client: McpClient) => {
+		if (client === current || running.has(client) || !clients.delete(client)) return;
 		void client.close().catch(() => undefined);
+	};
+	const run = async <T>(client: McpClient, call: (client: McpClient) => Promise<T>): Promise<T> => {
+		running.set(client, (running.get(client) ?? 0) + 1);
+		try {
+			return await call(client);
+		} finally {
+			const left = (running.get(client) ?? 1) - 1;
+			if (left > 0) running.set(client, left);
+			else running.delete(client);
+			closeUnused(client);
+		}
+	};
+	const stop = () => {
+		const client = current;
+		if (active > 0 || pending !== undefined || client === undefined) return;
+		current = undefined;
+		closeUnused(client);
 		ctx.log.info("mcp_server_idle_stop", { server: name });
 	};
 	const arm = () => {
@@ -233,31 +235,23 @@ function linkFor(
 		timer = setTimeout(stop, idleMs);
 		timer.unref();
 	};
-	const link: Link = {
-		client: first,
-		use: async (call) => {
-			active++;
-			clearTimeout(timer);
-			try {
-				const client = link.client ?? (await fresh(() => ctx.log.info("mcp_server_started", { server: name })));
-				return await call(client);
-			} finally {
-				active--;
-				if (active === 0) arm();
-			}
-		},
-		renew: (stale) => {
-			if (link.client !== undefined && link.client !== stale) return Promise.resolve(link.client);
-			return fresh(async () => {
-				clients.delete(stale);
-				await stale.close().catch(() => undefined);
-				ctx.log.info("mcp_server_reconnected", { server: name });
-			});
-		},
-	};
 	ctx.onClose(() => clearTimeout(timer));
 	arm();
-	return link;
+	return async (call) => {
+		active++;
+		clearTimeout(timer);
+		try {
+			const used = current ?? (await fresh("mcp_server_started"));
+			return await run(used, call).catch(async (error) => {
+				if (!(error instanceof McpSessionExpiredError)) throw error;
+				const next = current === undefined || current === used ? await fresh("mcp_server_reconnected") : current;
+				return run(next, call);
+			});
+		} finally {
+			active--;
+			if (active === 0) arm();
+		}
+	};
 }
 
 /**

@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { test } from "node:test";
 import { BACKGROUND_CONTEXT as BG } from "@earendil-works/chord/context";
 import type { ToolExecutionApi } from "@earendil-works/pi-durable";
+import { McpClient } from "@earendil-works/pi-mcp";
 import mcpPlugin, { DEFAULT_MCP_MAX_CHARS, mcpSectionKey, shapeOutput } from "../../src/plugins/mcp.ts";
 import type { PluginContext } from "../../src/plugins/load.ts";
 import { tempDir } from "../helpers/agent.ts";
@@ -146,6 +149,79 @@ test("T-mcp-idle-config: an idleMinutes that is not a number above 0 stops that 
 		assert.equal(extension.tools?.length, 0);
 		assert.match(problems[0] ?? "", /server web did not start: idleMinutes must be a number above 0/);
 	} finally {
+		await cleanup();
+	}
+});
+
+test("T-mcp-reconnect-running: a reconnect does not break the calls that still run on the old session", async (t) => {
+	const { dir, cleanup } = await tempDir();
+	const closers: (() => Promise<unknown>)[] = [];
+	const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+	let session = "s1";
+	let sessions = 0;
+	const ran: string[] = [];
+	const close = t.mock.method(McpClient.prototype, "close");
+	const server = createServer(async (request, response) => {
+		let body = "";
+		for await (const chunk of request) body += String(chunk);
+		if (request.method !== "POST") {
+			response.writeHead(405).end();
+			return;
+		}
+		const message = JSON.parse(body) as { id?: number; method: string; params?: { arguments?: { text?: string } } };
+		const send = (status: number, payload: object) => {
+			response.writeHead(status, { "content-type": "application/json", ...(status === 200 ? { "mcp-session-id": session } : {}) });
+			response.end(JSON.stringify({ jsonrpc: "2.0", id: message.id ?? null, ...payload }));
+		};
+		const text = message.params?.arguments?.text ?? "";
+		if (message.method === "initialize") {
+			sessions++;
+			send(200, { result: { protocolVersion: "2025-06-18", capabilities: { tools: {} }, serverInfo: { name: "x", version: "1" } } });
+		} else if (message.id === undefined) response.writeHead(202).end();
+		else if (message.method === "tools/list")
+			send(200, { result: { tools: [{ name: "echo", inputSchema: { type: "object", properties: { text: { type: "string" } } } }] } });
+		else if (request.headers["mcp-session-id"] !== session) {
+			// The 404 to "late" comes after the reconnect that "quick" started.
+			if (text === "late") await wait(400);
+			send(404, { error: { code: -32001, message: "Session not found" } });
+		} else {
+			ran.push(text);
+			if (text === "running") await wait(600);
+			send(200, { result: { content: [{ type: "text", text }] } });
+		}
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	try {
+		const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/mcp`;
+		await writeFile(join(dir, ".mcp.json"), JSON.stringify({ mcpServers: { web: { url } } }));
+		const ctx = {
+			env: { HOME: dir },
+			workdir: dir,
+			log: { info: () => undefined, warn: () => undefined },
+			problem: (text: string) => assert.fail(text),
+			onClose: (close: () => Promise<unknown>) => closers.push(close),
+		} as unknown as PluginContext;
+		const tool = (await mcpPlugin(ctx)).tools?.find((item) => item.name === "mcp__web__echo");
+		assert.ok(tool);
+		const call = async (text: string) => {
+			const result = await tool.execute({ text } as never, {} as ToolExecutionApi, BG);
+			return (result.output as { text: string }[]).map((part) => part.text).join("|");
+		};
+		const running = call("running");
+		await wait(100);
+		session = "s2";
+		const late = call("late");
+		await wait(50);
+		assert.equal(await call("quick"), "quick");
+		assert.equal(close.mock.callCount(), 0, "the old client stays open for the calls on it");
+		assert.equal(await running, "running");
+		assert.equal(await late, "late");
+		assert.deepEqual(ran, ["running", "quick", "late"], "each call ran once");
+		assert.equal(sessions, 2, "one new session");
+		assert.equal(close.mock.callCount(), 1, "the old client closes after its last call");
+	} finally {
+		await Promise.allSettled(closers.map((close) => close()));
+		server.close();
 		await cleanup();
 	}
 });
