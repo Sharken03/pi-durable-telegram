@@ -37,6 +37,7 @@ const defaultProbe = (): LockProbe => ({
 });
 
 const GARBAGE_GRACE_MS = 10_000;
+const TAKEOVER_RUNNING = "another process is taking over the DATA_DIR lock";
 
 /**
  * Take the single-owner lock of a data directory: `owner.lock` created exclusively. A lock whose owner is dead (or
@@ -66,20 +67,36 @@ function claimMarker(marker: string, owner: LockOwner, probe: LockProbe): boolea
 
 /** Under the takeover marker: judge the current owner again, then replace a stale lock. */
 function takeOver(path: string, owner: LockOwner, probe: LockProbe): void {
+	const judged = fingerprint(path);
 	const reason = takeoverRefusal(path, probe);
 	if (reason !== undefined) throw new LockHeld(readOwner(path), reason);
-	unlinkQuiet(path);
+	// This process can hang for longer than the grace period; another one then replaces the marker.
+	if (readOwner(markerFor(path))?.pid !== probe.pid) throw new LockHeld(readOwner(path), TAKEOVER_RUNNING);
+	// Remove only the file that was judged. The old owner can release it meanwhile, and a new owner needs no marker to
+	// create the next one: that file stays, and `tryCreate` fails on it.
+	if (judged !== undefined && fingerprint(path) === judged) unlinkQuiet(path);
 	if (!tryCreate(path, owner)) throw new LockHeld(readOwner(path), "another process took the lock first");
 }
 
 function withTakeoverMarker(path: string, owner: LockOwner, probe: LockProbe, work: () => void): void {
-	const marker = `${path}.takeover`;
-	if (!claimMarker(marker, owner, probe))
-		throw new LockHeld(readOwner(path), "another process is taking over the DATA_DIR lock");
+	const marker = markerFor(path);
+	if (!claimMarker(marker, owner, probe)) throw new LockHeld(readOwner(path), TAKEOVER_RUNNING);
 	try {
 		work();
 	} finally {
-		unlinkQuiet(marker);
+		releaseIfOurs(marker, probe.pid);
+	}
+}
+
+const markerFor = (path: string) => `${path}.takeover`;
+
+/** Identity and content of a file; undefined when it is gone. */
+function fingerprint(path: string): string | undefined {
+	try {
+		const { ino, mtimeMs } = statSync(path);
+		return `${ino} ${mtimeMs} ${readFileSync(path, "utf8")}`;
+	} catch {
+		return undefined;
 	}
 }
 

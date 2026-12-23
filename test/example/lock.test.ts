@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { acquireDataDirLock, LockHeld, type LockProbe } from "../../src/runtime/lock.ts";
@@ -137,6 +137,55 @@ test("lock: a takeover marker left by a crash is cleared once it is old", async 
 		utimesSync(marker, old, old);
 		const lock = acquireDataDirLock(dir, probe({ pid: 100, signal: dead }));
 		assert.equal(JSON.parse(readFileSync(lock.path, "utf8")).pid, 100);
+	} finally {
+		await cleanup();
+	}
+});
+
+/** Calls dead only the first owner, pid 1: a process that takes the lock during the test is alive. */
+const firstOwnerDead = (pid: number) => {
+	if (pid === 1) dead();
+};
+
+test("lock: a lock taken while the old owner released it during a takeover is not removed", async () => {
+	const { dir, cleanup } = await tempDir();
+	try {
+		const first = acquireDataDirLock(dir, probe({ pid: 1 }));
+		let released = false;
+		const signal = (pid: number) => {
+			if (!released) {
+				released = true;
+				unlinkSync(first.path);
+				acquireDataDirLock(dir, probe({ pid: 200 }));
+			}
+			firstOwnerDead(pid);
+		};
+		assert.throws(() => acquireDataDirLock(dir, probe({ pid: 100, signal })), LockHeld);
+		assert.equal(JSON.parse(readFileSync(first.path, "utf8")).pid, 200);
+		assert.equal(existsSync(join(dir, "owner.lock.takeover")), false, "takeover marker removed");
+	} finally {
+		await cleanup();
+	}
+});
+
+test("lock: a takeover that hangs longer than the grace period leaves the next one alone", async () => {
+	const { dir, cleanup } = await tempDir();
+	try {
+		const { path } = acquireDataDirLock(dir, probe({ pid: 1 }));
+		const marker = join(dir, "owner.lock.takeover");
+		let markerOfThird: string | undefined;
+		// While the first takeover hangs, a second one replaces its old marker and takes the lock. Then a third has the marker.
+		const signal = (pid: number) => {
+			if (markerOfThird === undefined) {
+				acquireDataDirLock(dir, probe({ pid: 200, signal: firstOwnerDead, now: () => Date.now() + 20_000 }));
+				markerOfThird = `${JSON.stringify({ pid: 300, host: "h1", startedAt: "" })}\n`;
+				writeFileSync(marker, markerOfThird);
+			}
+			firstOwnerDead(pid);
+		};
+		assert.throws(() => acquireDataDirLock(dir, probe({ pid: 100, signal })), LockHeld);
+		assert.equal(JSON.parse(readFileSync(path, "utf8")).pid, 200);
+		assert.equal(readFileSync(marker, "utf8"), markerOfThird, "the marker of another process stays");
 	} finally {
 		await cleanup();
 	}
