@@ -94,6 +94,8 @@ export const CHAPTER_GAP_MS = 60 * 60_000;
 const TURN_CHARS = 4_000;
 const TOOL_LINES = 12;
 const REMOVED_KEEP = 40;
+/** Fewer removals than this are never a wipe: a small memory may lose most of its items in one normal update. */
+const WIPE_MIN = 10;
 export const MAX_OUTPUT_TOKENS = 8_000;
 export const TIMEOUT_MS = 300_000;
 const KINDS: readonly MemoryKind[] = ["rule", "decision", "fact", "open"];
@@ -187,7 +189,8 @@ export async function queueMemory(
  * the bot's model turn them into changes. The cursor moves in the same commit as the change, so a crash reads no turn
  * twice and skips none. A failed update tries again after RETRY_MS. When the model could not be asked (no credits, a
  * timeout, the provider is down), the batch waits as long as that takes. After any other error, such as a bad answer
- * or a refusal, it is skipped after MAX_FAILURES, so one bad batch does not stop the memory.
+ * or a refusal, it is skipped after MAX_FAILURES, so one bad batch does not stop the memory. A change that would wipe
+ * the memory (`wipe`) is refused the same way, but the last try is applied without its removals, so its turns count.
  */
 export function createMemoryTask(deps: Deps) {
 	return defineTask<Input, State, null>({
@@ -334,13 +337,24 @@ export function requestFailure(error: string): Failure {
 	return { error, wait: OUTAGE_STATUS.test(error) || OUTAGE_TEXT.test(error) };
 }
 
+/**
+ * How many items a change would remove when that is a wipe: at least WIPE_MIN and more than half of the items that are
+ * not rules; otherwise undefined. The update model sometimes lists nearly every id in `remove`.
+ */
+export function wipe(doc: Pick<MemoryDoc, "items">, change: MemoryChange): { remove: number; of: number } | undefined {
+	const items = doc.items.filter((item) => item.kind !== "rule");
+	const ids = new Set(change.remove);
+	const remove = items.filter((item) => ids.has(item.id)).length;
+	return remove >= WIPE_MIN && remove > items.length / 2 ? { remove, of: items.length } : undefined;
+}
+
 /** Apply the update in a commit, move the cursor, and sleep until the next batch or the next turn. */
 async function settle(
 	tx: Tx,
 	runtime: Runtime,
 	log: Logger,
 	turns: readonly ReadTurn[],
-	change: MemoryChange | Failure | undefined,
+	answer: MemoryChange | Failure | undefined,
 ): Promise<Next> {
 	const doc = await tx.doc(Memory, runtime.conversationId);
 	if (doc.taskId !== runtime.taskId) return DONE;
@@ -356,6 +370,16 @@ async function settle(
 	const read = () => {
 		doc.unread = Math.max(0, (doc.unread ?? 0) - turns.reduce((sum, { turn }) => sum + turnChars(turn), 0));
 	};
+	let change = answer;
+	const wiped = change === undefined || "error" in change ? undefined : wipe(doc, change);
+	if (wiped !== undefined) {
+		const error = `the update would remove ${wiped.remove} of ${wiped.of} items`;
+		if ((doc.failures ?? 0) + 1 < MAX_FAILURES) change = { error, wait: false };
+		else {
+			log.warn("memory_wipe_ignored", { conversation: runtime.conversationId, ...wiped });
+			change = { ...(change as MemoryChange), remove: [] };
+		}
+	}
 	if (change === undefined || "error" in change) {
 		const { error, wait } = change ?? { error: "no change", wait: false };
 		if (!wait) doc.failures = (doc.failures ?? 0) + 1;

@@ -226,6 +226,54 @@ test("memory: a batch waits while the model cannot be asked, a bad answer skips 
 	assert.equal((await memory())?.items.length, 2);
 });
 
+test("memory: an update that would wipe the items is refused, and the last try keeps them and adds its own", async () => {
+	const { dir, cleanup } = await tempDir();
+	cleanups.push(cleanup);
+	const faux = newFaux();
+	const wipeAll = (text: string) => (context: Parameters<typeof input>[0]) =>
+		fauxAssistantMessage(JSON.stringify({ add: [{ kind: "fact", text }], remove: input(context).items.map((item) => item.id) }));
+	faux.setResponses([wipeAll("first"), wipeAll("last")]);
+	const port = new FakeTelegram();
+	const t = await startTestAgent({ dir, faux, port });
+	cleanups.push(() => t.close());
+	const { harness } = t.agent;
+	await t.agent.channel.handleUpdate(textUpdate(CHAT, 1, "/notes", { threadId: TOPIC }));
+	await waitFor(() => port.textsIn(CHAT).some((text) => text.startsWith("The notebook is empty")));
+	const conversation = (await harness.snapshot(ChatMap, BG))?.chats[chatKey(CHAT, TOPIC)] as ConversationId;
+	const task = createMemoryTask({ models: undefined, model: { provider: "x", modelId: "y" }, log: silentLogger });
+	const memory = () => harness.snapshot(Memory, conversation, BG);
+	const updateNow = (failures: number) =>
+		harness.commit(async (tx) => {
+			const doc = await tx.doc(Memory, conversation);
+			doc.failures = failures;
+			delete doc.taskId;
+			await queueMemory(tx, task, conversation, Date.now() - QUIET_MS - 1000);
+		}, BG);
+	await harness.commit(async (tx) => {
+		const doc = await tx.doc(Memory, conversation);
+		doc.migrated = true;
+		doc.items = Array.from({ length: 12 }, (_, index) => ({ id: index + 1, kind: "fact" as const, text: `${index}`, date: "2026-12-01" }));
+		doc.nextId = 13;
+		await recordTurn(tx, conversation, { at: Date.now() - CHAPTER_GAP_MS, q: "en", a: "Ja.", model: "m" });
+	}, BG);
+
+	await updateNow(0);
+	const refused = await waitFor(async () => {
+		const doc = await memory();
+		return doc?.lastError === undefined ? undefined : doc;
+	}, { what: "the refused update" });
+	assert.equal(refused.lastError, "the update would remove 12 of 12 items");
+	assert.deepEqual([refused.items.length, refused.cursor, refused.failures], [12, 0, 1], "nothing changed, and it tries again");
+
+	await updateNow(2);
+	const kept = await waitFor(async () => {
+		const doc = await memory();
+		return (doc?.cursor ?? 0) > 0 ? doc : undefined;
+	}, { what: "the last try" });
+	assert.deepEqual([kept.items.length, kept.items.at(-1)?.text, kept.failures], [13, "last", 0]);
+	assert.equal(kept.lastError, undefined);
+});
+
 test("requestFailure: a known outage waits, and any other error counts towards skipping the batch", () => {
 	const waits = (error: string) => requestFailure(error).wait;
 	for (const error of ["402: Insufficient Balance", "429: slow down", "503 Service Unavailable", "Request timed out.: Connect Timeout Error", "fetch failed"])

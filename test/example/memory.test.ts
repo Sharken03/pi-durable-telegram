@@ -18,6 +18,7 @@ import {
 	queueMemory,
 	type ReadTurn,
 	turnChars,
+	wipe,
 } from "../../src/channel/memory.ts";
 import type { NotesDoc } from "../../src/channel/notes.ts";
 import type { TurnData } from "../../src/channel/turns.ts";
@@ -115,6 +116,20 @@ test("applyMemoryChange: a rule leaves only by a drop that quotes the user; its 
 	assert.deepEqual(applyMemoryChange(doc, quoted, turns), { added: 0, removed: 1, kept: 0, trimmed: 0, unquoted: 0 });
 	assert.deepEqual(doc.items, []);
 	assert.deepEqual(doc.removed.map((item) => item.id), [2, 1]);
+});
+
+test("wipe: at least ten items and more than half of those that are not rules", () => {
+	const doc = empty();
+	const add = (kind: "rule" | "fact", id: number) => doc.items.push({ id, kind, text: `${id}`, date: "2026-12-03" });
+	for (let id = 1; id <= 20; id++) add("fact", id);
+	for (let id = 21; id <= 30; id++) add("rule", id);
+	const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, index) => from + index);
+	const remove = (...list: number[]) => wipe(doc, { add: [], remove: list });
+	assert.equal(remove(...ids(1, 10)), undefined, "half is not a wipe");
+	assert.deepEqual(remove(...ids(1, 11)), { remove: 11, of: 20 });
+	assert.equal(remove(...ids(1, 10), ...ids(21, 30), 1, 99), undefined, "rules, unknown ids and repeats do not count");
+	doc.items = doc.items.slice(0, 9);
+	assert.equal(remove(...ids(1, 9)), undefined, "a small memory may be replaced");
 });
 
 test("applyMemoryChange: over the budget the oldest facts go first, then open items, then decisions; rules stay", () => {
