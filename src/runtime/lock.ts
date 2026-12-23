@@ -1,9 +1,17 @@
 import { closeSync, openSync, readFileSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { processStartTime } from "./proc-start.ts";
 
-export type LockOwner = { pid: number; startTime?: string; host: string; startedAt: string };
+export type LockOwner = {
+	pid: number;
+	startTime?: string;
+	host: string;
+	startedAt: string;
+	/** The owner also holds the kernel lock, so on its own host a free kernel lock means that it is gone. */
+	kernel?: true;
+};
 
 export class LockHeld extends Error {
 	readonly owner: LockOwner | undefined;
@@ -37,67 +45,91 @@ const defaultProbe = (): LockProbe => ({
 });
 
 const GARBAGE_GRACE_MS = 10_000;
-const TAKEOVER_RUNNING = "another process is taking over the DATA_DIR lock";
+const SQLITE_BUSY = 5;
+
+/** Open kernel locks. A collected `DatabaseSync` closes its file, which would free the lock of a running owner. */
+const held = new Set<DatabaseSync>();
 
 /**
- * Take the single-owner lock of a data directory: `owner.lock` created exclusively. A lock whose owner is dead (or
- * whose pid was reused by another process on Linux) is taken over once; a live owner, an owner on another host or
- * of another user means refusal with `LockHeld`. Takeovers are serialized by `owner.lock.takeover`, created
- * exclusively, so two processes judging the same stale lock cannot both end up owning it.
+ * Take the single-owner lock of a data directory. The lock is an exclusive SQLite transaction on `owner.lock.db`: a
+ * file lock that the kernel frees when the process ends, also after SIGKILL or a power cut. Never open or copy that
+ * file in this process with `node:fs`: closing it would free the lock. Never delete it: a new file is a new lock.
+ *
+ * `owner.lock` says who the owner is. It also keeps out owners that the kernel lock cannot show: another host on a
+ * shared file system, and a version that has only this file. Refusal is `LockHeld`.
  */
 export function acquireDataDirLock(dir: string, probe: LockProbe = defaultProbe()): DataDirLock {
 	const path = join(dir, "owner.lock");
+	const kernel = takeKernelLock(`${path}.db`);
+	if (kernel === undefined) throw heldBy(readOwner(path));
+	try {
+		writeOwner(path, probe);
+	} catch (error) {
+		freeKernelLock(kernel);
+		throw error;
+	}
+	let released = false;
+	const release = () => {
+		if (released) return;
+		released = true;
+		releaseIfOurs(path, probe);
+		freeKernelLock(kernel);
+	};
+	return { path, release };
+}
+
+/** The connection that holds the lock, or undefined when another connection has it. */
+function takeKernelLock(path: string): DatabaseSync | undefined {
+	const db = new DatabaseSync(path);
+	try {
+		db.exec("BEGIN EXCLUSIVE");
+	} catch (error) {
+		db.close();
+		if ((error as { errcode?: number }).errcode === SQLITE_BUSY) return undefined;
+		throw error;
+	}
+	held.add(db);
+	return db;
+}
+
+function freeKernelLock(db: DatabaseSync): void {
+	held.delete(db);
+	db.close();
+}
+
+function heldBy(owner: LockOwner | undefined): LockHeld {
+	const who = owner === undefined ? "another process" : `pid ${owner.pid} (since ${owner.startedAt})`;
+	return new LockHeld(owner, `DATA_DIR is used by ${who}`);
+}
+
+/**
+ * Under the kernel lock: write the owner record. An existing one is replaced only under `owner.lock.takeover`, created
+ * exclusively. That marker serializes the owners that the kernel lock cannot: other hosts and older versions, which use
+ * the same marker.
+ */
+function writeOwner(path: string, probe: LockProbe): void {
 	const owner: LockOwner = {
 		pid: probe.pid,
 		host: probe.host,
 		startedAt: new Date(probe.now()).toISOString(),
+		kernel: true,
 		...optionalStart(probe.startTime(probe.pid)),
 	};
-	if (!tryCreate(path, owner)) withTakeoverMarker(path, owner, probe, () => takeOver(path, owner, probe));
-	return { path, release: () => releaseIfOurs(path, probe.pid) };
+	if (tryCreate(path, owner)) return;
+	const marker = `${path}.takeover`;
+	if (!tryCreate(marker, owner)) replaceStale(marker, owner, probe);
+	try {
+		replaceStale(path, owner, probe);
+	} finally {
+		releaseIfOurs(marker, probe);
+	}
 }
 
-function claimMarker(marker: string, owner: LockOwner, probe: LockProbe): boolean {
-	if (tryCreate(marker, owner)) return true;
-	// An old marker was left by a process that crashed mid-takeover (a takeover takes microseconds).
-	if (ageMs(marker, probe) <= GARBAGE_GRACE_MS) return false;
-	unlinkQuiet(marker);
-	return tryCreate(marker, owner);
-}
-
-/** Under the takeover marker: judge the current owner again, then replace a stale lock. */
-function takeOver(path: string, owner: LockOwner, probe: LockProbe): void {
-	const judged = fingerprint(path);
+function replaceStale(path: string, owner: LockOwner, probe: LockProbe): void {
 	const reason = takeoverRefusal(path, probe);
 	if (reason !== undefined) throw new LockHeld(readOwner(path), reason);
-	// This process can hang for longer than the grace period; another one then replaces the marker.
-	if (readOwner(markerFor(path))?.pid !== probe.pid) throw new LockHeld(readOwner(path), TAKEOVER_RUNNING);
-	// Remove only the file that was judged. The old owner can release it meanwhile, and a new owner needs no marker to
-	// create the next one: that file stays, and `tryCreate` fails on it.
-	if (judged !== undefined && fingerprint(path) === judged) unlinkQuiet(path);
+	unlinkQuiet(path);
 	if (!tryCreate(path, owner)) throw new LockHeld(readOwner(path), "another process took the lock first");
-}
-
-function withTakeoverMarker(path: string, owner: LockOwner, probe: LockProbe, work: () => void): void {
-	const marker = markerFor(path);
-	if (!claimMarker(marker, owner, probe)) throw new LockHeld(readOwner(path), TAKEOVER_RUNNING);
-	try {
-		work();
-	} finally {
-		releaseIfOurs(marker, probe.pid);
-	}
-}
-
-const markerFor = (path: string) => `${path}.takeover`;
-
-/** Identity and content of a file; undefined when it is gone. */
-function fingerprint(path: string): string | undefined {
-	try {
-		const { ino, mtimeMs } = statSync(path);
-		return `${ino} ${mtimeMs} ${readFileSync(path, "utf8")}`;
-	} catch {
-		return undefined;
-	}
 }
 
 function optionalStart(startTime: string | undefined): { startTime?: string } {
@@ -129,11 +161,13 @@ function readOwner(path: string): LockOwner | undefined {
 	}
 }
 
-/** Why the existing lock must be respected, or undefined when it is stale and may be taken over. */
+/** Under the kernel lock: why the existing record must be respected, or undefined when it is stale. */
 function takeoverRefusal(path: string, probe: LockProbe): string | undefined {
 	const owner = readOwner(path);
 	if (owner === undefined) return garbageRefusal(path, probe);
 	if (owner.host !== probe.host) return `DATA_DIR is locked by pid ${owner.pid} on host ${owner.host}`;
+	if (owner.kernel === true) return undefined;
+	// Written by a version without the kernel lock: only its pid tells whether it still runs.
 	const alive = isAlive(owner.pid, probe);
 	if (alive === "dead" || pidReused(owner, probe)) return undefined;
 	if (alive === "other_user") return `DATA_DIR is used by pid ${owner.pid} of another user (since ${owner.startedAt})`;
@@ -148,7 +182,10 @@ function pidReused(owner: LockOwner, probe: LockProbe): boolean {
 }
 
 function garbageRefusal(path: string, probe: LockProbe): string | undefined {
-	return ageMs(path, probe) > GARBAGE_GRACE_MS ? undefined : "DATA_DIR lock file is being written by another process";
+	const age = ageMs(path, probe);
+	// Gone since `tryCreate` found it: another host or an older version is at work here, and its next record is not stale.
+	if (age === Number.POSITIVE_INFINITY) return "another process changed the DATA_DIR lock file";
+	return age > GARBAGE_GRACE_MS ? undefined : "DATA_DIR lock file is being written by another process";
 }
 
 /** Age of a file by mtime; infinite when it is gone. */
@@ -178,6 +215,7 @@ function unlinkQuiet(path: string): void {
 	}
 }
 
-function releaseIfOurs(path: string, pid: number): void {
-	if (readOwner(path)?.pid === pid) unlinkQuiet(path);
+function releaseIfOurs(path: string, probe: LockProbe): void {
+	const owner = readOwner(path);
+	if (owner?.pid === probe.pid && owner.host === probe.host) unlinkQuiet(path);
 }
