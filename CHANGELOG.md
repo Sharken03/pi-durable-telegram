@@ -19,6 +19,9 @@
   pi-durable now sends only the prompt sections and tools that changed, so the prompt cache holds. Its
   `generation.js` sets `from` beside the retry deadline, so the INF-18 patch keeps that line and has new checksums.
   A plugin section without `tag: false` still needs a key such as `notes`; the error now says "Tagged section key".
+- Built on pi 1.12.0: every Earendil package moves from 1.10.0 to exactly 1.12.0. The database stays at schema v3.
+  A compaction summary has no output cap of its own any more, so a summary at high thinking no longer stops at the
+  limit and blocks the conversation. The INF-18 patch text is unchanged; only its checksums and version are new.
 - `/reminders` lists the pending reminders of the topic, soonest first, with a Cancel button for each. A tap
   cancels that reminder and updates the list in the same message; a tap on a reminder that is already gone changes
   nothing.
