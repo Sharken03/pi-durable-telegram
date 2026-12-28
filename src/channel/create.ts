@@ -24,6 +24,7 @@ import type { TelegramPort } from "../telegram/port.ts";
 import type { Telegraph } from "../telegram/telegraph.ts";
 import { createRetryTransformer } from "../telegram/retry.ts";
 import { updateMenu } from "./commands/model.ts";
+import { startAgentMail } from "./agent-mail.ts";
 import { ConversationDirectory, type StoredChoice } from "./conversations.ts";
 import { createDirectTask } from "./direct.ts";
 import { createTelegramExtension } from "./extension.ts";
@@ -257,6 +258,8 @@ class Lifecycle {
 	#frozen = false;
 	/** The bot's own HTML pages of shared answers, when SHARE_PAGES_URL is set. */
 	readonly #pages: SharePages | undefined;
+	/** Stops the polling for messages from other agents. */
+	#stopMail: (() => Promise<void>) | undefined;
 
 	constructor(deps: LifecycleDeps) {
 		this.#d = deps;
@@ -278,7 +281,10 @@ class Lifecycle {
 		await updateMenu(rt, true);
 		harness.resume();
 		await this.#pages?.start();
-		if (polling) await this.#startPolling(rt);
+		if (polling) {
+			await this.#startPolling(rt);
+			this.#stopMail = startAgentMail(rt);
+		}
 		this.#notifyPlugins(rt);
 	}
 
@@ -413,6 +419,7 @@ class Lifecycle {
 	async stop(): Promise<void> {
 		this.#stopping = true;
 		await this.#pages?.stop();
+		if (this.#stopMail !== undefined) this.#track(this.#stopMail());
 		await withTimeout(Promise.allSettled([...this.#tracked]), DRAIN_MS);
 		// Checked synchronously right before bot.stop() computes its offset: no update can slip in between.
 		if (this.#pollingBusy || this.#parked) {
