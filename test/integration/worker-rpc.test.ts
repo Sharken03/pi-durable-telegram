@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { createWorkerClient } from "../../src/plugins/workers/rpc.ts";
 
 /** A home-agent that forgets its sessions on `restart()`, as the real one does, and can drop one connection. */
-async function fakeHomeAgent(port = 0, options: { breakOnce?: string } = {}) {
+async function fakeHomeAgent(port = 0, options: { breakOnce?: string; pings?: number } = {}) {
 	let sessions = new Set<string>();
 	let made = 0;
 	let broken = 0;
@@ -36,8 +36,16 @@ async function fakeHomeAgent(port = 0, options: { breakOnce?: string } = {}) {
 				return;
 			}
 			tools.push(message.params?.name ?? "");
+			const answer = JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { content: [{ text: '{"ok":true}' }] } });
+			if (options.pings !== undefined) {
+				// The real server sends a comment line every 15 s until the tool has answered.
+				res.writeHead(200, { "content-type": "text/event-stream; charset=utf-8" });
+				res.write(": ping - 2027-01-01 23:51:17.523051+00:00\r\n\r\n".repeat(options.pings));
+				res.end(`event: message\r\ndata: ${answer}\r\n\r\n`);
+				return;
+			}
 			res.writeHead(200, { "content-type": "application/json" });
-			res.end(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { content: [{ text: '{"ok":true}' }] } }));
+			res.end(answer);
 		});
 	});
 	await new Promise<void>((resolve) => server.listen(port, "127.0.0.1", resolve));
@@ -114,5 +122,18 @@ test("worker rpc: a write is not sent again after its connection broke", async (
 		assert.deepEqual(phone.tools, [], "the tool was not called twice");
 	} finally {
 		await phone.close();
+	}
+});
+
+test("worker rpc: an event stream is read with and without ping lines before the answer", async () => {
+	for (const pings of [0, 1, 3]) {
+		const phone = await fakeHomeAgent(0, { pings });
+		try {
+			const client = createWorkerClient(phone.url, "token");
+			assert.deepEqual(await client.json("start_agent", { task: "hej" }), { ok: true }, `${pings} pings`);
+			assert.deepEqual(phone.tools, ["start_agent"], "the tool ran once");
+		} finally {
+			await phone.close();
+		}
 	}
 });

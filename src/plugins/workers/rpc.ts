@@ -111,9 +111,11 @@ export function createWorkerClient(
 			const error = new Error(`home-agent answered ${sent.status}: ${(await sent.text()).slice(0, 200)}`);
 			throw forgot && sent.status === 404 ? new SessionGone(error.message) : error;
 		}
-		// Streamable HTTP answers either a JSON body or one SSE event with the JSON in `data:`.
+		// Streamable HTTP answers either a JSON body or an SSE stream with the JSON in `data:`. The header says which:
+		// a slow answer starts with `: ping` comment lines, so the first characters do not.
 		const text = await sent.text();
-		const payload = text.startsWith("event:") || text.startsWith("data:") ? dataOf(text) : text;
+		const stream = sent.headers.get("content-type")?.toLowerCase().startsWith("text/event-stream") === true;
+		const payload = stream ? dataOf(text) : text;
 		if (payload.trim() === "") return {};
 		try {
 			return JSON.parse(payload) as Answer;
@@ -190,7 +192,7 @@ export function createWorkerClient(
 
 /** The JSON of the first `data:` line in an SSE body. */
 function dataOf(text: string): string {
-	for (const line of text.split("\n")) {
+	for (const line of text.split(/\r?\n/)) {
 		if (line.startsWith("data: ")) return line.slice(6);
 	}
 	return "";
